@@ -20,6 +20,7 @@
 #include <map>
 #include <set>
 #include <sstream>
+#include <utility>
 
 #include <arpa/inet.h>
 #include <ifaddrs.h>
@@ -37,6 +38,7 @@ bool NetLobby::s_HasPeer = false;
 std::string NetLobby::s_PeerName;
 bool NetLobby::s_PeerReady = false;
 bool NetLobby::s_Ready = false;
+std::string NetLobby::s_ChangeSinceReady;
 bool NetLobby::s_Starting = false;
 bool NetLobby::s_GameIsToStart = false;
 std::string NetLobby::s_Error;
@@ -86,8 +88,43 @@ namespace {
 	std::string s_PeerControlScheme; //!< The control scheme that the other machine's player plays with, as text.
 
 	constexpr char c_AgreementMark = '\x1d'; //!< What comes before what the sender's simulation depends on, after everything else in a message.
-	constexpr int c_SimVersion = 1; //!< Goes up with every change to the game that makes its simulation play out differently, since builds of the same game version can't be told apart otherwise.
+	constexpr int c_SimVersion = 2; //!< Goes up with every change to the game that makes its simulation play out differently, since builds of the same game version can't be told apart otherwise.
 	std::string s_PeerAgreement; //!< What the other machine's simulation depends on, as its GetAgreementText gave it.
+
+	constexpr char c_ExtrasMark = '\x1c'; //!< What comes before the rest of what the lobby screen needs, at the very end of a message: the sender's input device on the first line, and from the machine that joined its request number, its request, and the setup that it is ready for.
+	int s_PeerDevice = -1; //!< The input device that the other machine's player plays with.
+	std::string s_ReadySetup; //!< The setup that this machine's player said to be ready for, as text.
+	std::string s_PeerReadySetup; //!< The setup that the machine that joined said to be ready for.
+	int s_RequestCount = 0; //!< How many requests this machine has made of the host.
+	std::string s_Request; //!< The last of them.
+	int s_PeerRequestCount = 0; //!< The number of the last request that the machine that joined was heard to make.
+	std::string s_PeerRequest; //!< That request, until it is taken.
+
+	/// Says what is different about a setup, for the player who was ready for the one before.
+	std::string DescribeChange(const NetLobby::Setup& from, const NetLobby::Setup& to) {
+		auto onOrOff = [](bool on) { return std::string(on ? "on." : "off."); };
+		if (from.ActivityPreset != to.ActivityPreset || from.ActivityClass != to.ActivityClass || from.ScenePreset != to.ScenePreset) {
+			return "The Activity or Scene changed.";
+		} else if (from.Difficulty != to.Difficulty) {
+			return "Difficulty changed to " + Activity::GetDifficultyString(to.Difficulty) + ".";
+		} else if (from.StartingGold != to.StartingGold) {
+			return "Starting Gold changed to " + (to.StartingGold >= 1000000000 ? std::string("Infinite") : std::to_string(to.StartingGold) + " oz") + ".";
+		} else if (from.RequireClearPathToOrbit != to.RequireClearPathToOrbit) {
+			return "Clear path to orbit required was turned " + onOrOff(to.RequireClearPathToOrbit);
+		} else if (from.FogOfWar != to.FogOfWar) {
+			return "Fog of War was turned " + onOrOff(to.FogOfWar);
+		} else if (from.DeployUnits != to.DeployUnits) {
+			return "Deploy units was turned " + onOrOff(to.DeployUnits);
+		} else if (from.PlayerTeams[0] != to.PlayerTeams[0] || from.PlayerTeams[1] != to.PlayerTeams[1] || from.CPUTeam != to.CPUTeam) {
+			return "The teams changed.";
+		}
+		for (int team = 0; team < 4; ++team) {
+			if (from.TeamTechs[team] != to.TeamTechs[team]) {
+				return "A team's Technology changed.";
+			}
+		}
+		return "A team's AI Skill changed.";
+	}
 
 	/// Takes what comes after a mark off the end of a message, and returns it.
 	std::string TakePart(std::string& message, char partMark) {
@@ -249,7 +286,41 @@ void NetLobby::Leave() {
 	s_Ready = false;
 	s_Starting = false;
 	s_GameIsToStart = false;
+	s_ChangeSinceReady.clear();
+	s_PeerRequest.clear();
 	s_Error.clear();
+}
+
+void NetLobby::SetReady(bool ready) {
+	s_Ready = ready;
+	if (ready) {
+		s_ReadySetup = s_Setup.ToText();
+		s_ChangeSinceReady.clear();
+	}
+}
+
+bool NetLobby::IsPeerReady() {
+	// The setup is the one of the game that is starting by then, which has the random techs settled.
+	return s_HasPeer && s_PeerReady && (s_Starting || s_PeerReadySetup == s_Setup.ToText());
+}
+
+void NetLobby::SendRequest(const std::string& request) {
+	++s_RequestCount;
+	s_Request = request;
+	s_LastSend = {};
+}
+
+std::string NetLobby::TakeRequest() {
+	return std::exchange(s_PeerRequest, "");
+}
+
+int NetLobby::GetPeerDevice() {
+	return s_HasPeer ? s_PeerDevice : -1;
+}
+
+void NetLobby::LeaveBecause(const std::string& error) {
+	Leave();
+	s_Error = error;
 }
 
 void NetLobby::StartGame(const Setup& setup) {
@@ -304,6 +375,7 @@ void NetLobby::Update() {
 		socklen_t senderSize = sizeof(sender);
 		for (ssize_t received; (received = recvfrom(s_GameSocket, buffer, sizeof(buffer), MSG_DONTWAIT, reinterpret_cast<sockaddr*>(&sender), &senderSize)) > 0; senderSize = sizeof(sender)) {
 			std::string message(buffer, static_cast<size_t>(received));
+			std::string extras = TakePart(message, c_ExtrasMark);
 			std::string agreement = TakePart(message, c_AgreementMark);
 			std::string controlScheme = TakePart(message, c_ControlSchemeMark);
 			std::vector<std::string> lines = SplitLines(message);
@@ -311,6 +383,25 @@ void NetLobby::Update() {
 			if (lines.empty()) {
 				continue;
 			} else if (lines[0] == "L join" && lines.size() >= 3 && (fromPeer || !s_HasPeer)) {
+				// The device, the request number and the request are a line each, and the setup that the player is ready for is the rest.
+				std::vector<std::string> extraLines = SplitLines(extras);
+				extraLines.resize(std::max<size_t>(extraLines.size(), 3));
+				size_t readySetupStart = 0;
+				for (int line = 0; line < 3 && readySetupStart != std::string::npos; ++line) {
+					readySetupStart = extras.find('\n', readySetupStart);
+					readySetupStart += readySetupStart == std::string::npos ? 0 : 1;
+				}
+				s_PeerDevice = std::atoi(extraLines[0].c_str());
+				s_PeerReadySetup = readySetupStart == std::string::npos ? "" : extras.substr(readySetupStart);
+				int requestCount = std::atoi(extraLines[1].c_str());
+				if (s_HasPeer && requestCount != s_PeerRequestCount) {
+					s_PeerRequest = extraLines[2].substr(0, 80);
+				}
+				s_PeerRequestCount = requestCount;
+				// A player who stops being ready while the game is being started calls the start off.
+				if (lines[1] != "1") {
+					s_Starting = false;
+				}
 				s_HasPeer = true;
 				s_PeerAddress = sender;
 				s_PeerLastHeardFrom = now;
@@ -324,6 +415,7 @@ void NetLobby::Update() {
 			} else if (fromPeer && lines[0] == "L leave") {
 				s_HasPeer = false;
 				s_Starting = false;
+				s_PeerRequest.clear();
 			} else if (fromPeer && lines[0] == "L started" && s_Starting) {
 				s_GameIsToStart = true;
 			}
@@ -334,7 +426,7 @@ void NetLobby::Update() {
 		}
 		if (s_HasPeer && now - s_LastSend > c_SendInterval) {
 			s_LastSend = now;
-			std::string text = (s_Starting ? "L start\n" : "L lobby\n") + GetLocalName() + "\n" + s_Setup.ToText() + c_ControlSchemeMark + NetLockstep::GetOwnControlSchemeText() + c_AgreementMark + GetAgreementText();
+			std::string text = (s_Starting ? "L start\n" : "L lobby\n") + GetLocalName() + "\n" + s_Setup.ToText() + c_ControlSchemeMark + NetLockstep::GetOwnControlSchemeText() + c_AgreementMark + GetAgreementText() + c_ExtrasMark + std::to_string(g_UInputMan.GetControlScheme(Players::PlayerOne)->GetDevice());
 			sendto(s_GameSocket, text.data(), text.size(), 0, reinterpret_cast<sockaddr*>(&s_PeerAddress), sizeof(s_PeerAddress));
 		}
 		if (now - s_LastAnnouncement > c_AnnounceInterval) {
@@ -344,6 +436,7 @@ void NetLobby::Update() {
 	} else if (s_State == State::Joined) {
 		for (ssize_t received; (received = recv(s_GameSocket, buffer, sizeof(buffer), MSG_DONTWAIT)) > 0;) {
 			std::string text(buffer, static_cast<size_t>(received));
+			std::string extras = TakePart(text, c_ExtrasMark);
 			std::string agreement = TakePart(text, c_AgreementMark);
 			std::string controlScheme = TakePart(text, c_ControlSchemeMark);
 			size_t nameStart = text.find('\n');
@@ -361,7 +454,15 @@ void NetLobby::Update() {
 					s_HasPeer = true;
 					s_PeerLastHeardFrom = now;
 					s_PeerName = text.substr(nameStart + 1, setupStart - nameStart - 1).substr(0, 32);
+					// Being ready was for the game as it was set up then. The game that starts is that one with its random techs settled, so it differing is as it should be.
+					if (!isStart && s_Ready && setup.ToText() != s_ReadySetup) {
+						Setup readySetup;
+						readySetup.FromText(s_ReadySetup);
+						s_ChangeSinceReady = DescribeChange(readySetup, setup);
+						s_Ready = false;
+					}
 					s_Setup = setup;
+					s_PeerDevice = std::atoi(extras.c_str());
 					s_PeerControlScheme = controlScheme;
 					s_PeerAgreement = agreement;
 					// The host only starts a game that this machine said it was ready for, but it may have changed its mind and that not have got there yet.
@@ -378,6 +479,7 @@ void NetLobby::Update() {
 		if (now - s_LastSend > c_SendInterval) {
 			s_LastSend = now;
 			std::string text = "L join\n" + std::string(s_Ready ? "1" : "0") + "\n" + GetLocalName() + c_ControlSchemeMark + NetLockstep::GetOwnControlSchemeText() + c_AgreementMark + GetAgreementText();
+			text += c_ExtrasMark + std::to_string(g_UInputMan.GetControlScheme(Players::PlayerOne)->GetDevice()) + "\n" + std::to_string(s_RequestCount) + "\n" + s_Request + "\n" + (s_Ready ? s_ReadySetup : "");
 			send(s_GameSocket, text.data(), text.size(), 0);
 		}
 	}

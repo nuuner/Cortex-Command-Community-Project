@@ -3,6 +3,8 @@
 #include <memory>
 #include <string>
 
+#include "ScenarioActivityConfigGUI.h"
+
 namespace RTE {
 
 	class AllegroScreen;
@@ -42,6 +44,9 @@ namespace RTE {
 
 	private:
 		std::unique_ptr<GUIControlManager> m_GUIControlManager; //!< The GUIControlManager which holds all the GUIControls of the LANGamesGUI.
+		std::unique_ptr<GUIControlManager> m_LobbyControlManager; //!< The GUIControlManager which holds the GUIControls of the lobby, which are those of the scenario menu.
+		std::unique_ptr<ScenarioActivityConfigGUI> m_Lobby; //!< The screen that shows the joined game as its host has set it up, which is the one that the host sets it up on.
+		std::string m_LobbyShown; //!< The Activity and Scene that the lobby is showing.
 
 		std::string m_ListedGames; //!< The games that the list was last filled with, for telling when it has to be filled again.
 
@@ -49,21 +54,10 @@ namespace RTE {
 		GUIListBox* m_GamesListBox;
 		GUIButton* m_JoinGameButton;
 		GUILabel* m_GamesStatusLabel;
-		GUICollectionBox* m_LobbyBox;
-		GUILabel* m_LobbySetupLabel;
-		GUILabel* m_LobbyPlayersLabel;
-		GUILabel* m_LobbyReadyLabel;
-		GUILabel* m_LobbyStatusLabel;
-		GUIButton* m_ControlsButton;
-		GUIButton* m_ReadyButton;
-		GUIButton* m_LeaveGameButton;
 		GUIButton* m_BackToMainButton;
 
 		/// Fills the list with the games on the network, when they have changed.
 		void UpdateGamesList();
-
-		/// Shows how the joined game is set up and who is in it.
-		void UpdateLobby();
 
 		// Disallow the use of some implicit methods.
 		LANGamesGUI(const LANGamesGUI& reference) = delete;

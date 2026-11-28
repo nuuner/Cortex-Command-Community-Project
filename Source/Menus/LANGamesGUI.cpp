@@ -4,6 +4,7 @@
 #include "NetLobby.h"
 #include "NetLockstep.h"
 #include "PresetMan.h"
+#include "Scene.h"
 #include "WindowMan.h"
 
 #include "GUI.h"
@@ -27,12 +28,16 @@ LANGamesGUI::LANGamesGUI(AllegroScreen* guiScreen, GUIInputWrapper* guiInput) {
 	rootBox->Resize(rootBoxMaxWidth, g_WindowMan.GetResY());
 
 	m_GamesBox = dynamic_cast<GUICollectionBox*>(m_GUIControlManager->GetControl("CollectionBoxGames"));
-	m_LobbyBox = dynamic_cast<GUICollectionBox*>(m_GUIControlManager->GetControl("CollectionBoxLobby"));
-	for (GUICollectionBox* box: {m_GamesBox, m_LobbyBox}) {
-		box->CenterInParent(true, true);
-		box->SetPositionAbs(box->GetXPos(), (rootBox->GetHeight() < 540) ? box->GetYPos() - 15 : 140);
-	}
-	m_LobbyBox->SetVisible(false);
+	m_GamesBox->CenterInParent(true, true);
+	m_GamesBox->SetPositionAbs(m_GamesBox->GetXPos(), (rootBox->GetHeight() < 540) ? m_GamesBox->GetYPos() - 15 : 140);
+
+	// The lobby is the scenario menu's Activity configuration screen, so that the player who joins sees the game the way the host does. The rest of that menu stays hidden.
+	m_LobbyControlManager = std::make_unique<GUIControlManager>();
+	RTEAssert(m_LobbyControlManager->Create(guiScreen, guiInput, "Base.rte/GUIs/Skins/Menus", "MainMenuSubMenuSkin.ini"), "Failed to create GUI Control Manager and load it from Base.rte/GUIs/Skins/Menus/MainMenuSubMenuSkin.ini");
+	m_LobbyControlManager->Load("Base.rte/GUIs/ScenarioGUI.ini");
+	m_LobbyControlManager->GetControl("root")->SetVisible(false);
+	m_LobbyControlManager->GetControl("ConfigRoot")->Resize(rootBoxMaxWidth, g_WindowMan.GetResY());
+	m_Lobby = std::make_unique<ScenarioActivityConfigGUI>(m_LobbyControlManager.get());
 
 	m_BackToMainButton = dynamic_cast<GUIButton*>(m_GUIControlManager->GetControl("ButtonBackToMainMenu"));
 	m_BackToMainButton->SetPositionAbs((rootBox->GetWidth() - m_BackToMainButton->GetWidth()) / 2, m_GamesBox->GetYPos() + m_GamesBox->GetHeight() + 10);
@@ -44,13 +49,6 @@ LANGamesGUI::LANGamesGUI(AllegroScreen* guiScreen, GUIInputWrapper* guiInput) {
 
 	m_JoinGameButton = dynamic_cast<GUIButton*>(m_GUIControlManager->GetControl("ButtonJoinGame"));
 	m_GamesStatusLabel = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelGamesStatus"));
-	m_LobbySetupLabel = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelLobbySetup"));
-	m_LobbyPlayersLabel = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelLobbyPlayers"));
-	m_LobbyReadyLabel = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelLobbyReady"));
-	m_LobbyStatusLabel = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelLobbyStatus"));
-	m_ControlsButton = dynamic_cast<GUIButton*>(m_GUIControlManager->GetControl("ButtonControls"));
-	m_ReadyButton = dynamic_cast<GUIButton*>(m_GUIControlManager->GetControl("ButtonReady"));
-	m_LeaveGameButton = dynamic_cast<GUIButton*>(m_GUIControlManager->GetControl("ButtonLeaveGame"));
 }
 
 void LANGamesGUI::UpdateGamesList() {
@@ -70,9 +68,11 @@ void LANGamesGUI::UpdateGamesList() {
 	}
 
 	int selectedIndex = m_GamesListBox->GetSelectedIndex();
-	m_JoinGameButton->SetEnabled(selectedIndex >= 0 && selectedIndex < static_cast<int>(games.size()) && !games[selectedIndex].Full);
+	m_JoinGameButton->SetEnabled(!NetLobby::IsJoined() && selectedIndex >= 0 && selectedIndex < static_cast<int>(games.size()) && !games[selectedIndex].Full);
 
-	if (!NetLobby::GetError().empty()) {
+	if (NetLobby::IsJoined()) {
+		m_GamesStatusLabel->SetText("Connecting to " + NetLobby::GetPeerName() + "...");
+	} else if (!NetLobby::GetError().empty()) {
 		m_GamesStatusLabel->SetText(NetLobby::GetError());
 	} else if (!NetLockstep::GetLastGameEnding().empty()) {
 		m_GamesStatusLabel->SetText(NetLockstep::GetLastGameEnding());
@@ -83,83 +83,45 @@ void LANGamesGUI::UpdateGamesList() {
 	}
 }
 
-void LANGamesGUI::UpdateLobby() {
-	const NetLobby::Setup& setup = NetLobby::GetSetup();
-	const GameActivity* activity = dynamic_cast<const GameActivity*>(g_PresetMan.GetEntityPreset(setup.ActivityClass, setup.ActivityPreset));
-	bool hasContent = NetLobby::HasContentFor(setup);
-	auto presetName = [](const std::string& moduleAndPresetName) { return moduleAndPresetName.substr(moduleAndPresetName.find('/') + 1); };
-	auto teamName = [&](int team) { return team == Activity::Teams::NoTeam ? std::string("no team yet") : (activity ? activity->GetTeamName(team) : "Team " + std::to_string(team + 1)); };
-
-	if (!NetLobby::HasPeer()) {
-		m_LobbySetupLabel->SetText("");
-		m_LobbyPlayersLabel->SetText("");
-		m_LobbyReadyLabel->SetText("");
-		m_LobbyStatusLabel->SetText("Connecting to " + NetLobby::GetPeerName() + "...");
-		m_ReadyButton->SetVisible(false);
-		return;
-	}
-
-	std::string gold = setup.StartingGold >= 1000000000 ? "Infinite" : std::to_string(setup.StartingGold) + " oz";
-	m_LobbySetupLabel->SetText(
-	    "Activity:  " + presetName(setup.ActivityPreset) + "\n" +
-	    "Scene:  " + presetName(setup.ScenePreset) + "\n" +
-	    "Difficulty:  " + Activity::GetDifficultyString(setup.Difficulty) + "\n" +
-	    "Starting gold:  " + gold + "\n" +
-	    "Fog of war:  " + (setup.FogOfWar ? "On" : "Off") + "     Deploy units:  " + (setup.DeployUnits ? "On" : "Off"));
-
-	std::string players = NetLobby::GetPeerName() + " (host)  -  " + teamName(setup.PlayerTeams[0]) + "\nYou  -  " + teamName(setup.PlayerTeams[1]);
-	std::string ready = "Sets up the game\n" + std::string(NetLobby::IsReady() ? "Ready" : "Not ready");
-	if (setup.CPUTeam != Activity::Teams::NoTeam) {
-		players += "\nCPU  -  " + teamName(setup.CPUTeam);
-	}
-	m_LobbyPlayersLabel->SetText(players);
-	m_LobbyReadyLabel->SetText(ready);
-
-	std::string disagreement = NetLobby::GetDisagreement();
-	if (!disagreement.empty()) {
-		m_LobbyStatusLabel->SetText("You can't play this game: " + disagreement);
-		hasContent = false;
-	} else if (!hasContent) {
-		m_LobbyStatusLabel->SetText("You don't have this Activity or Scene, so you can't play this game.");
-	} else if (!setup.HasPlayersOnTeams()) {
-		m_LobbyStatusLabel->SetText(NetLobby::GetPeerName() + " is still putting the players on teams.");
-	} else if (NetLobby::IsReady()) {
-		m_LobbyStatusLabel->SetText("Waiting for " + NetLobby::GetPeerName() + " to start the game...");
-	} else {
-		m_LobbyStatusLabel->SetText("Press Ready when you are good to go.");
-	}
-	m_ReadyButton->SetVisible(hasContent);
-	m_ReadyButton->SetText(NetLobby::IsReady() ? "Not Ready" : "Ready");
-	m_ControlsButton->SetText("Controls: " + NetLobby::GetOwnControlsName());
-	if (!hasContent) {
-		NetLobby::SetReady(false);
-	}
-}
-
 LANGamesGUI::UpdateResult LANGamesGUI::Update() {
 	NetLobby::Update();
 	// Leaving a lobby or getting dropped from one leads back to looking for games.
 	NetLobby::StartBrowsing();
 
-	bool inLobby = NetLobby::IsJoined();
-	if (m_LobbyBox->GetVisible() != inLobby) {
-		m_LobbyBox->SetVisible(inLobby);
-		m_GamesBox->SetVisible(!inLobby);
-		m_BackToMainButton->SetVisible(!inLobby);
-		m_ListedGames = "\n";
+	// The lobby shows once the host has said how the game is set up, and only if this machine has what it takes to play it.
+	const NetLobby::Setup& setup = NetLobby::GetSetup();
+	bool inLobby = NetLobby::IsJoined() && NetLobby::HasPeer();
+	if (inLobby && !NetLobby::HasContentFor(setup)) {
+		NetLobby::LeaveBecause("You don't have the Activity or Scene of " + NetLobby::GetPeerName() + "'s game.");
+		inLobby = false;
 	}
 	if (inLobby) {
-		UpdateLobby();
+		std::string lobbyToShow = setup.ActivityClass + "\n" + setup.ActivityPreset + "\n" + setup.ScenePreset;
+		if (!m_Lobby->IsEnabled() || lobbyToShow != m_LobbyShown) {
+			m_LobbyShown = lobbyToShow;
+			m_Lobby->SetEnabled(true, dynamic_cast<const Activity*>(g_PresetMan.GetEntityPreset(setup.ActivityClass, setup.ActivityPreset)), dynamic_cast<const Scene*>(g_PresetMan.GetEntityPreset("Scene", setup.ScenePreset)));
+		}
+		int mousePosX;
+		int mousePosY;
+		m_LobbyControlManager->GetManager()->GetInputController()->GetMousePosition(&mousePosX, &mousePosY);
+		m_LobbyControlManager->Update();
+		m_Lobby->Update(mousePosX, mousePosY);
 		if (NetLobby::GameIsToStart()) {
 			if (NetLobby::LaunchGame()) {
+				m_Lobby->SetEnabled(false);
 				g_GUISound.ExitMenuSound()->Play();
 				return UpdateResult::GameStarted;
 			}
 			NetLobby::Leave();
 		}
-	} else {
-		UpdateGamesList();
+		return UpdateResult::NoEvent;
 	}
+	// Leaving a lobby or getting dropped from one leads back to looking for games.
+	if (m_Lobby->IsEnabled()) {
+		m_Lobby->SetEnabled(false);
+		m_ListedGames = "\n";
+	}
+	UpdateGamesList();
 
 	m_GUIControlManager->Update();
 
@@ -178,15 +140,6 @@ LANGamesGUI::UpdateResult LANGamesGUI::Update() {
 					NetLobby::Game game = NetLobby::GetGames()[selectedIndex];
 					NetLobby::Join(game);
 				}
-			} else if (guiEvent.GetControl() == m_ControlsButton) {
-				g_GUISound.ButtonPressSound()->Play();
-				NetLobby::CycleOwnControls();
-			} else if (guiEvent.GetControl() == m_ReadyButton) {
-				g_GUISound.ButtonPressSound()->Play();
-				NetLobby::SetReady(!NetLobby::IsReady());
-			} else if (guiEvent.GetControl() == m_LeaveGameButton) {
-				g_GUISound.BackButtonPressSound()->Play();
-				NetLobby::Leave();
 			}
 		} else if (guiEvent.GetType() == GUIEvent::Notification) {
 			if (guiEvent.GetMsg() == GUIButton::Focused && dynamic_cast<GUIButton*>(guiEvent.GetControl())) {
@@ -200,5 +153,9 @@ LANGamesGUI::UpdateResult LANGamesGUI::Update() {
 }
 
 void LANGamesGUI::Draw() const {
+	if (m_Lobby->IsEnabled()) {
+		m_Lobby->Draw();
+		return;
+	}
 	m_GUIControlManager->Draw();
 }

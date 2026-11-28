@@ -67,6 +67,9 @@ ScenarioActivityConfigGUI::ScenarioActivityConfigGUI(GUIControlManager* parentCo
 	m_CPULockLabel = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelCPUTeamLock"));
 	m_StartErrorLabel = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelStartError"));
 	m_StartGameButton = dynamic_cast<GUIButton*>(m_GUIControlManager->GetControl("ButtonStartGame"));
+	m_TitleLabel = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("PlayerSetupHeader"));
+	m_DefaultTitle = m_TitleLabel->GetText();
+	m_LANSwitchesLabel = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelLANSwitches"));
 }
 
 void ScenarioActivityConfigGUI::PopulateTechComboBoxes() {
@@ -94,7 +97,13 @@ bool ScenarioActivityConfigGUI::IsEnabled() const {
 	return m_ActivityConfigBox->GetEnabled() && m_ActivityConfigBox->GetVisible();
 }
 
-void ScenarioActivityConfigGUI::SetEnabled(bool enable, const Activity* selectedActivity, Scene* selectedScene) {
+void ScenarioActivityConfigGUI::SetEnabled(bool enable, const Activity* selectedActivity, const Scene* selectedScene) {
+	m_SetupApplied = false;
+	m_RequestedTech.clear();
+	m_LANHadPeer = false;
+	m_LANPeerLeft = false;
+	m_LANCouldStart = false;
+	m_LANWasReady = false;
 	// A LAN game is only hosted for as long as this is showing, and has to be asked for each time.
 	if (NetLobby::IsHosting()) {
 		NetLobby::Leave();
@@ -158,7 +167,7 @@ void ScenarioActivityConfigGUI::ResetActivityConfigBox() {
 			m_PlayerBoxes[player][team]->SetDrawColor(c_GUIColorBlue);
 		}
 		if (player < Players::MaxPlayerCount) {
-			if (const Icon* playerDeviceIcon = g_UInputMan.GetSchemeIcon(player)) {
+			if (const Icon* playerDeviceIcon = GetPlayerIcon(player)) {
 				m_PlayerBoxes[player][TeamRows::DisabledTeam]->SetDrawImage(new AllegroBitmap(playerDeviceIcon->GetBitmaps32()[0]));
 			}
 			m_PlayerBoxes[player][TeamRows::DisabledTeam]->SetDrawType(GUICollectionBox::Image);
@@ -274,26 +283,264 @@ NetLobby::Setup ScenarioActivityConfigGUI::GetLANGameSetup(bool pickRandomTechs)
 	return setup;
 }
 
-std::string ScenarioActivityConfigGUI::GetLANGameStatus() {
-	for (int team = Activity::Teams::TeamOne; team < Activity::Teams::MaxTeamCount; ++team) {
-		for (int player = Players::PlayerThree; player < Players::MaxPlayerCount; ++player) {
-			if (m_PlayerBoxes.at(player).at(team)->GetDrawType() == GUICollectionBox::Image) {
-				return "LAN games are for two players. Take players 3 and 4 off the teams!";
+std::string ScenarioActivityConfigGUI::GetLANGameStatus(const std::string& gridError, bool& canStart) {
+	canStart = false;
+	NetLobby::Setup setup = GetLANGameSetup(false);
+	if (!NetLobby::HasPeer()) {
+		if (m_LANPeerLeft && m_LANPeerLeftTimer.GetElapsedRealTimeMS() < 4000) {
+			return m_LANPeerName + " left the game.";
+		}
+		return "Waiting for a player to join. They find your game in their Multiplayer menu.";
+	}
+	const std::string& peerName = NetLobby::GetPeerName();
+	if (std::string disagreement = NetLobby::GetDisagreement(); !disagreement.empty()) {
+		return peerName + " can't play this game: " + disagreement;
+	} else if (setup.PlayerTeams[0] == Activity::Teams::NoTeam) {
+		return "Put yourself (P1) on a team!";
+	} else if (setup.PlayerTeams[1] == Activity::Teams::NoTeam) {
+		return peerName + " has joined and is picking a team (P2).";
+	} else if (!gridError.empty()) {
+		return gridError;
+	} else if (NetLobby::IsStarting()) {
+		return "Starting the game with " + peerName + "...";
+	} else if (!NetLobby::IsPeerReady()) {
+		return peerName + " has joined. Waiting for them to be ready...";
+	}
+	canStart = true;
+	return peerName + " is ready.";
+}
+
+bool ScenarioActivityConfigGUI::CanPlace(int player, int row) const {
+	return (row == TeamRows::DisabledTeam || m_SelectedActivity->TeamActive(row)) && row != m_LockedCPUTeam && (m_LockedCPUTeam == Activity::Teams::NoTeam || player != PlayerColumns::PlayerCPU);
+}
+
+const Icon* ScenarioActivityConfigGUI::GetPlayerIcon(int player) const {
+	if (player == PlayerColumns::PlayerCPU) {
+		return dynamic_cast<const Icon*>(g_PresetMan.GetEntityPreset("Icon", "Device CPU"));
+	}
+	// The two players of a LAN game each play with what their own machine has for its first player.
+	if ((NetLobby::IsHosting() || NetLobby::IsJoined()) && player <= Players::PlayerTwo) {
+		bool isOwn = player == (NetLobby::IsJoined() ? Players::PlayerTwo : Players::PlayerOne);
+		return isOwn ? g_UInputMan.GetSchemeIcon(Players::PlayerOne) : g_UInputMan.GetDeviceIcon(NetLobby::GetPeerDevice());
+	}
+	return g_UInputMan.GetSchemeIcon(player);
+}
+
+void ScenarioActivityConfigGUI::PlaceInColumn(int player, int row) {
+	for (int team = Activity::Teams::TeamOne; team < TeamRows::TeamRowCount; ++team) {
+		GUICollectionBox* cell = m_PlayerBoxes.at(player).at(team);
+		if (team == row) {
+			cell->SetDrawType(GUICollectionBox::Image);
+			if (const Icon* icon = GetPlayerIcon(player)) {
+				cell->SetDrawImage(new AllegroBitmap(icon->GetBitmaps32()[0]));
+			}
+		} else {
+			cell->SetDrawType(GUICollectionBox::Color);
+			cell->SetDrawColor(c_GUIColorBlue);
+		}
+	}
+}
+
+void ScenarioActivityConfigGUI::RefreshLANIcons() {
+	std::array<int, 2> devices = {g_UInputMan.GetControlScheme(Players::PlayerOne)->GetDevice(), NetLobby::GetPeerDevice()};
+	if (devices != m_LANShownDevices) {
+		m_LANShownDevices = devices;
+		for (int player = Players::PlayerOne; player <= Players::PlayerTwo; ++player) {
+			for (int team = Activity::Teams::TeamOne; team < TeamRows::TeamRowCount; ++team) {
+				if (m_PlayerBoxes.at(player).at(team)->GetDrawType() == GUICollectionBox::Image) {
+					PlaceInColumn(player, team);
+					break;
+				}
 			}
 		}
 	}
-	if (!GetLANGameSetup(false).HasPlayersOnTeams()) {
-		return "Put player 1 (you) and player 2 (the player who joins) on teams!";
-	} else if (!NetLobby::HasPeer()) {
-		return "Waiting for a player to join. Each of you uses your own player 1 controls.";
-	} else if (std::string disagreement = NetLobby::GetDisagreement(); !disagreement.empty()) {
-		return NetLobby::GetPeerName() + " can't play this game: " + disagreement;
-	} else if (!NetLobby::IsPeerReady()) {
-		return NetLobby::GetPeerName() + " has joined. Waiting for them to be ready...";
-	} else if (NetLobby::IsStarting()) {
-		return "Starting the game with " + NetLobby::GetPeerName() + "...";
+}
+
+bool ScenarioActivityConfigGUI::SelectTech(int team, const std::string& tech) {
+	int moduleID = tech == "-All-" ? -2 : (tech == "-Random-" ? -1 : g_PresetMan.GetModuleID(tech));
+	if (moduleID < 0 && tech != "-All-" && tech != "-Random-") {
+		return false;
 	}
-	return "";
+	const std::vector<GUIListPanel::Item*>* items = m_TeamTechComboBoxes.at(team)->GetListPanel()->GetItemList();
+	for (size_t index = 0; index < items->size(); ++index) {
+		if (items->at(index)->m_ExtraIndex == moduleID) {
+			m_TeamTechComboBoxes.at(team)->SetSelectedIndex(static_cast<int>(index));
+			return true;
+		}
+	}
+	return false;
+}
+
+void ScenarioActivityConfigGUI::ApplySetup(const NetLobby::Setup& setup) {
+	auto onOrOff = [](bool on) { return on ? "On" : "Off"; };
+	m_ActivityDifficultySlider->SetValue(setup.Difficulty);
+	m_ActivityDifficultyLabel->SetText(" " + Activity::GetDifficultyString(setup.Difficulty));
+	m_StartingGoldAdjustedManually = true;
+	m_StartingGoldSlider->SetValue(std::min<int>(setup.StartingGold, m_StartingGoldSlider->GetMaximum()));
+	UpdateStartingGoldSliderAndLabel();
+	m_RequireClearPathToOrbitCheckbox->SetCheck(setup.RequireClearPathToOrbit ? GUICheckbox::Checked : GUICheckbox::Unchecked);
+	m_FogOfWarCheckbox->SetCheck(setup.FogOfWar ? GUICheckbox::Checked : GUICheckbox::Unchecked);
+	m_DeployUnitsCheckbox->SetCheck(setup.DeployUnits ? GUICheckbox::Checked : GUICheckbox::Unchecked);
+	m_LANSwitchesLabel->SetText(std::string("Clear path to orbit required: ") + onOrOff(setup.RequireClearPathToOrbit) + "      Fog of War: " + onOrOff(setup.FogOfWar) + "      Deploy units: " + onOrOff(setup.DeployUnits));
+
+	// The other machine is not to be trusted with which teams there are.
+	auto rowOfTeam = [](int team) { return (team >= Activity::Teams::TeamOne && team < Activity::Teams::MaxTeamCount) ? team : static_cast<int>(TeamRows::DisabledTeam); };
+	PlaceInColumn(Players::PlayerOne, rowOfTeam(setup.PlayerTeams[0]));
+	PlaceInColumn(Players::PlayerTwo, rowOfTeam(setup.PlayerTeams[1]));
+	PlaceInColumn(PlayerColumns::PlayerCPU, rowOfTeam(setup.CPUTeam));
+	for (int team = Activity::Teams::TeamOne; team < Activity::Teams::MaxTeamCount; ++team) {
+		SelectTech(team, setup.TeamTechs[team]);
+		m_TeamAISkillSliders.at(team)->SetValue(setup.TeamAISkills[team]);
+		m_TeamAISkillLabels.at(team)->SetText(Activity::GetAISkillString(setup.TeamAISkills[team]));
+	}
+}
+
+void ScenarioActivityConfigGUI::UpdateLANLook() {
+	bool joined = NetLobby::IsJoined();
+	bool inLANGame = joined || NetLobby::IsHosting();
+	if (int look = joined ? 2 : (inLANGame ? 1 : 0); look != m_LANLook) {
+		m_LANLook = look;
+		// A LAN game always has something to say about how it is coming along, so that gets a row of its own above the button.
+		m_ActivityConfigBox->Resize(m_ActivityConfigBox->GetWidth(), inLANGame ? 320 : 298);
+		m_StartErrorLabel->SetPositionRel(15, inLANGame ? 266 : 270);
+		m_StartErrorLabel->Resize(497, inLANGame ? 24 : 20);
+		m_StartGameButton->SetPositionRel(214, inLANGame ? 293 : 270);
+		m_StartGameButton->SetText("Start Game");
+		m_CancelConfigButton->SetText(joined ? "Leave" : "Cancel");
+		m_TitleLabel->SetText(m_DefaultTitle);
+	}
+	// What the player who joined can't change shows as its value alone, since nothing about a control tells that it is locked.
+	m_ActivityDifficultySlider->SetVisible(!joined);
+	m_StartingGoldSlider->SetVisible(!joined);
+	m_RequireClearPathToOrbitCheckbox->SetVisible(!joined);
+	m_FogOfWarCheckbox->SetVisible(!joined);
+	m_DeployUnitsCheckbox->SetVisible(!joined);
+	m_LANSwitchesLabel->SetVisible(joined);
+	if (joined) {
+		for (GUISlider* teamAISkillSlider: m_TeamAISkillSliders) {
+			teamAISkillSlider->SetVisible(false);
+		}
+	}
+	// shortcut: a LAN game has one CPU team at most, so Activities that are for watching several of them can't be hosted. Send all the CPU teams to let them.
+	m_HostLANGameCheckbox->SetVisible(!joined && m_SelectedActivity->GetMaxPlayerSupport() >= 2 && !m_SelectedActivity->GetHumansCanSpectate());
+	m_LANControlsButton->SetVisible(inLANGame);
+	m_LANControlsButton->SetText("Controls: " + NetLobby::GetOwnControlsName());
+}
+
+bool ScenarioActivityConfigGUI::UpdateAsHost(std::string& status, bool& canStart) {
+	NetLobby::Update();
+	bool hasPeer = NetLobby::HasPeer();
+	if (hasPeer != m_LANHadPeer) {
+		m_LANHadPeer = hasPeer;
+		m_LANPeerLeft = !hasPeer;
+		// The player who joins starts out on no team, and one who leaves doesn't leave their place on a team to the next.
+		PlaceInColumn(Players::PlayerTwo, hasPeer ? static_cast<int>(TeamRows::DisabledTeam) : -1);
+		if (hasPeer) {
+			m_LANPeerName = NetLobby::GetPeerName();
+			g_GUISound.EnterMenuSound()->Play();
+		} else {
+			m_LANPeerLeftTimer.Reset();
+			g_GUISound.BackButtonPressSound()->Play();
+		}
+	}
+	if (std::string request = NetLobby::TakeRequest(); hasPeer && !request.empty()) {
+		NetLobby::Setup setup = GetLANGameSetup(false);
+		int joinerTeam = setup.PlayerTeams[1];
+		if (request.starts_with("team ")) {
+			int team = std::atoi(request.c_str() + 5);
+			int row = team == Activity::Teams::NoTeam ? static_cast<int>(TeamRows::DisabledTeam) : team;
+			// The player who joined can't take a team from the CPU, which is the host's to place.
+			if (row >= 0 && row < TeamRows::TeamRowCount && CanPlace(Players::PlayerTwo, row) && m_PlayerBoxes.at(Players::PlayerTwo).at(row)->GetDrawType() != GUICollectionBox::Image && (row == TeamRows::DisabledTeam || m_PlayerBoxes.at(PlayerColumns::PlayerCPU).at(row)->GetDrawType() != GUICollectionBox::Image)) {
+				HandleClickOnPlayerTeamSetupCell(Players::PlayerTwo, row);
+			}
+		} else if (request.starts_with("tech ") && joinerTeam != Activity::Teams::NoTeam && joinerTeam != setup.PlayerTeams[0] && m_SelectedActivity->GetTeamTechSwitchEnabled(joinerTeam)) {
+			SelectTech(joinerTeam, request.substr(5));
+		}
+	}
+	RefreshLANIcons();
+	NetLobby::SetHostedSetup(GetLANGameSetup(false));
+	status = GetLANGameStatus(status, canStart);
+	if (canStart && !m_LANCouldStart) {
+		g_GUISound.ConfirmSound()->Play();
+	}
+	m_LANCouldStart = canStart;
+	m_TitleLabel->SetText(hasPeer ? "LAN GAME WITH " + NetLobby::GetPeerName() : "LAN GAME - WAITING FOR A PLAYER");
+
+	if (NetLobby::GameIsToStart()) {
+		if (NetLobby::LaunchGame()) {
+			SetEnabled(false);
+			return true;
+		}
+		NetLobby::Leave();
+		m_HostLANGameCheckbox->SetCheck(GUICheckbox::Unchecked);
+	}
+	return false;
+}
+
+bool ScenarioActivityConfigGUI::UpdateAsJoiner(int mouseX, int mouseY) {
+	const NetLobby::Setup& setup = NetLobby::GetSetup();
+	// Asking the host for a tech that it doesn't give leaves the screen showing what was asked for, so it gets filled in again after a while.
+	if (!m_SetupApplied || setup != m_AppliedSetup || (!m_RequestedTech.empty() && m_RequestTimer.GetElapsedRealTimeMS() > 1000)) {
+		ApplySetup(setup);
+		m_AppliedSetup = setup;
+		m_SetupApplied = true;
+		m_RequestedTech.clear();
+	}
+	RefreshLANIcons();
+	UpdatePlayerTeamSetupCell(mouseX, mouseY);
+
+	int hostTeam = setup.PlayerTeams[0];
+	int ownTeam = setup.PlayerTeams[1];
+	for (int team = Activity::Teams::TeamOne; team < Activity::Teams::MaxTeamCount; ++team) {
+		// The tech of a team is its player's to pick, and the host's when both players are on it.
+		bool ownsTech = team == ownTeam && team != hostTeam && m_SelectedActivity->GetTeamTechSwitchEnabled(team);
+		m_TeamTechComboBoxes.at(team)->SetEnabled(ownsTech);
+		if (ownsTech && !m_TeamTechComboBoxes.at(team)->IsDropped()) {
+			std::string pickedTech = GetLANGameSetup(false).TeamTechs[team];
+			if (pickedTech != setup.TeamTechs[team] && pickedTech != m_RequestedTech) {
+				NetLobby::SendRequest("tech " + pickedTech);
+				m_RequestedTech = pickedTech;
+				m_RequestTimer.Reset();
+			}
+		}
+	}
+
+	const std::string& hostName = NetLobby::GetPeerName();
+	std::string status;
+	bool canBeReady = false;
+	if (std::string disagreement = NetLobby::GetDisagreement(); !disagreement.empty()) {
+		status = "You can't play this game: " + disagreement;
+	} else if (ownTeam == Activity::Teams::NoTeam) {
+		status = "Pick a team: click a cell in your column (P2).";
+	} else if (hostTeam == Activity::Teams::NoTeam) {
+		status = hostName + " is not on a team yet.";
+	} else {
+		canBeReady = true;
+		if (NetLobby::IsReady()) {
+			status = "You are ready. Waiting for " + hostName + " to start the game...";
+		} else if (!NetLobby::GetChangeSinceReady().empty()) {
+			status = NetLobby::GetChangeSinceReady() + " Press Ready again.";
+		} else {
+			status = "Press Ready when you are good to go.";
+		}
+	}
+	if (!canBeReady && NetLobby::IsReady()) {
+		NetLobby::SetReady(false);
+	}
+	if (m_LANWasReady && !NetLobby::IsReady() && !NetLobby::GetChangeSinceReady().empty()) {
+		g_GUISound.UserErrorSound()->Play();
+	}
+	m_LANWasReady = NetLobby::IsReady();
+
+	m_TitleLabel->SetText((m_SelectedActivity->GetPresetName() + " on " + m_SelectedScene->GetPresetName()).substr(0, 44));
+	m_StartErrorLabel->SetText(status);
+	m_StartErrorLabel->SetVisible(true);
+	m_StartGameButton->SetVisible(canBeReady);
+	m_StartGameButton->SetText(NetLobby::IsReady() ? "Cancel Ready" : "Ready");
+	if (canBeReady && !NetLobby::IsReady()) {
+		m_GUIControlManager->GetManager()->SetFocus(m_StartGameButtonBlinkTimer.AlternateReal(500) ? m_StartGameButton : nullptr);
+	}
+	return HandleInputEvents();
 }
 
 void ScenarioActivityConfigGUI::StartGame() {
@@ -351,6 +598,10 @@ void ScenarioActivityConfigGUI::StartGame() {
 }
 
 bool ScenarioActivityConfigGUI::Update(int mouseX, int mouseY) {
+	UpdateLANLook();
+	if (NetLobby::IsJoined()) {
+		return UpdateAsJoiner(mouseX, mouseY);
+	}
 	UpdatePlayerTeamSetupCell(mouseX, mouseY);
 
 	int teamsWithPlayers = 0;
@@ -377,9 +628,6 @@ bool ScenarioActivityConfigGUI::Update(int mouseX, int mouseY) {
 	int maxHumanPlayers = m_SelectedActivity->GetMaxPlayerSupport();
 	int minTeamsRequired = m_SelectedActivity->GetMinTeamsRequired();
 
-	m_LANControlsButton->SetVisible(NetLobby::IsHosting());
-	m_LANControlsButton->SetText("Controls: " + NetLobby::GetOwnControlsName());
-
 	std::vector humanPlayers = GetHumanPlayers();
 	std::string errorMessage = "";
 	if (humansInTeams > maxHumanPlayers) {
@@ -388,25 +636,18 @@ bool ScenarioActivityConfigGUI::Update(int mouseX, int mouseY) {
 		errorMessage = "Assign players to at least " + std::to_string(minTeamsRequired) + " of the teams!";
 	} else if (teamWithHumans == 0 && !m_SelectedActivity->GetHumansCanSpectate()) {
 		errorMessage = "Assign human players to at least one team!";
-	} else if (NetLobby::IsHosting()) {
-		NetLobby::Update();
-		NetLobby::SetHostedSetup(GetLANGameSetup(false));
-		errorMessage = GetLANGameStatus();
-		if (NetLobby::GameIsToStart()) {
-			if (NetLobby::LaunchGame()) {
-				SetEnabled(false);
-				return true;
-			}
-			NetLobby::Leave();
-			m_HostLANGameCheckbox->SetCheck(GUICheckbox::Unchecked);
-		}
-	} else if (g_UInputMan.CheckMultiMouseKeyboardEnabled(humanPlayers) && !g_UInputMan.AllPlayerInputDevicesKnown(humanPlayers)) {
+	} else if (!NetLobby::IsHosting() && g_UInputMan.CheckMultiMouseKeyboardEnabled(humanPlayers) && !g_UInputMan.AllPlayerInputDevicesKnown(humanPlayers)) {
 		errorMessage = "Some players have not set keyboard or mouse devices. Please go to input settings to configure!";
 	}
 
+	bool canStart = errorMessage.empty();
+	// A LAN game is kept going whatever is wrong with the teams, since the player who joins is who puts that right.
+	if (NetLobby::IsHosting() && UpdateAsHost(errorMessage, canStart)) {
+		return true;
+	}
 	m_StartErrorLabel->SetText(errorMessage);
 	m_StartErrorLabel->SetVisible(!errorMessage.empty());
-	m_StartGameButton->SetVisible(errorMessage.empty());
+	m_StartGameButton->SetVisible(canStart);
 
 	if (m_StartGameButton->GetVisible()) {
 		m_GUIControlManager->GetManager()->SetFocus(m_StartGameButtonBlinkTimer.AlternateReal(500) ? m_StartGameButton : nullptr);
@@ -459,9 +700,22 @@ void ScenarioActivityConfigGUI::UpdatePlayerTeamSetupCell(int mouseX, int mouseY
 				}
 			}
 		}
-		if ((m_SelectedActivity->TeamActive(hoveredTeam) || hoveredTeam == TeamRows::DisabledTeam) && hoveredTeam != m_LockedCPUTeam && (m_LockedCPUTeam == Activity::Teams::NoTeam || hoveredPlayer != PlayerColumns::PlayerCPU) && m_PlayerBoxes.at(hoveredPlayer).at(hoveredTeam)->GetDrawType() != GUICollectionBox::Image) {
+		bool canClick = hoveredPlayer < PlayerColumns::PlayerColumnCount && CanPlace(hoveredPlayer, hoveredTeam) && m_PlayerBoxes.at(hoveredPlayer).at(hoveredTeam)->GetDrawType() != GUICollectionBox::Image;
+		// In a LAN game each player puts themselves on a team, and the CPU is the host's to place.
+		if (NetLobby::IsHosting()) {
+			canClick = canClick && (hoveredPlayer == Players::PlayerOne || hoveredPlayer == PlayerColumns::PlayerCPU);
+		} else if (NetLobby::IsJoined()) {
+			canClick = canClick && hoveredPlayer == Players::PlayerTwo && (hoveredTeam == TeamRows::DisabledTeam || m_PlayerBoxes.at(PlayerColumns::PlayerCPU).at(hoveredTeam)->GetDrawType() != GUICollectionBox::Image);
+		}
+		if (canClick) {
 			if (g_UInputMan.MenuButtonReleased(UInputMan::MenuCursorButtons::MENU_PRIMARY)) {
-				HandleClickOnPlayerTeamSetupCell(hoveredPlayer, hoveredTeam);
+				if (NetLobby::IsJoined()) {
+					// The host is who puts players on teams, so that both machines have them the same.
+					NetLobby::SendRequest("team " + std::to_string(hoveredTeam == TeamRows::DisabledTeam ? static_cast<int>(Activity::Teams::NoTeam) : hoveredTeam));
+					g_GUISound.FocusChangeSound()->Play();
+				} else {
+					HandleClickOnPlayerTeamSetupCell(hoveredPlayer, hoveredTeam);
+				}
 			} else if (m_PlayerBoxes.at(hoveredPlayer).at(hoveredTeam)->GetDrawType() == GUICollectionBox::Color && m_PlayerBoxes.at(hoveredPlayer).at(hoveredTeam)->GetDrawColor() != c_GUIColorLightBlue) {
 				m_PlayerBoxes.at(hoveredPlayer).at(hoveredTeam)->SetDrawColor(c_GUIColorLightBlue);
 				g_GUISound.SelectionChangeSound()->Play();
@@ -472,7 +726,7 @@ void ScenarioActivityConfigGUI::UpdatePlayerTeamSetupCell(int mouseX, int mouseY
 
 void ScenarioActivityConfigGUI::HandleClickOnPlayerTeamSetupCell(int clickedPlayer, int clickedTeam) {
 	m_PlayerBoxes.at(clickedPlayer).at(clickedTeam)->SetDrawType(GUICollectionBox::Image);
-	const Icon* playerIcon = (clickedPlayer != PlayerColumns::PlayerCPU) ? g_UInputMan.GetSchemeIcon(clickedPlayer) : dynamic_cast<const Icon*>(g_PresetMan.GetEntityPreset("Icon", "Device CPU"));
+	const Icon* playerIcon = GetPlayerIcon(clickedPlayer);
 	if (playerIcon) {
 		m_PlayerBoxes.at(clickedPlayer).at(clickedTeam)->SetDrawImage(new AllegroBitmap(playerIcon->GetBitmaps32()[0]));
 	}
@@ -503,7 +757,7 @@ void ScenarioActivityConfigGUI::HandleClickOnPlayerTeamSetupCell(int clickedPlay
 				m_PlayerBoxes.at(humanPlayer).at(clickedTeam)->SetDrawType(GUICollectionBox::Color);
 				m_PlayerBoxes.at(humanPlayer).at(clickedTeam)->SetDrawColor(c_GUIColorBlue);
 				m_PlayerBoxes.at(humanPlayer).at(TeamRows::DisabledTeam)->SetDrawType(GUICollectionBox::Image);
-				playerIcon = g_UInputMan.GetSchemeIcon(humanPlayer);
+				playerIcon = GetPlayerIcon(humanPlayer);
 				if (playerIcon) {
 					m_PlayerBoxes.at(humanPlayer).at(TeamRows::DisabledTeam)->SetDrawImage(new AllegroBitmap(playerIcon->GetBitmaps32()[0]));
 				}
@@ -539,10 +793,19 @@ bool ScenarioActivityConfigGUI::HandleInputEvents() {
 				NetLobby::CycleOwnControls();
 			} else if (guiEvent.GetControl() == m_CancelConfigButton) {
 				g_GUISound.BackButtonPressSound()->Play();
+				if (NetLobby::IsJoined()) {
+					// Whoever shows this screen for the joined game stops doing so once it is left.
+					NetLobby::Leave();
+					continue;
+				}
 				SetEnabled(false);
 			} else if (guiEvent.GetControl() == m_StartGameButton) {
 				// Make sure all players have known input devices if multimouse is enabled.
 				g_GUISound.ButtonPressSound()->Play();
+				if (NetLobby::IsJoined()) {
+					NetLobby::SetReady(!NetLobby::IsReady());
+					continue;
+				}
 				StartGame();
 				if (NetLobby::IsHosting()) {
 					continue;
@@ -555,9 +818,17 @@ bool ScenarioActivityConfigGUI::HandleInputEvents() {
 				if (m_HostLANGameCheckbox->GetCheck() == GUICheckbox::Checked && !NetLobby::IsHosting()) {
 					if (!NetLobby::StartHosting()) {
 						m_HostLANGameCheckbox->SetCheck(GUICheckbox::Unchecked);
+					} else {
+						// Player two is whoever joins, and players three and four have no part in a LAN game.
+						m_LANHadPeer = false;
+						m_LANPeerLeft = false;
+						PlaceInColumn(Players::PlayerTwo, -1);
+						PlaceInColumn(Players::PlayerThree, TeamRows::DisabledTeam);
+						PlaceInColumn(Players::PlayerFour, TeamRows::DisabledTeam);
 					}
 				} else if (m_HostLANGameCheckbox->GetCheck() != GUICheckbox::Checked && NetLobby::IsHosting()) {
 					NetLobby::Leave();
+					PlaceInColumn(Players::PlayerTwo, TeamRows::DisabledTeam);
 				}
 			} else if (guiEvent.GetControl() == m_ActivityDifficultySlider) {
 				m_ActivityDifficultyLabel->SetText(" " + Activity::GetDifficultyString(m_ActivityDifficultySlider->GetValue()));
@@ -610,6 +881,14 @@ void ScenarioActivityConfigGUI::Draw() {
 			drawing_mode(DRAW_MODE_SOLID, nullptr, 0, 0);
 		}
 		rectPosY += 25;
+	}
+
+	if (NetLobby::IsHosting() || NetLobby::IsJoined()) {
+		// Players three and four have no part in a LAN game, and their columns show it the way that teams which can't be played do.
+		drawing_mode(DRAW_MODE_TRANS, nullptr, 0, 0);
+		set_screen_blender(230, 230, 230, 230);
+		rectfill(g_FrameMan.GetBackBuffer32(), m_PlayersAndTeamsConfigBox->GetXPos() + 173, m_PlayersAndTeamsConfigBox->GetYPos() + 2, m_PlayersAndTeamsConfigBox->GetXPos() + 241, m_PlayersAndTeamsConfigBox->GetYPos() + m_PlayersAndTeamsConfigBox->GetHeight() - 3, c_GUIColorDarkBlue);
+		drawing_mode(DRAW_MODE_SOLID, nullptr, 0, 0);
 	}
 
 	int linePosY = 25;

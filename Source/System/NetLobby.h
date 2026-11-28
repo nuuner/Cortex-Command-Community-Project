@@ -8,7 +8,6 @@ namespace RTE {
 	/// Gets two machines on the same local network together for a game of NetLockstep, from the menus.
 	/// The machine that hosts keeps announcing its game to the network, and the other one picks it from the games that it hears of. The host then shows the other machine how the game is set up, and starts it once the other player is ready.
 	/// shortcut: local network only, and two players. Finding games further away takes a server that both machines can reach, see the punch-through item of the todo.
-	/// shortcut: nothing checks that both machines have the same version, mods and settings, other than that the joiner has the Activity and Scene. Compare them here once that bites.
 	class NetLobby {
 
 	public:
@@ -67,8 +66,26 @@ namespace RTE {
 		/// @return Whether that could be tried. It takes hearing from the host for it to have worked, see HasPeer.
 		static bool Join(const Game& game);
 
-		/// Sets whether this machine's player is ready to start, when it joined a game.
-		static void SetReady(bool ready) { s_Ready = ready; }
+		/// Sets whether this machine's player is ready to start, when it joined a game. Being ready is for the game as it is set up right then, and ends when the setup changes.
+		static void SetReady(bool ready);
+
+		/// Gets what about the setup changed that ended this machine's player being ready, as a sentence to show, or nothing if nothing did since they last said to be ready.
+		static const std::string& GetChangeSinceReady() { return s_ChangeSinceReady; }
+
+		/// Asks the host for something that only it can change, when joined to a game: "team N" to be put on a team (-1 for none), or "tech NAME" for the tech of the team that this machine's player is on.
+		/// Asking again before the host heard of it replaces what was asked for.
+		static void SendRequest(const std::string& request);
+
+		/// Takes what the machine that joined last asked for, when hosting.
+		/// @return What it asked for, see SendRequest, or nothing if there is nothing new.
+		static std::string TakeRequest();
+
+		/// Gets which input device the other machine's player plays with.
+		/// @return The InputDevice, or -1 if the other machine isn't there.
+		static int GetPeerDevice();
+
+		/// Stops being joined to a game, as Leave does, and has GetError give why.
+		static void LeaveBecause(const std::string& error);
 
 		/// Gets whether this machine's player said to be ready to start.
 		static bool IsReady() { return s_Ready; }
@@ -88,8 +105,8 @@ namespace RTE {
 		/// Gets what the other machine calls itself.
 		static const std::string& GetPeerName() { return s_PeerName; }
 
-		/// Gets whether the player that joined is ready to start.
-		static bool IsPeerReady() { return s_HasPeer && s_PeerReady; }
+		/// Gets whether the player that joined is ready to start the game as it is set up right now.
+		static bool IsPeerReady();
 
 		/// Gets how the game is set up: by this machine when hosting, or by the host when joined.
 		static const Setup& GetSetup() { return s_Setup; }
@@ -145,6 +162,7 @@ namespace RTE {
 		static std::string s_PeerName;
 		static bool s_PeerReady;
 		static bool s_Ready;
+		static std::string s_ChangeSinceReady;
 		static bool s_Starting;
 		static bool s_GameIsToStart;
 		static std::string s_Error;
