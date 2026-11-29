@@ -13,12 +13,14 @@
 #include "ConsoleMan.h"
 #include "InputRecorder.h"
 #include "InputScheme.h"
+#include "NetLobby.h"
 #include "UInputMan.h"
 #include "RTETools.h"
 #include "System.h"
 
 #include <atomic>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -115,6 +117,13 @@ namespace {
 	bool s_ControlSchemesAreTakenOver = false; //!< Whether the control schemes are the game's, and the players' own are to be put back.
 	Clock::time_point s_LastHeardFrom; //!< When something last arrived from the other machine.
 	bool s_PeerIsGone = false; //!< Whether the other machine has disconnected.
+	std::atomic<bool> s_SendWasRefused = false; //!< Whether the other machine refused something that it was sent, which a machine does when the game on it is no longer there.
+	std::string s_PeerName = "the other player"; //!< What the other machine's player is called.
+	std::function<void()> s_WaitCallback; //!< What keeps the window alive and drawn while this machine waits for the other one.
+	std::string s_WaitText; //!< What the player is shown about the wait that is going on, if one is.
+	bool s_Paused = false; //!< Whether a player has paused the game.
+	int s_PausedBy = 0; //!< Which player paused it, who is the one who can resume it.
+	long long s_ResumeAtUpdate = 0; //!< The simulation update at which the paused game carries on, or 0 if it hasn't been resumed. The players get a few seconds of warning.
 	bool s_ApplyingInput = false; //!< Whether input is being handed back to UInputMan, and so shouldn't be captured.
 
 	long long s_SimUpdate = 0; //!< How many simulation updates have begun.
@@ -243,8 +252,28 @@ namespace {
 
 	/// Sends a message right away. A lost message is made up for by the next, so whether it got there isn't checked.
 	void SendNow(const std::string& text) {
-		if (s_Socket >= 0) {
-			send(s_Socket, text.data(), text.size(), 0);
+		if (s_Socket >= 0 && send(s_Socket, text.data(), text.size(), 0) < 0 && errno == ECONNREFUSED) {
+			s_SendWasRefused = true;
+		}
+	}
+
+	std::string StartOfSentence(std::string text) {
+		if (!text.empty()) {
+			text[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(text[0])));
+		}
+		return text;
+	}
+
+	/// Handles this machine's player pressing what pauses the game: Escape, or Start on a gamepad.
+	void HandlePauseKey(std::vector<std::string>& pendingLines, bool& leaveIsWanted, int localPlayer) {
+		if (!s_WaitText.empty()) {
+			// There is no telling the other machine anything while it is being waited for, so this is the way out of the wait.
+			leaveIsWanted = true;
+		} else if (!s_Paused) {
+			// Pausing and resuming go to both machines as input does, so that both do it at the same simulation update.
+			pendingLines.emplace_back("Z 1");
+		} else if (s_PausedBy == localPlayer && s_ResumeAtUpdate == 0) {
+			pendingLines.emplace_back("Z 0");
 		}
 	}
 
@@ -356,21 +385,38 @@ bool NetLockstep::CaptureLocalInput(const SDL_Event& inputEvent) {
 	switch (inputEvent.type) {
 		case SDL_EVENT_KEY_UP:
 		case SDL_EVENT_KEY_DOWN:
-			// shortcut: Escape pauses into the menus, which the two machines would then get through on their own. It leaves the game instead, until pausing is synced.
 			if (inputEvent.key.scancode == SDL_SCANCODE_ESCAPE) {
-				s_LeaveIsWanted = s_LeaveIsWanted || (s_StartedFromMenus && inputEvent.type == SDL_EVENT_KEY_DOWN);
+				if (inputEvent.type == SDL_EVENT_KEY_DOWN && !inputEvent.key.repeat) {
+					HandlePauseKey(s_PendingLines, s_LeaveIsWanted, s_LocalPlayer);
+				}
+				return true;
+			}
+			// Nothing gets pressed in a paused game, other than what ends it for both players. What was held gets let go of still, so that it isn't stuck down when the game carries on.
+			if (s_Paused && inputEvent.type == SDL_EVENT_KEY_DOWN) {
+				if (inputEvent.key.scancode == SDL_SCANCODE_F10 && !inputEvent.key.repeat) {
+					s_PendingLines.emplace_back("X");
+				}
 				return true;
 			}
 			playerEvent.key.which = deviceID;
 			break;
 		case SDL_EVENT_MOUSE_MOTION:
+			if (s_Paused) {
+				return true;
+			}
 			playerEvent.motion.which = deviceID;
 			break;
 		case SDL_EVENT_MOUSE_BUTTON_UP:
 		case SDL_EVENT_MOUSE_BUTTON_DOWN:
+			if (s_Paused && inputEvent.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+				return true;
+			}
 			playerEvent.button.which = deviceID;
 			break;
 		case SDL_EVENT_MOUSE_WHEEL:
+			if (s_Paused) {
+				return true;
+			}
 			playerEvent.wheel.which = deviceID;
 			break;
 		// shortcut: every gamepad of this machine counts as its player's, and joysticks that SDL doesn't know as gamepads are left out.
@@ -379,6 +425,15 @@ bool NetLockstep::CaptureLocalInput(const SDL_Event& inputEvent) {
 			break;
 		case SDL_EVENT_GAMEPAD_BUTTON_UP:
 		case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+			if (inputEvent.gbutton.button == SDL_GAMEPAD_BUTTON_START) {
+				if (inputEvent.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+					HandlePauseKey(s_PendingLines, s_LeaveIsWanted, s_LocalPlayer);
+				}
+				return true;
+			}
+			if (s_Paused && inputEvent.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+				return true;
+			}
 			playerEvent.gbutton.which = deviceID;
 			break;
 		default:
@@ -475,14 +530,36 @@ void NetLockstep::BeginSimUpdate() {
 	if (UseReceivedBlob()) {
 		return;
 	}
+	Clock::time_point lastWaitDraw{};
 	while (s_RemoteCompleteThrough < s_SimUpdate && !s_Desynced) {
 		// The other machine can't be heard from while it loads the game, which is why it gets longer before it has been.
-		bool silentForTooLong = Clock::now() - std::max(waitStart, s_LastHeardFrom) > std::chrono::seconds(s_RemoteCompleteThrough > 0 ? c_SilenceTimeoutS : c_WaitTimeoutS);
-		if (s_PeerIsGone || silentForTooLong) {
+		bool isLoading = s_RemoteCompleteThrough <= 0;
+		int limitS = isLoading ? c_WaitTimeoutS : c_SilenceTimeoutS;
+		auto silentFor = Clock::now() - std::max(waitStart, s_LastHeardFrom);
+		if (s_PeerIsGone || silentFor > std::chrono::seconds(limitS)) {
 			std::cerr << "Lockstep: the other player is gone, ending at update " << s_SimUpdate << "." << std::endl;
+			std::string reason = s_PeerIsGone ? StartOfSentence(s_PeerName) + " left the game." : "Lost the connection to " + s_PeerName + ".";
 			s_PeerIsGone = true;
-			EndGame("The other player left the game.");
+			s_WaitText.clear();
+			EndGame(reason);
 			return;
+		}
+		// A wait that the player gets to notice says who it is for and how long it can go on for, and the window is kept alive through it.
+		if (Clock::now() - waitStart > std::chrono::seconds(1) && Clock::now() - lastWaitDraw > std::chrono::milliseconds(50)) {
+			lastWaitDraw = Clock::now();
+			s_WaitText = std::format("Waiting for {}{}... {}\nPress [Esc] to leave the game", s_PeerName, isLoading ? " to load" : "", limitS - std::chrono::duration_cast<std::chrono::seconds>(silentFor).count());
+			if (s_WaitCallback) {
+				s_WaitCallback();
+			}
+			if (System::IsSetToQuit()) {
+				s_WaitText.clear();
+				return;
+			}
+			if (s_LeaveIsWanted) {
+				s_WaitText.clear();
+				EndGame("You left the game.");
+				return;
+			}
 		}
 		// Both machines could be waiting on a message of the other's that got lost, so what the other one may be missing is sent again every so often.
 		if (Clock::now() - lastSend > std::chrono::milliseconds(c_ResendIntervalMS)) {
@@ -496,6 +573,7 @@ void NetLockstep::BeginSimUpdate() {
 			return;
 		}
 	}
+	s_WaitText.clear();
 	// A wait of less than an update is just this machine keeping in step with the other one, and doesn't show.
 	// For tuning the input delay: set CCCP_NET_LOG to get a line a second about how evenly this machine gets to its updates, and how long it waits for the other one's input.
 	static const bool logTimings = std::getenv("CCCP_NET_LOG") != nullptr;
@@ -529,11 +607,27 @@ void NetLockstep::BeginSimUpdate() {
 
 	// With CCCP_NET_LOG, how much input of each kind each player's machine sent, to see where a dead mouse or keyboard goes missing.
 	static int appliedCounts[c_PlayerCount][3] = {};
+	int endedBy = -1;
 	s_ApplyingInput = true;
 	for (int player = 0; player < c_PlayerCount; ++player) {
 		std::map<long long, std::vector<std::string>>& playerLines = s_InputLines[player];
 		if (auto lines = playerLines.find(s_SimUpdate); lines != playerLines.end()) {
 			for (const std::string& line: lines->second) {
+				if (line == "Z 1" || line == "Z 0") {
+					if (line == "Z 1" && !s_Paused) {
+						s_Paused = true;
+						s_PausedBy = player;
+						s_ResumeAtUpdate = 0;
+						std::cerr << "Lockstep: paused by player " << player + 1 << " at update " << s_SimUpdate << "." << std::endl;
+					} else if (line == "Z 0" && s_Paused && player == s_PausedBy && s_ResumeAtUpdate == 0) {
+						s_ResumeAtUpdate = s_SimUpdate + std::lround(3.0F / g_TimerMan.GetDeltaTimeSecs());
+						std::cerr << "Lockstep: resumed at update " << s_SimUpdate << ", to carry on at update " << s_ResumeAtUpdate << "." << std::endl;
+					}
+					continue;
+				} else if (line == "X") {
+					endedBy = s_Paused ? player : endedBy;
+					continue;
+				}
 				InputRecorder::ApplyLine(line);
 				if (size_t kind = std::string_view("kmb").find(line.empty() ? ' ' : line[0]); kind != std::string_view::npos) {
 					++appliedCounts[player][kind];
@@ -543,6 +637,14 @@ void NetLockstep::BeginSimUpdate() {
 		}
 	}
 	s_ApplyingInput = false;
+	if (s_Paused && s_ResumeAtUpdate > 0 && s_SimUpdate >= s_ResumeAtUpdate) {
+		s_Paused = false;
+		s_ResumeAtUpdate = 0;
+	}
+	if (endedBy >= 0) {
+		EndGame((endedBy == s_LocalPlayer ? std::string("You") : StartOfSentence(s_PeerName)) + " ended the game.");
+		return;
+	}
 	if (logTimings && s_SimUpdate % 60 == 0) {
 		for (int player = 0; player < c_PlayerCount; ++player) {
 			Vector aim = g_UInputMan.AnalogAimValues(player);
@@ -648,6 +750,35 @@ void NetLockstep::Stop() {
 	}
 }
 
+void NetLockstep::SetPeerName(const std::string& name) {
+	s_PeerName = name.empty() ? "the other player" : name;
+}
+
+void NetLockstep::SetWaitCallback(std::function<void()> callback) {
+	s_WaitCallback = std::move(callback);
+}
+
+bool NetLockstep::IsPaused() {
+	return s_Active && s_Paused;
+}
+
+std::string NetLockstep::GetOverlayText() {
+	if (!s_Active) {
+		return "";
+	} else if (!s_WaitText.empty()) {
+		return s_WaitText;
+	} else if (!s_Paused) {
+		return "";
+	} else if (s_ResumeAtUpdate > 0) {
+		return std::format("Resuming in {}", 1 + static_cast<long long>(static_cast<float>(s_ResumeAtUpdate - s_SimUpdate) * g_TimerMan.GetDeltaTimeSecs()));
+	} else if (s_PausedBy == s_LocalPlayer) {
+		return "PAUSED\n[Esc] Resume        [F10] End the game for both players";
+	}
+	std::string pausedBy = s_PeerName;
+	std::transform(pausedBy.begin(), pausedBy.end(), pausedBy.begin(), [](unsigned char letter) { return static_cast<char>(std::toupper(letter)); });
+	return "PAUSED BY " + pausedBy + "\nOnly they can resume        [F10] End the game for both players";
+}
+
 void NetLockstep::EndGame(const std::string& reason) {
 	if (!s_StartedFromMenus) {
 		System::SetQuit();
@@ -655,6 +786,8 @@ void NetLockstep::EndGame(const std::string& reason) {
 	}
 	Stop();
 	s_LastGameEnding = reason;
+	// The lobby is where both players go back to, to be told why and to play again.
+	NetLobby::GameEnded();
 	g_ConsoleMan.PrintString("SYSTEM: " + reason);
 	// The game can't be carried on with from here, so it is ended rather than left for the menus to offer resuming.
 	g_ActivityMan.EndActivity();
@@ -727,6 +860,10 @@ void NetLockstep::PrepareGameStart() {
 		// Whatever is left of a game before this one is forgotten.
 		StartEpoch(0);
 		s_PeerIsGone = false;
+		s_SendWasRefused = false;
+		s_Paused = false;
+		s_ResumeAtUpdate = 0;
+		s_WaitText.clear();
 		s_Desynced = false;
 		s_PatchCount = 0;
 		s_LastBlobID = 0;
@@ -816,6 +953,10 @@ void NetLockstep::Receive() {
 	while (s_Socket >= 0) {
 		ssize_t received = recv(s_Socket, buffer, sizeof(buffer), MSG_DONTWAIT);
 		if (received <= 0) {
+			// A machine that the game is no longer running on refuses what it gets sent, which tells that it is gone much sooner than its silence would. One that was yet to be heard from may just not have been listening yet.
+			if (((received < 0 && errno == ECONNREFUSED) || s_SendWasRefused.exchange(false)) && s_RemoteCompleteThrough > 0) {
+				s_PeerIsGone = true;
+			}
 			break;
 		}
 		s_LastHeardFrom = Clock::now();
@@ -916,7 +1057,7 @@ void NetLockstep::HandleMessage(const std::string& text) {
 				s_LastStallAllowanceChange = s_SimUpdate;
 				s_StallNoticesReceived.clear();
 			}
-		} else if (updateIsNear && std::string_view("kmbwj").find(content[0]) != std::string_view::npos && messageInput.size() < 200 && messageInput[simUpdate].size() < 1000) {
+		} else if (updateIsNear && std::string_view("kmbwjZX").find(content[0]) != std::string_view::npos && messageInput.size() < 200 && messageInput[simUpdate].size() < 1000) {
 			messageInput[simUpdate].emplace_back(std::move(content));
 		}
 	}

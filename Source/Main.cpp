@@ -371,6 +371,17 @@ void RunGameLoop() {
 	if (System::IsSetToQuit()) {
 		return;
 	}
+	// Waiting for the other machine of a lockstep game happens in the middle of a simulation update, and the window has to stay alive and say so meanwhile.
+	NetLockstep::SetWaitCallback([]() {
+		PollSDLEvents();
+		if (!System::IsInHeadlessMode()) {
+			g_WindowMan.Update();
+			g_WindowMan.ClearBackbuffer();
+			g_FrameMan.Draw();
+			g_WindowMan.DrawPostProcessBuffer();
+			g_WindowMan.UploadFrame();
+		}
+	});
 	g_TimerMan.PauseSim(false);
 
 	if (g_ActivityMan.ActivitySetToRestart()) {
@@ -411,7 +422,13 @@ void RunGameLoop() {
 
 			g_PerformanceMan.NewPerformanceSample();
 			g_PerformanceMan.UpdateMSPSU();
-			g_TimerMan.UpdateSim();
+			// A paused lockstep game keeps taking its turns, which is how the machines hear of it being resumed, but its world and its clock stand still.
+			bool lockstepWasPaused = NetLockstep::IsPaused();
+			if (lockstepWasPaused) {
+				g_TimerMan.SkipSimUpdate();
+			} else {
+				g_TimerMan.UpdateSim();
+			}
 
 			g_PerformanceMan.StartPerformanceMeasurement(PerformanceMan::SimTotal);
 
@@ -419,31 +436,33 @@ void RunGameLoop() {
 
 			InputRecorder::BeginSimUpdate();
 			NetLockstep::BeginSimUpdate();
-			g_UInputMan.Update();
+			if (!lockstepWasPaused && !NetLockstep::IsPaused()) {
+				g_UInputMan.Update();
 
-			g_FrameMan.Update();
+				g_FrameMan.Update();
 
-			g_MovableMan.CompleteQueuedMOIDDrawings();
+				g_MovableMan.CompleteQueuedMOIDDrawings();
 
-			g_ConsoleMan.Update();
-			g_ActivityMan.Update();
+				g_ConsoleMan.Update();
+				g_ActivityMan.Update();
 
-			if (g_SceneMan.GetScene()) {
-				g_SceneMan.GetScene()->Update();
+				if (g_SceneMan.GetScene()) {
+					g_SceneMan.GetScene()->Update();
+				}
+
+				g_LuaMan.ClearScriptTimings();
+				g_MovableMan.Update();
+				g_PerformanceMan.UpdateSortedScriptTimings(g_LuaMan.GetScriptTimings());
+
+				g_AudioMan.Update();
+				g_MusicMan.Update();
+
+				g_ActivityMan.LateUpdateGlobalScripts();
+
+				// This is to support hot reloading entities in SceneEditorGUI. It's a bit hacky to put it in Main like this, but PresetMan has no update in which to clear the value, and I didn't want to set up a listener for the job.
+				// It's in this spot to allow it to be set by UInputMan update and ConsoleMan update, and read from ActivityMan update.
+				g_PresetMan.ClearReloadEntityPresetCalledThisUpdate();
 			}
-
-			g_LuaMan.ClearScriptTimings();
-			g_MovableMan.Update();
-			g_PerformanceMan.UpdateSortedScriptTimings(g_LuaMan.GetScriptTimings());
-
-			g_AudioMan.Update();
-			g_MusicMan.Update();
-
-			g_ActivityMan.LateUpdateGlobalScripts();
-
-			// This is to support hot reloading entities in SceneEditorGUI. It's a bit hacky to put it in Main like this, but PresetMan has no update in which to clear the value, and I didn't want to set up a listener for the job.
-			// It's in this spot to allow it to be set by UInputMan update and ConsoleMan update, and read from ActivityMan update.
-			g_PresetMan.ClearReloadEntityPresetCalledThisUpdate();
 
 			g_PerformanceMan.StopPerformanceMeasurement(PerformanceMan::SimTotal);
 			g_UInputMan.EndFrame();

@@ -339,8 +339,8 @@ MainMenuGUI::MainMenuUpdateResult MainMenuGUI::Update() {
 					backToMainMenu = true;
 					break;
 				case LANGamesGUI::UpdateResult::GameStarted:
+					// The Multiplayer screen stays the one that is showing, since it is where the player comes back to when the game is over.
 					m_UpdateResult = MainMenuUpdateResult::ActivityStarted;
-					SetActiveMenuScreen(MenuScreen::MainScreen, false);
 					break;
 				default:
 					break;

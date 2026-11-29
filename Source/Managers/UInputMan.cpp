@@ -1232,6 +1232,11 @@ void UInputMan::HandleSpecialInput() {
 		System::SetQuit();
 		return;
 	}
+	// These go by keys that the other machine's player presses as well in a lockstep game, and most of them would send the two games different ways.
+	// shortcut: that takes the harmless ones along, like the screen dump and fullscreen. Handle those from this machine's own keys to give them back.
+	if (NetLockstep::IsActive()) {
+		return;
+	}
 
 	if (g_ActivityMan.IsInActivity()) {
 		const GameActivity* gameActivity = dynamic_cast<GameActivity*>(g_ActivityMan.GetActivity());

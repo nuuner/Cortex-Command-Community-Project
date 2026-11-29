@@ -1,4 +1,5 @@
 #include "MenuMan.h"
+#include "NetLobby.h"
 #include "SettingsMan.h"
 #include "WindowMan.h"
 #include "FrameMan.h"
@@ -105,6 +106,11 @@ void MenuMan::SetActiveMenu() {
 }
 
 void MenuMan::HandleTransitionIntoMenuLoop() {
+	// The player who joined a LAN game goes back to the main menu's Multiplayer screen, which is where they find the host's lobby again.
+	if (NetLobby::TakeJoinerReturn()) {
+		m_TitleScreen->SetTitleTransitionState(TitleScreen::TitleTransition::ScrollingFadeIn);
+		return;
+	}
 	if (g_MetaMan.GameInProgress()) {
 		if (g_ActivityMan.SkipPauseMenuWhenPausingActivity()) {
 			m_TitleScreen->SetTitleTransitionState(TitleScreen::TitleTransition::MetaGameFadeIn);

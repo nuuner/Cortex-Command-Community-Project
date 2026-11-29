@@ -92,6 +92,12 @@ namespace {
 	std::string s_PeerAgreement; //!< What the other machine's simulation depends on, as its GetAgreementText gave it.
 
 	constexpr char c_ExtrasMark = '\x1c'; //!< What comes before the rest of what the lobby screen needs, at the very end of a message: the sender's input device on the first line, and from the machine that joined its request number, its request, and the setup that it is ready for.
+	NetLobby::Setup s_LobbySetup; //!< How the hosted game was set up when it was started, before its random techs were settled, for opening the lobby again after it.
+	bool s_LastGameWasHosted = false; //!< Whether this machine hosted the game that was last started.
+	std::string s_LastHostName; //!< What the host of the game that this machine last joined is called.
+	bool s_HostReturnIsPending = false; //!< Whether the lobby is to be opened again after the game.
+	bool s_JoinerReturnIsPending = false; //!< Whether this machine is to go back to where games are joined after the game.
+	Clock::time_point s_RejoinUntil; //!< Until when the lobby of the game that just ended is looked for.
 	int s_PeerDevice = -1; //!< The input device that the other machine's player plays with.
 	std::string s_ReadySetup; //!< The setup that this machine's player said to be ready for, as text.
 	std::string s_PeerReadySetup; //!< The setup that the machine that joined said to be ready for.
@@ -288,6 +294,7 @@ void NetLobby::Leave() {
 	s_GameIsToStart = false;
 	s_ChangeSinceReady.clear();
 	s_PeerRequest.clear();
+	s_RejoinUntil = {};
 	s_Error.clear();
 }
 
@@ -318,6 +325,33 @@ int NetLobby::GetPeerDevice() {
 	return s_HasPeer ? s_PeerDevice : -1;
 }
 
+void NetLobby::GameEnded() {
+	if (s_LastGameWasHosted) {
+		s_HostReturnIsPending = true;
+	} else {
+		s_JoinerReturnIsPending = true;
+		// The host has to get back to its menus and open the lobby again first, which takes it about as long as it takes this machine.
+		s_RejoinUntil = Clock::now() + std::chrono::seconds(30);
+	}
+}
+
+bool NetLobby::TakeHostReturn(Setup& setup) {
+	setup = s_LobbySetup;
+	return std::exchange(s_HostReturnIsPending, false);
+}
+
+bool NetLobby::TakeJoinerReturn() {
+	return std::exchange(s_JoinerReturnIsPending, false);
+}
+
+bool NetLobby::IsLobbyToRejoin(const Game& game) {
+	return s_State == State::Browsing && Clock::now() < s_RejoinUntil && game.HostName == s_LastHostName && !game.Full;
+}
+
+std::string NetLobby::GetHostToRejoin() {
+	return Clock::now() < s_RejoinUntil ? s_LastHostName : "";
+}
+
 void NetLobby::LeaveBecause(const std::string& error) {
 	Leave();
 	s_Error = error;
@@ -325,6 +359,7 @@ void NetLobby::LeaveBecause(const std::string& error) {
 
 void NetLobby::StartGame(const Setup& setup) {
 	if (s_State == State::Hosting && IsPeerReady() && GetDisagreement().empty()) {
+		s_LobbySetup = s_Setup;
 		s_Setup = setup;
 		s_Starting = true;
 		s_LastSend = {};
@@ -634,6 +669,11 @@ bool NetLobby::LaunchGame() {
 	std::string ownControlScheme = NetLockstep::GetOwnControlSchemeText();
 	NetLockstep::SetPlayerControlSchemeTexts(s_State == State::Hosting ? ownControlScheme : s_PeerControlScheme, s_State == State::Hosting ? s_PeerControlScheme : ownControlScheme);
 	NetLockstep::StartWhenGameStarts(s_GameSocket, s_State == State::Hosting ? 0 : 1);
+	NetLockstep::SetPeerName(s_PeerName);
+	s_LastGameWasHosted = s_State == State::Hosting;
+	s_LastHostName = s_PeerName;
+	s_HostReturnIsPending = false;
+	s_JoinerReturnIsPending = false;
 	// The connection is NetLockstep's now, and isn't to be closed or said goodbye over.
 	s_GameSocket = -1;
 	s_HasPeer = false;

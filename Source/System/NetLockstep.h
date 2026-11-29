@@ -3,6 +3,7 @@
 #include "SDL3/SDL_events.h"
 
 #include <algorithm>
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -124,6 +125,22 @@ namespace RTE {
 		/// Forgets why the last game ended, once the player has been shown.
 		static void ClearLastGameEnding() { s_LastGameEnding.clear(); }
 
+		/// Ends the game for a reason that the player is told: by going back to the menus if it was set up there, and by quitting otherwise.
+		/// @param reason The reason.
+		static void EndGame(const std::string& reason);
+
+		/// Sets what the other machine's player is called, for telling this machine's player about them.
+		static void SetPeerName(const std::string& name);
+
+		/// Sets what keeps the window alive and drawn while this machine waits for the other one, which it does in the middle of a simulation update.
+		static void SetWaitCallback(std::function<void()> callback);
+
+		/// Gets whether a player has paused the game. The machines keep taking their turns then, which is how they hear of it being resumed, but the world is to stand still.
+		static bool IsPaused();
+
+		/// Gets what to show the player in the middle of the screen: who is being waited for, or that the game is paused. Empty when there is nothing to say.
+		static std::string GetOverlayText();
+
 	private:
 		static constexpr long long c_MaxInputDelay = 30; //!< The most simulation updates that input can be held back for.
 		static constexpr Uint32 c_VirtualDeviceBase = 1000; //!< The mouse and keyboard ID of the first player. Each player gets a made up device, which is the same on both machines.
@@ -140,10 +157,6 @@ namespace RTE {
 		static long long s_ForcedResyncUpdate; //!< The simulation update at which the host rebuilds the machines from its own game for testing, or -1.
 		static long long s_ForcedDesyncUpdate; //!< The simulation update at which this machine throws its simulation off for testing, or -1.
 		static std::string s_LastGameEnding; //!< Why the last game that was set up in the menus ended.
-
-		/// Ends the game for a reason that the player is told: by going back to the menus if it was set up there, and by quitting otherwise.
-		/// @param reason The reason.
-		static void EndGame(const std::string& reason);
 
 		/// Measures how long the connection takes, and fits the input delay of this machine to it. Each machine does this for its own input, without the other having to agree.
 		/// @return The line that asks the other machine to answer for the measurement, when it is time for one.

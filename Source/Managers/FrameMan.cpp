@@ -905,6 +905,9 @@ void FrameMan::Draw() {
 		DrawScreenText(playerScreen, playerGUIBitmap);
 		if (NetLockstep::IsActive()) {
 			GetSmallFont()->DrawAligned(&playerGUIBitmap, 4, drawScreenGUI->h - 12, NetLockstep::GetStatusText(), GUIFont::Left);
+			if (std::string overlayText = NetLockstep::GetOverlayText(); !overlayText.empty()) {
+				GetLargeFont()->DrawAligned(&playerGUIBitmap, drawScreenGUI->w / 2, drawScreenGUI->h / 3, overlayText, GUIFont::Centre);
+			}
 		}
 
 		// The position of the current draw screen on the backbuffer

@@ -1696,10 +1696,16 @@ void GameActivity::Update() {
 		if (m_ActivityState == ActivityState::Over && m_GameOverTimer.IsPastRealMS(m_GameOverPeriod)) {
 			g_FrameMan.ClearScreenText(ScreenOfPlayer(player));
 			// g_FrameMan.SetScreenText("Press [Esc] to leave the battlefield", ScreenOfPlayer(player), 750);
-			g_FrameMan.SetScreenText("Press [SPACE] or [START] to continue!", ScreenOfPlayer(player), 750);
+			g_FrameMan.SetScreenText(NetLockstep::IsActive() ? "Press [SPACE] to return to the lobby" : "Press [SPACE] or [START] to continue!", ScreenOfPlayer(player), 750);
 
 			// Actually end on space
-			if (g_UInputMan.AnyStartPress()) {
+			if (NetLockstep::IsActive()) {
+				// Either player's press takes both back to the lobby, since both machines get it at the same simulation update.
+				// shortcut: Start on a gamepad pauses a lockstep game and so doesn't get here, which leaves Space as the only way on.
+				if (g_UInputMan.AnyStartPress()) {
+					NetLockstep::EndGame(m_WinnerTeam != Teams::NoTeam ? GetTeamName(m_WinnerTeam) + " won the last game." : "The last game is over.");
+				}
+			} else if (g_UInputMan.AnyStartPress()) {
 				g_ActivityMan.EndActivity();
 				g_ActivityMan.SetInActivity(false);
 			}

@@ -84,6 +84,23 @@ namespace RTE {
 		/// @return The InputDevice, or -1 if the other machine isn't there.
 		static int GetPeerDevice();
 
+		/// Lets the lobby know that the game it started has ended, for both players to get back to it: the host opens it again as it was, and the player who joined looks for it.
+		static void GameEnded();
+
+		/// Takes the setup of the lobby to open again, on the machine that hosted the game that just ended.
+		/// @param setup Gets set to how the lobby was set up when the game started.
+		/// @return Whether there is one to open again, which there is once after each game.
+		static bool TakeHostReturn(Setup& setup);
+
+		/// Takes whether this machine joined the game that just ended, and so is to go back to where games are joined.
+		static bool TakeJoinerReturn();
+
+		/// Gets whether a game is the lobby of the game that just ended, which the player who joined goes back to by themselves.
+		static bool IsLobbyToRejoin(const Game& game);
+
+		/// Gets what the host is called whose lobby is being looked for after a game, or nothing if none is.
+		static std::string GetHostToRejoin();
+
 		/// Stops being joined to a game, as Leave does, and has GetError give why.
 		static void LeaveBecause(const std::string& error);
 

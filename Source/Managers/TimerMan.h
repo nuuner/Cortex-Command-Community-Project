@@ -135,6 +135,14 @@ namespace RTE {
 		/// Updates the simulation time to represent the current amount of simulation time passed from the start of the simulation up to the last update.
 		void UpdateSim();
 
+		/// Lets the time of a simulation update pass without the simulation time moving on, for when the simulation stands still while its updates are still being counted off.
+		void SkipSimUpdate() {
+			if (TimeForSimUpdate()) {
+				m_SimAccumulator -= m_DeltaTime;
+			}
+			m_DrawnSimUpdate = !TimeForSimUpdate();
+		}
+
 		/// Updates the real time ticks based on the actual clock time and adds it to the accumulator which the simulation ticks will draw from in whole DeltaTime-sized chunks.
 		void Update();
 #pragma endregion

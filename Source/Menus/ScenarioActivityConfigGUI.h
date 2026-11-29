@@ -49,6 +49,10 @@ namespace RTE {
 
 		/// Draws the ScenarioActivityConfigGUI to the screen.
 		void Draw();
+
+		/// Sets the screen up the way a LAN game was hosted from it, and hosts it again, for the players to get back to after their game. The screen has to be enabled for the game's Activity and Scene.
+		/// @param setup How the game was set up.
+		void RestoreHostedGame(const NetLobby::Setup& setup);
 #pragma endregion
 
 	private:
@@ -140,6 +144,10 @@ namespace RTE {
 		/// @param canStart Gets set to whether the game can be started.
 		/// @return What to show.
 		std::string GetLANGameStatus(const std::string& gridError, bool& canStart);
+
+		/// Starts hosting a LAN game from this screen.
+		/// @return Whether that worked.
+		bool StartHostingLANGame();
 
 		/// Lays the screen out for hosting a LAN game, for having joined one, or for neither.
 		void UpdateLANLook();

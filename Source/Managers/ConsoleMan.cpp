@@ -1,4 +1,5 @@
 #include "ConsoleMan.h"
+#include "NetLockstep.h"
 
 #include "LuaMan.h"
 #include "UInputMan.h"
@@ -250,7 +251,8 @@ void ConsoleMan::Update() {
 		SetReadOnly();
 	}
 
-	if (!g_UInputMan.FlagShiftState() && (!g_UInputMan.FlagRAltState() && (g_UInputMan.KeyPressed(SDL_SCANCODE_GRAVE) || (IsEnabled() && g_UInputMan.KeyPressed(SDL_SCANCODE_ESCAPE))))) {
+	// shortcut: the console stays shut in a lockstep game, where the key for it could be the other machine's player's. Open it from this machine's own keys once what it runs is kept to this machine.
+	if (!NetLockstep::IsActive() && !g_UInputMan.FlagShiftState() && (!g_UInputMan.FlagRAltState() && (g_UInputMan.KeyPressed(SDL_SCANCODE_GRAVE) || (IsEnabled() && g_UInputMan.KeyPressed(SDL_SCANCODE_ESCAPE))))) {
 		if (IsEnabled()) {
 			if (!m_ReadOnly) {
 				m_InputTextBox->SetEnabled(false);

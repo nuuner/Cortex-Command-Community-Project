@@ -1,5 +1,6 @@
 #include "ScenarioActivityConfigGUI.h"
 
+#include "NetLockstep.h"
 #include "PresetMan.h"
 #include "UInputMan.h"
 #include "FrameMan.h"
@@ -395,6 +396,26 @@ void ScenarioActivityConfigGUI::ApplySetup(const NetLobby::Setup& setup) {
 	}
 }
 
+bool ScenarioActivityConfigGUI::StartHostingLANGame() {
+	if (!NetLobby::StartHosting()) {
+		m_HostLANGameCheckbox->SetCheck(GUICheckbox::Unchecked);
+		return false;
+	}
+	m_HostLANGameCheckbox->SetCheck(GUICheckbox::Checked);
+	// Player two is whoever joins, and players three and four have no part in a LAN game.
+	m_LANHadPeer = false;
+	m_LANPeerLeft = false;
+	PlaceInColumn(Players::PlayerTwo, -1);
+	PlaceInColumn(Players::PlayerThree, TeamRows::DisabledTeam);
+	PlaceInColumn(Players::PlayerFour, TeamRows::DisabledTeam);
+	return true;
+}
+
+void ScenarioActivityConfigGUI::RestoreHostedGame(const NetLobby::Setup& setup) {
+	ApplySetup(setup);
+	StartHostingLANGame();
+}
+
 void ScenarioActivityConfigGUI::UpdateLANLook() {
 	bool joined = NetLobby::IsJoined();
 	bool inLANGame = joined || NetLobby::IsHosting();
@@ -464,7 +485,9 @@ bool ScenarioActivityConfigGUI::UpdateAsHost(std::string& status, bool& canStart
 		g_GUISound.ConfirmSound()->Play();
 	}
 	m_LANCouldStart = canStart;
-	m_TitleLabel->SetText(hasPeer ? "LAN GAME WITH " + NetLobby::GetPeerName() : "LAN GAME - WAITING FOR A PLAYER");
+	// How the game before this one ended is what there is to say first, to the players who come back from it.
+	const std::string& lastGameEnding = NetLockstep::GetLastGameEnding();
+	m_TitleLabel->SetText(!lastGameEnding.empty() ? lastGameEnding.substr(0, 60) : (hasPeer ? "LAN GAME WITH " + NetLobby::GetPeerName() : "LAN GAME - WAITING FOR A PLAYER"));
 
 	if (NetLobby::GameIsToStart()) {
 		if (NetLobby::LaunchGame()) {
@@ -532,7 +555,8 @@ bool ScenarioActivityConfigGUI::UpdateAsJoiner(int mouseX, int mouseY) {
 	}
 	m_LANWasReady = NetLobby::IsReady();
 
-	m_TitleLabel->SetText((m_SelectedActivity->GetPresetName() + " on " + m_SelectedScene->GetPresetName()).substr(0, 44));
+	const std::string& lastGameEnding = NetLockstep::GetLastGameEnding();
+	m_TitleLabel->SetText((!lastGameEnding.empty() ? lastGameEnding : m_SelectedActivity->GetPresetName() + " on " + m_SelectedScene->GetPresetName()).substr(0, 60));
 	m_StartErrorLabel->SetText(status);
 	m_StartErrorLabel->SetVisible(true);
 	m_StartGameButton->SetVisible(canBeReady);
@@ -816,16 +840,8 @@ bool ScenarioActivityConfigGUI::HandleInputEvents() {
 		} else if (guiEvent.GetType() == GUIEvent::Notification) {
 			if (guiEvent.GetControl() == m_HostLANGameCheckbox) {
 				if (m_HostLANGameCheckbox->GetCheck() == GUICheckbox::Checked && !NetLobby::IsHosting()) {
-					if (!NetLobby::StartHosting()) {
-						m_HostLANGameCheckbox->SetCheck(GUICheckbox::Unchecked);
-					} else {
-						// Player two is whoever joins, and players three and four have no part in a LAN game.
-						m_LANHadPeer = false;
-						m_LANPeerLeft = false;
-						PlaceInColumn(Players::PlayerTwo, -1);
-						PlaceInColumn(Players::PlayerThree, TeamRows::DisabledTeam);
-						PlaceInColumn(Players::PlayerFour, TeamRows::DisabledTeam);
-					}
+					NetLockstep::ClearLastGameEnding();
+					StartHostingLANGame();
 				} else if (m_HostLANGameCheckbox->GetCheck() != GUICheckbox::Checked && NetLobby::IsHosting()) {
 					NetLobby::Leave();
 					PlaceInColumn(Players::PlayerTwo, TeamRows::DisabledTeam);
