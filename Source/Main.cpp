@@ -276,7 +276,7 @@ void HandleMainArgs(int argCount, char** argValue) {
 /// Polls the SDL event queue and passes events to be handled by the relevant managers.
 /// </summary>
 /// Plays a script of clicks, key presses and screen dumps, for trying the menus and taking pictures of them with no one at the machine.
-/// The script is the file that CCCP_UI_SCRIPT names, with a command on each line: wait <ms>, waitfile <path>, touch <path>, move <x> <y>, click <x> <y>, key <scancode>, shot <name>, quit. Positions are in game pixels.
+/// The script is the file that CCCP_UI_SCRIPT names, with a command on each line: wait <ms>, waitfile <path>, touch <path>, move <x> <y>, click <x> <y>, key <scancode>, keydown <scancode>, keyup <scancode>, rel <dx> <dy>, button <button> <down>, shot <name>, quit. Positions are in game pixels.
 static void RunUIScript() {
 	static std::ifstream script;
 	static bool opened = false;
@@ -353,6 +353,32 @@ static void RunUIScript() {
 				events.emplace_back(now + (down ? 0 : 120), event);
 			}
 			nextCommandTime = now + 300;
+		} else if (command == "keydown" || command == "keyup") {
+			int scancode = 0;
+			script >> scancode;
+			SDL_Event event{};
+			event.type = command == "keydown" ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+			event.key.windowID = windowID;
+			event.key.scancode = static_cast<SDL_Scancode>(scancode);
+			event.key.key = SDL_GetKeyFromScancode(event.key.scancode, SDL_KMOD_NONE, false);
+			event.key.down = command == "keydown";
+			events.emplace_back(now, event);
+		} else if (command == "rel") {
+			// The mouse moving by some amount, which is how it is read while playing.
+			SDL_Event event{};
+			event.type = SDL_EVENT_MOUSE_MOTION;
+			event.motion.windowID = windowID;
+			script >> event.motion.xrel >> event.motion.yrel;
+			events.emplace_back(now, event);
+		} else if (command == "button") {
+			int button = 0, down = 0;
+			script >> button >> down;
+			SDL_Event event{};
+			event.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+			event.button.windowID = windowID;
+			event.button.button = static_cast<Uint8>(button);
+			event.button.down = down != 0;
+			events.emplace_back(now, event);
 		} else if (command == "shot") {
 			std::string name;
 			script >> name;
