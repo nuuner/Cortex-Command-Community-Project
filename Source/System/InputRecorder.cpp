@@ -80,6 +80,11 @@ void InputRecorder::Record(const SDL_Event& inputEvent) {
 }
 
 void InputRecorder::HandleFocusChange(bool focused) {
+	// A script that plays the menus does so whether or not anyone is looking at the window, see CCCP_UI_SCRIPT.
+	static const bool menusAreScripted = std::getenv("CCCP_UI_SCRIPT") != nullptr;
+	if (menusAreScripted) {
+		return;
+	}
 	// Only input that every machine gets can reach the simulation when it runs in lockstep, and the focus of this machine's window isn't.
 	if (!s_Replaying && !NetLockstep::IsActive()) {
 		ApplyFocusChange(focused);
