@@ -69,6 +69,10 @@ namespace {
 	}
 
 	std::string GetLocalName() {
+		// For trying things out with two games on one machine, which would both be called the same.
+		if (const char* testName = std::getenv("CCCP_NET_NAME")) {
+			return std::string(testName).substr(0, 32);
+		}
 		char name[256] = {};
 		gethostname(name, sizeof(name) - 1);
 		std::string localName(name);

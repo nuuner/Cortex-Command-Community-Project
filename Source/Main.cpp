@@ -20,6 +20,9 @@
 
 #include "allegro.h"
 #include <SDL3/SDL.h>
+#include <fstream>
+#include <filesystem>
+#include <deque>
 #include <SDL3_image/SDL_image.h>
 
 #include "GUI.h"
@@ -272,7 +275,97 @@ void HandleMainArgs(int argCount, char** argValue) {
 /// <summary>
 /// Polls the SDL event queue and passes events to be handled by the relevant managers.
 /// </summary>
+/// Plays a script of clicks, key presses and screen dumps, for trying the menus and taking pictures of them with no one at the machine.
+/// The script is the file that CCCP_UI_SCRIPT names, with a command on each line: wait <ms>, waitfile <path>, touch <path>, move <x> <y>, click <x> <y>, key <scancode>, shot <name>, quit. Positions are in game pixels.
+static void RunUIScript() {
+	static std::ifstream script;
+	static bool opened = false;
+	static Uint64 nextCommandTime = 0;
+	static std::string fileWaitedFor;
+	static std::deque<std::pair<Uint64, SDL_Event>> events;
+	if (!opened) {
+		opened = true;
+		if (const char* path = std::getenv("CCCP_UI_SCRIPT")) {
+			script.open(path);
+		}
+	}
+	Uint64 now = SDL_GetTicks();
+	while (!events.empty() && events.front().first <= now) {
+		SDL_PushEvent(&events.front().second);
+		events.pop_front();
+	}
+	if (!fileWaitedFor.empty() && std::filesystem::exists(fileWaitedFor)) {
+		fileWaitedFor.clear();
+	}
+	while (script.is_open() && events.empty() && fileWaitedFor.empty() && now >= nextCommandTime) {
+		std::string command;
+		if (!(script >> command)) {
+			script.close();
+			break;
+		}
+		Uint32 windowID = SDL_GetWindowID(g_WindowMan.GetWindow());
+		auto addMouseEvent = [&](Uint32 type, float x, float y, Uint64 delay) {
+			SDL_Event event{};
+			event.type = type;
+			if (type == SDL_EVENT_MOUSE_MOTION) {
+				event.motion.windowID = windowID;
+				event.motion.x = x * g_WindowMan.GetResMultiplier();
+				event.motion.y = y * g_WindowMan.GetResMultiplier();
+			} else {
+				event.button.windowID = windowID;
+				event.button.button = SDL_BUTTON_LEFT;
+				event.button.down = type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+				event.button.clicks = 1;
+				event.button.x = x * g_WindowMan.GetResMultiplier();
+				event.button.y = y * g_WindowMan.GetResMultiplier();
+			}
+			events.emplace_back(now + delay, event);
+		};
+		if (command == "wait") {
+			Uint64 milliseconds = 0;
+			script >> milliseconds;
+			nextCommandTime = now + milliseconds;
+		} else if (command == "waitfile") {
+			script >> fileWaitedFor;
+		} else if (command == "touch") {
+			std::string path;
+			script >> path;
+			std::ofstream(path) << "\n";
+		} else if (command == "move" || command == "click") {
+			float x = 0, y = 0;
+			script >> x >> y;
+			addMouseEvent(SDL_EVENT_MOUSE_MOTION, x, y, 0);
+			if (command == "click") {
+				addMouseEvent(SDL_EVENT_MOUSE_BUTTON_DOWN, x, y, 120);
+				addMouseEvent(SDL_EVENT_MOUSE_BUTTON_UP, x, y, 240);
+			}
+			nextCommandTime = now + 400;
+		} else if (command == "key") {
+			int scancode = 0;
+			script >> scancode;
+			for (bool down: {true, false}) {
+				SDL_Event event{};
+				event.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+				event.key.windowID = windowID;
+				event.key.scancode = static_cast<SDL_Scancode>(scancode);
+				event.key.key = SDL_GetKeyFromScancode(event.key.scancode, SDL_KMOD_NONE, false);
+				event.key.down = down;
+				events.emplace_back(now + (down ? 0 : 120), event);
+			}
+			nextCommandTime = now + 300;
+		} else if (command == "shot") {
+			std::string name;
+			script >> name;
+			g_FrameMan.SaveScreenToPNG(name.c_str());
+			nextCommandTime = now + 300;
+		} else if (command == "quit") {
+			System::SetQuit(true);
+		}
+	}
+}
+
 void PollSDLEvents() {
+	RunUIScript();
 	SDL_Event sdlEvent;
 	while (SDL_PollEvent(&sdlEvent)) {
 		switch (sdlEvent.type) {
