@@ -72,11 +72,7 @@ namespace RTE {
 		/// @return How far the mouse moved, summed up for each simulation update that is yet to apply some, in the order they will.
 		static std::vector<std::pair<float, float>> GetPendingLocalMouseMotion();
 
-		/// Gets this machine's own control scheme as text, for the other machine to give this machine's player the same one. It is the one that player 1 has in the settings.
-		/// @return The control scheme.
-		static std::string GetOwnControlSchemeText();
-
-		/// Sets the control schemes that the players of the next game play with, as each of their machines gave it with GetOwnControlSchemeText. Without this they all get mouse and keyboard.
+		/// Sets the control schemes supplied by the two lobby players. Without these both use mouse and keyboard.
 		/// @param hostScheme The control scheme of the host's player.
 		/// @param joinerScheme The control scheme of the other player.
 		static void SetPlayerControlSchemeTexts(const std::string& hostScheme, const std::string& joinerScheme);

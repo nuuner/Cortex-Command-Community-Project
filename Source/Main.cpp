@@ -58,6 +58,7 @@
 #include "DeterminismChecker.h"
 #include "InputRecorder.h"
 #include "NetLockstep.h"
+#include "NetLobby.h"
 
 #include "RenderTarget.h"
 #include "tracy/Tracy.hpp"
@@ -276,7 +277,7 @@ void HandleMainArgs(int argCount, char** argValue) {
 /// Polls the SDL event queue and passes events to be handled by the relevant managers.
 /// </summary>
 /// Plays a script of clicks, key presses and screen dumps, for trying the menus and taking pictures of them with no one at the machine.
-/// The script is the file that CCCP_UI_SCRIPT names, with a command on each line: wait <ms>, waitfile <path>, touch <path>, move <x> <y>, click <x> <y>, key <scancode>, keydown <scancode>, keyup <scancode>, rel <dx> <dy>, button <button> <down>, shot <name>, quit. Positions are in game pixels.
+/// The script is the file that CCCP_UI_SCRIPT names, with a command on each line: wait <ms>, waitfile <path>, touch <path>, move <x> <y>, click <x> <y>, key <scancode>, keydown <scancode>, keyup <scancode>, rel <dx> <dy>, button <button> <down>, shot <name>, lanstate <label>, quit. Positions are in game pixels.
 static void RunUIScript() {
 	static std::ifstream script;
 	static bool opened = false;
@@ -379,6 +380,16 @@ static void RunUIScript() {
 			event.button.button = static_cast<Uint8>(button);
 			event.button.down = down != 0;
 			events.emplace_back(now, event);
+		} else if (command == "lanstate") {
+			std::string label;
+			script >> label;
+			const auto& setup = NetLobby::GetSetup();
+			std::string overlay = NetLockstep::GetOverlayText();
+			std::replace(overlay.begin(), overlay.end(), '\n', ' ');
+			std::cerr << "LAN check\t" << label << '\t' << NetLobby::IsHosting() << '\t' << NetLobby::IsJoined() << '\t' << NetLobby::HasPeer()
+			          << '\t' << setup.ScenePreset << '\t' << setup.PlayerTeams[0] << '\t' << setup.PlayerTeams[1] << '\t' << NetLobby::IsReady()
+			          << '\t' << NetLobby::GetOwnControlsName() << '\t' << NetLockstep::IsActive() << '\t' << overlay << '\t' << NetLockstep::GetLastGameEnding() << '\t'
+			          << g_UInputMan.GetControlScheme(NetLockstep::IsActive() ? NetLockstep::GetLocalPlayer() : 0)->GetKeyMapping(InputElements::INPUT_FIRE) << std::endl;
 		} else if (command == "shot") {
 			std::string name;
 			script >> name;

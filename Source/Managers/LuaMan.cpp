@@ -282,6 +282,40 @@ void LuaStateWrapper::Initialize() {
 	if (g_SettingsMan.EnableLuaDebugging()) {
 		luaL_dostring(m_State, "require(\"mobdebug\").coro(); require(\"mobdebug\").start();");
 	}
+	// Keep registry references held by native presets valid while giving each LAN match fresh script environments and packages.
+	int result = luaL_dostring(m_State, R"lua(
+		local next, rawset, type = next, rawset, type
+		local originals = {}
+		local function remember(t)
+			if originals[t] then return end
+			local values = {}
+			originals[t] = values
+			for k, v in next, t do
+				values[k] = v
+				if type(v) == "table" then remember(v) end
+			end
+		end
+		remember(_G)
+		return function()
+			for t, values in next, originals do
+				for k in next, t do
+					if values[k] == nil then rawset(t, k, nil) end
+				end
+				for k, v in next, values do rawset(t, k, v) end
+			end
+		end
+	)lua");
+	RTEAssert(result == 0, "Could not capture the engine's Lua globals.");
+	m_RestoreGlobalsRef = luaL_ref(m_State, LUA_REGISTRYINDEX);
+}
+
+void LuaStateWrapper::RestoreEngineGlobals() {
+	ClearLuaScriptCache();
+	lua_rawgeti(m_State, LUA_REGISTRYINDEX, m_RestoreGlobalsRef);
+	int result = lua_pcall(m_State, 0, 0, 0);
+	RTEAssert(result == 0, "Could not restore the engine's Lua globals.");
+	m_TempEntity = nullptr;
+	m_TempEntityVector.clear();
 }
 
 void LuaStateWrapper::Destroy() {
@@ -405,6 +439,21 @@ LuaStateWrapper* LuaMan::GetAndLockFreeScriptState() {
 	return &m_ScriptStates[ourState];
 }
 
+void LuaMan::ResetMatchScripts() {
+	g_ThreadMan.GetPriorityThreadPool().wait_for_tasks();
+	g_ThreadMan.GetBackgroundThreadPool().wait_for_tasks();
+	{
+		std::scoped_lock lock(m_ScriptCallbacksMutex);
+		m_ScriptCallbacks.clear();
+	}
+	FileCloseAll();
+	Update();
+	m_MasterScriptState.RestoreEngineGlobals();
+	for (auto& state: m_ScriptStates) {
+		state.RestoreEngineGlobals();
+	}
+}
+
 void LuaMan::ClearUserModuleCache() {
 	m_GarbageCollectionTask.wait();
 
@@ -462,6 +511,11 @@ void LuaStateWrapper::ClearUserModuleCache() {
 }
 
 void LuaStateWrapper::ClearLuaScriptCache() {
+	for (auto& [path, script]: m_ScriptCache) {
+		for (auto& [name, object]: script.functionNamesAndObjects) {
+			delete object;
+		}
+	}
 	m_ScriptCache.clear();
 }
 

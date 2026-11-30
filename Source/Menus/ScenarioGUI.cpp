@@ -437,8 +437,8 @@ ScenarioGUI::ScenarioMenuUpdateResult ScenarioGUI::Update() {
 	if (NetLobby::Setup lobbySetup; !m_ActivityConfigBox->IsEnabled() && NetLobby::TakeHostReturn(lobbySetup)) {
 		const Activity* lobbyActivity = dynamic_cast<const Activity*>(g_PresetMan.GetEntityPreset(lobbySetup.ActivityClass, lobbySetup.ActivityPreset));
 		const Scene* lobbyScene = dynamic_cast<const Scene*>(g_PresetMan.GetEntityPreset("Scene", lobbySetup.ScenePreset));
-		if (lobbyActivity && lobbyScene) {
-			m_ActivityConfigBox->SetEnabled(true, lobbyActivity, lobbyScene);
+		if (lobbyScene && m_ScenarioActivities.contains(lobbyActivity)) {
+			m_ActivityConfigBox->SetEnabled(true, lobbyActivity, lobbyScene, m_ScenarioActivities.at(lobbyActivity));
 			m_ActivityConfigBox->RestoreHostedGame(lobbySetup);
 		}
 	}
@@ -523,7 +523,7 @@ void ScenarioGUI::HandleInputEvents(int mouseX, int mouseY) {
 				SetSelectedScene(nullptr);
 			} else if (guiEvent.GetControl() == m_StartActivityConfigButton) {
 				g_GUISound.ButtonPressSound()->Play();
-				m_ActivityConfigBox->SetEnabled(true, m_SelectedActivity, m_SelectedScene);
+				m_ActivityConfigBox->SetEnabled(true, m_SelectedActivity, m_SelectedScene, *m_ActivityScenes);
 			}
 		} else if (guiEvent.GetType() == GUIEvent::Notification) {
 			if (guiEvent.GetMsg() == GUIButton::Focused && dynamic_cast<const GUIButton*>(guiEvent.GetControl())) {

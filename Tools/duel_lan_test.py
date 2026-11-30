@@ -1,0 +1,316 @@
+#!/usr/bin/env python3
+"""Exercise three lobby-launched Duels in the same two processes on a local display.
+
+Run from the worktree with python3 Tools/duel_lan_test.py --exe build/CortexCommand.
+Pass --output PATH to keep isolated settings, console logs and screenshots.
+"""
+
+import argparse
+import os
+import re
+import signal
+import socket
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+HOST = """wait 5500
+shot main
+click 480 158
+wait 2500
+click 110 49
+click 100 263
+click 604 160
+wait 500
+shot scene
+click 848 190
+wait 500
+click 232 139
+click 342 287
+shot hosting
+touch HOST
+waitfile JOINED
+wait 700
+click 602 426
+wait 700
+shot changed
+touch CHANGED
+waitfile READY
+wait 600
+click 483 426
+wait 8500
+shot game
+key 41
+wait 900
+touch PAUSED
+waitfile RESUME
+wait 4000
+shot play
+waitfile PAUSED2
+key 41
+wait 4300
+key 41
+wait 600
+key 67
+wait 500
+shot confirm
+key 41
+wait 400
+shot canceled
+key 67
+key 40
+wait 7000
+shot returned
+touch win-next
+touch RETURNED
+waitfile READY2
+wait 800
+click 483 426
+wait 5000
+shot rematch
+touch REMATCH
+waitfile WIN
+wait 6800
+key 44
+wait 6000
+shot won
+touch WON
+waitfile READY3
+wait 700
+click 483 426
+wait 5000
+touch LAST
+waitfile FROZEN
+wait 2200
+key 41
+shot leaveprompt
+key 41
+shot waiting
+wait 14000
+shot disconnected
+touch FINISHED
+quit"""
+
+JOINER = """wait 6000
+waitfile HOST
+click 480 178
+wait 2300
+shot games
+click 480 381
+wait 1600
+shot joined
+key 41
+wait 1800
+shot back
+click 480 381
+wait 1200
+click 280 426
+lanstate keyboard
+click 280 426
+lanstate restored
+click 377 287
+wait 900
+click 483 426
+shot sameteam
+click 377 312
+wait 900
+click 483 426
+wait 800
+lanstate ready_before_change
+touch JOINED
+waitfile CHANGED
+wait 800
+shot changed
+click 483 426
+wait 500
+touch READY
+waitfile PAUSED
+shot paused
+key 41
+touch RESUME
+wait 4700
+key 41
+wait 600
+shot paused2
+touch PAUSED2
+waitfile RETURNED
+wait 1600
+shot returned
+touch win-next
+click 377 312
+wait 900
+click 483 426
+wait 500
+touch READY2
+waitfile REMATCH
+wait 400
+shot rematch
+touch WIN
+waitfile WON
+wait 1200
+shot won
+click 377 312
+wait 900
+click 483 426
+wait 500
+touch READY3
+waitfile LAST
+waitfile FINISHED
+wait 13000
+shot disconnected
+quit"""
+
+# Exercise the ordinary activity entry points with fresh players and globals. The
+# second game loses a soldier through the regular Duel winner check.
+PROBE = """
+local startDuel = Duel.StartActivity
+function Duel:StartActivity(isNewGame)
+    assert(isNewGame and not _G.previousDuel and not package.loaded.previousDuel)
+    startDuel(self, isNewGame)
+    local first, second = self:GetPlayerBrain(0), self:GetPlayerBrain(1)
+    assert(first and second and first.Team ~= second.Team and first.Health > 0 and second.Health > 0)
+    assert(UInputMan:GetControlScheme(1).Preset == InputScheme.NoPreset)
+    print("Fresh Duel with opposing soldiers and custom controls")
+    _G.previousDuel = first.UniqueID
+    package.loaded.previousDuel = true
+    local flag = io.open("win-next", "r")
+    if flag then
+        flag:close()
+        os.remove("win-next")
+        second.ToDelete = true
+    end
+end
+"""
+
+
+def stage(root, run, script):
+    # Only the probe's Lua file is private. Assets are shared read-only.
+    original = root / "Data"
+    dest = run / "Data"
+    for part in ("Base.rte", "Activities", "Duel.lua"):
+        dest.mkdir()
+        for path in original.iterdir():
+            if path.name != part:
+                (dest / path.name).symlink_to(path, target_is_directory=path.is_dir())
+        original, dest = original / part, dest / part
+    dest.write_text(original.read_text() + PROBE)
+
+    (run / "Userdata").mkdir()
+    settings = run / "Userdata/Settings.ini"
+    settings.write_text("""SettingsMan
+    ResolutionX = 960
+    ResolutionY = 540
+    ResolutionMultiplier = 1
+    Fullscreen = 0
+    SkipIntro = 1
+    MuteMaster = 1
+    DisableCrashDialogs = 1
+    ForceImmediatePathingRequestCompletion = 1
+    Player1Scheme = InputScheme
+        Device = 1
+        Preset = 0
+        Fire = InputMapping
+            KeyMap = 17
+""".replace("    ", "\t"))
+    script = re.sub(r"(?m)^(touch|waitfile) ([A-Z0-9]+)$", r"\1 ../\2.flag", script)
+    script = re.sub(r"(?m)^shot (\w+)$", r"lanstate \1\nshot \1", script)
+    (run / "steps").write_text(script)
+
+
+def verify(run, role):
+    log = (run / "process.log").read_text(errors="replace")
+    checks = {}
+    for line in log.splitlines():
+        if line.startswith("LAN check\t"):
+            _, label, *fields = line.split("\t")
+            checks[label] = dict(zip(
+                ("hosting", "joined", "peer", "scene", "team1", "team2", "ready",
+                 "controls", "active", "overlay", "ending", "fire"), fields, strict=True))
+
+    def check(label, **expected):
+        for field, value in expected.items():
+            assert checks[label][field] == value, (role, label, field, checks[label], value)
+
+    console = (run / "LogConsole.txt").read_text(errors="replace")
+    assert console.count("PRINT: Fresh Duel with opposing soldiers and custom controls") == 3, console[-3500:]
+    hashes = re.findall(r"ran (\d+) updates, (\d+) state hashes matched", log)
+    assert len(hashes) == 3 and all(int(count) > 0 for _, count in hashes), hashes
+    assert "DESYNCED" not in log and log.count("0 times, and the machines were rebuilt from the host's game 0 times.") == 3
+    assert log.count("starting a game from the menus") == 3
+    check("returned", peer="1", active="0", ending="You ended the game." if role == "host" else "Testhost ended the game.")
+    assert "won the last game" in checks["won"]["ending"], checks["won"]
+    if role == "host":
+        check("hosting", hosting="1")
+        check("changed", hosting="1", peer="1")
+        assert checks["hosting"]["scene"] != checks["changed"]["scene"]
+        check("game", active="1")
+        check("play", active="1", overlay="")
+        assert "End this match for both players?" in checks["confirm"]["overlay"]
+        assert "PAUSED" in checks["canceled"]["overlay"]
+        assert "Leave this match?" in checks["leaveprompt"]["overlay"]
+        assert "Waiting for Testjoin" in checks["waiting"]["overlay"]
+        check("disconnected", hosting="1", peer="0", ending="Lost the connection to Testjoin.")
+    else:
+        check("joined", joined="1", peer="1")
+        check("back", joined="0", active="0")
+        check("keyboard", controls="Keyboard", fire="17")
+        check("restored", controls="Mouse + Keys", fire="17")
+        check("sameteam", joined="1", ready="0", team1="0", team2="0")
+        check("ready_before_change", ready="1")
+        check("changed", joined="1", peer="1", ready="0", team1="0", team2="1")
+        assert checks["joined"]["scene"] != checks["changed"]["scene"]
+        assert "PAUSED" in checks["paused"]["overlay"] and "PAUSED" in checks["paused2"]["overlay"]
+        check("rematch", active="1", fire="17")
+        check("disconnected", active="0", joined="0")
+        assert checks["disconnected"]["ending"] in ("Lost the connection to Testhost.", "Testhost left the game.")
+    print(f"{role} passed three matches with {hashes} (updates, matched hashes)")
+
+
+def test(exe, output):
+    root = Path.cwd()
+    processes = []
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as discovery:
+        discovery.bind(("127.0.0.1", 0))
+        port = str(discovery.getsockname()[1])
+    try:
+        for role, script in (("host", HOST), ("join", JOINER)):
+            run = output / role
+            run.mkdir()
+            stage(root, run, script)
+            env = dict(os.environ, CCCP_UI_SCRIPT=str(run / "steps"), CCCP_NET_NAME="Test" + role,
+                       SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT="0xFFFF/0xFFFF",
+                       CCCP_LAN_TEST_PORT=port, CCCP_SETTINGSPATH=str(run / "Userdata/Settings.ini"))
+            with (run / "process.log").open("w") as log:
+                processes.append(subprocess.Popen([exe], cwd=run, env=env, stdout=log, stderr=subprocess.STDOUT))
+        deadline = time.monotonic() + 200
+        # A silent peer exercises the timeout path independently of a clean UDP goodbye.
+        for flag, action in (("LAST", signal.SIGSTOP), ("FINISHED", signal.SIGCONT)):
+            while not (output / (flag + ".flag")).exists():
+                if time.monotonic() >= deadline or any(proc.poll() is not None for proc in processes):
+                    raise RuntimeError(f"Game stopped or timed out before {flag}")
+                time.sleep(0.05)
+            processes[1].send_signal(action)
+            if action == signal.SIGSTOP:
+                (output / "FROZEN.flag").touch()
+        for proc in processes:
+            if proc.wait(timeout=max(1, deadline - time.monotonic())):
+                raise RuntimeError("Game exited with an error")
+        for role in ("host", "join"):
+            verify(output / role, role)
+    finally:
+        for proc in processes:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--exe", type=Path, default=Path("build/CortexCommand"))
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as scratch:
+        output = (args.output or Path(scratch)).resolve()
+        output.mkdir(parents=True, exist_ok=True)
+        test(args.exe.resolve(), output)

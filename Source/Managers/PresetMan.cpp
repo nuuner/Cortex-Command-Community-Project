@@ -713,6 +713,13 @@ std::string PresetMan::GetEntityDataLocation(const std::string& type, const std:
 	return pRetPath;
 }
 
+void PresetMan::LoadMatchScripts() const {
+	for (const DataModule* module: m_pDataModules) {
+		module->LoadScripts();
+		module->ReloadPresetScripts();
+	}
+}
+
 void PresetMan::ReloadAllScripts() const {
 	g_LuaMan.ClearUserModuleCache();
 	for (const DataModule* dataModule: m_pDataModules) {

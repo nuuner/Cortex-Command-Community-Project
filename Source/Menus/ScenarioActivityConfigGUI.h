@@ -37,7 +37,7 @@ namespace RTE {
 		/// @param enable Show and enable or hide and disable the ScenarioActivityConfigGUI.
 		/// @param selectedActivity Pointer to the Activity this ScenarioActivityConfigGUI will be configuring for.
 		/// @param selectedScene Pointer to the Scene the passed in Activity will be using.
-		void SetEnabled(bool enable, const Activity* selectedActivity = nullptr, const Scene* selectedScene = nullptr);
+		void SetEnabled(bool enable, const Activity* selectedActivity = nullptr, const Scene* selectedScene = nullptr, const std::vector<Scene*>& scenes = {});
 #pragma endregion
 
 #pragma region Concrete Methods
@@ -111,6 +111,8 @@ namespace RTE {
 		GUICheckbox* m_FogOfWarCheckbox;
 		GUICheckbox* m_DeployUnitsCheckbox;
 		GUICheckbox* m_HostLANGameCheckbox;
+		std::vector<Scene*> m_CompatibleScenes;
+		GUIButton* m_LANSceneButton;
 		GUIButton* m_LANControlsButton; //!< Changes what the host plays a LAN game with.
 		GUILabel* m_CPULockLabel;
 		GUICollectionBox* m_PlayersAndTeamsConfigBox;

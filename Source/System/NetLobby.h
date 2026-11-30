@@ -47,6 +47,10 @@ namespace RTE {
 
 			/// Gets whether both players are on a team, which the host may still be getting to.
 			bool HasPlayersOnTeams() const;
+
+			bool DuelTeamsConflict() const {
+				return ActivityPreset == "Base.rte/Duel" && PlayerTeams[0] >= 0 && PlayerTeams[0] == PlayerTeams[1];
+			}
 		};
 
 		/// Starts listening for the games that are being hosted on the network. Does nothing if already listening.
@@ -148,8 +152,8 @@ namespace RTE {
 		static std::string GetOwnControlsName();
 
 		/// Changes what this machine's player plays with to the next kind of device: keyboard, mouse and keyboard, or gamepad.
-		/// shortcut: this sets player 1's control scheme to that device's usual keys or buttons, replacing mappings of their own. Leave those be if someone minds.
 		static void CycleOwnControls();
+		static int GetOwnDevice();
 
 		/// Gets what the simulation depends on that this machine could have differently from another one: the game version, the mods, the resolution and some settings.
 		/// @return A line for each of those, as what it is called, a tab, and what this machine has for it.

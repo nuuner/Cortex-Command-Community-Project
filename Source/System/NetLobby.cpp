@@ -4,7 +4,6 @@
 #include "GameActivity.h"
 #include "InputScheme.h"
 #include "UInputMan.h"
-#include "LuaMan.h"
 #include "NetLockstep.h"
 #include "PresetMan.h"
 #include "Scene.h"
@@ -18,6 +17,7 @@
 
 #include <chrono>
 #include <map>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <utility>
@@ -46,7 +46,8 @@ std::string NetLobby::s_Error;
 namespace {
 	using Clock = std::chrono::steady_clock;
 
-	constexpr uint16_t c_AnnouncePort = 47530; //!< The port that hosted games are announced on.
+	const char* const s_TestLobbyPort = std::getenv("CCCP_LAN_TEST_PORT");
+	const uint16_t c_AnnouncePort = s_TestLobbyPort ? static_cast<uint16_t>(std::atoi(s_TestLobbyPort)) : 47530; //!< The port that hosted games are announced on.
 	constexpr std::string_view c_AnnounceMark = "CCCPLAN1"; //!< What an announcement starts with. The number is for telling apart ones that newer versions may come to make differently.
 	constexpr auto c_AnnounceInterval = std::chrono::milliseconds(1000); //!< How often a hosted game is announced.
 	constexpr auto c_SendInterval = std::chrono::milliseconds(200); //!< How often the machines of a lobby tell each other how things are. Everything gets repeated rather than confirmed, so lost messages don't matter.
@@ -92,7 +93,7 @@ namespace {
 	std::string s_PeerControlScheme; //!< The control scheme that the other machine's player plays with, as text.
 
 	constexpr char c_AgreementMark = '\x1d'; //!< What comes before what the sender's simulation depends on, after everything else in a message.
-	constexpr int c_SimVersion = 2; //!< Goes up with every change to the game that makes its simulation play out differently, since builds of the same game version can't be told apart otherwise.
+	constexpr int c_SimVersion = 3; //!< Goes up with every change to the game that makes its simulation play out differently, since builds of the same game version can't be told apart otherwise.
 	std::string s_PeerAgreement; //!< What the other machine's simulation depends on, as its GetAgreementText gave it.
 
 	constexpr char c_ExtrasMark = '\x1c'; //!< What comes before the rest of what the lobby screen needs, at the very end of a message: the sender's input device on the first line, and from the machine that joined its request number, its request, and the setup that it is ready for.
@@ -102,9 +103,18 @@ namespace {
 	bool s_HostReturnIsPending = false; //!< Whether the lobby is to be opened again after the game.
 	bool s_JoinerReturnIsPending = false; //!< Whether this machine is to go back to where games are joined after the game.
 	Clock::time_point s_RejoinUntil; //!< Until when the lobby of the game that just ended is looked for.
+	std::optional<InputScheme> s_LobbyControls;
 	int s_PeerDevice = -1; //!< The input device that the other machine's player plays with.
 	std::string s_ReadySetup; //!< The setup that this machine's player said to be ready for, as text.
 	std::string s_PeerReadySetup; //!< The setup that the machine that joined said to be ready for.
+	std::string GetOwnControlSchemeText() {
+		auto stream = std::make_unique<std::ostringstream>();
+		std::ostringstream* text = stream.get();
+		Writer writer(std::move(stream));
+		writer << (s_LobbyControls ? *s_LobbyControls : *g_UInputMan.GetControlScheme(0));
+		return text->str();
+	}
+
 	int s_RequestCount = 0; //!< How many requests this machine has made of the host.
 	std::string s_Request; //!< The last of them.
 	int s_PeerRequestCount = 0; //!< The number of the last request that the machine that joined was heard to make.
@@ -155,6 +165,9 @@ namespace {
 		address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 		sendto(s_AnnounceSocket, text.data(), text.size(), 0, reinterpret_cast<sockaddr*>(&address), sizeof(address));
 
+		if (s_TestLobbyPort) {
+			return;
+		}
 		ifaddrs* interfaces = nullptr;
 		if (getifaddrs(&interfaces) != 0) {
 			return;
@@ -203,7 +216,7 @@ bool NetLobby::Setup::FromText(const std::string& text) {
 bool NetLobby::Setup::HasPlayersOnTeams() const {
 	// The other machine is not to be trusted with which teams there are.
 	auto teamIsValid = [](int team) { return team >= Activity::Teams::TeamOne && team < Activity::Teams::MaxTeamCount; };
-	return teamIsValid(PlayerTeams[0]) && teamIsValid(PlayerTeams[1]) && (CPUTeam == Activity::Teams::NoTeam || teamIsValid(CPUTeam));
+	return teamIsValid(PlayerTeams[0]) && teamIsValid(PlayerTeams[1]) && !DuelTeamsConflict() && (CPUTeam == Activity::Teams::NoTeam || teamIsValid(CPUTeam));
 }
 
 void NetLobby::StartBrowsing() {
@@ -219,7 +232,7 @@ void NetLobby::StartBrowsing() {
 	setsockopt(s_AnnounceSocket, SOL_SOCKET, SO_REUSEPORT, &enable, sizeof(enable));
 	sockaddr_in address{};
 	address.sin_family = AF_INET;
-	address.sin_addr.s_addr = htonl(INADDR_ANY);
+	address.sin_addr.s_addr = htonl(s_TestLobbyPort ? INADDR_LOOPBACK : INADDR_ANY);
 	address.sin_port = htons(c_AnnouncePort);
 	if (s_AnnounceSocket < 0 || bind(s_AnnounceSocket, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
 		CloseSocket(s_AnnounceSocket);
@@ -239,7 +252,7 @@ bool NetLobby::StartHosting() {
 	s_GameSocket = socket(AF_INET, SOCK_DGRAM, 0);
 	sockaddr_in address{};
 	address.sin_family = AF_INET;
-	address.sin_addr.s_addr = htonl(INADDR_ANY);
+	address.sin_addr.s_addr = htonl(s_TestLobbyPort ? INADDR_LOOPBACK : INADDR_ANY);
 	socklen_t addressSize = sizeof(address);
 	if (s_AnnounceSocket < 0 || s_GameSocket < 0 || bind(s_GameSocket, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0 || getsockname(s_GameSocket, reinterpret_cast<sockaddr*>(&address), &addressSize) != 0) {
 		CloseSocket(s_AnnounceSocket);
@@ -362,7 +375,7 @@ void NetLobby::LeaveBecause(const std::string& error) {
 }
 
 void NetLobby::StartGame(const Setup& setup) {
-	if (s_State == State::Hosting && IsPeerReady() && GetDisagreement().empty()) {
+	if (s_State == State::Hosting && setup.HasPlayersOnTeams() && IsPeerReady() && GetDisagreement().empty()) {
 		s_LobbySetup = s_Setup;
 		s_Setup = setup;
 		s_Starting = true;
@@ -465,7 +478,7 @@ void NetLobby::Update() {
 		}
 		if (s_HasPeer && now - s_LastSend > c_SendInterval) {
 			s_LastSend = now;
-			std::string text = (s_Starting ? "L start\n" : "L lobby\n") + GetLocalName() + "\n" + s_Setup.ToText() + c_ControlSchemeMark + NetLockstep::GetOwnControlSchemeText() + c_AgreementMark + GetAgreementText() + c_ExtrasMark + std::to_string(g_UInputMan.GetControlScheme(Players::PlayerOne)->GetDevice());
+			std::string text = (s_Starting ? "L start\n" : "L lobby\n") + GetLocalName() + "\n" + s_Setup.ToText() + c_ControlSchemeMark + GetOwnControlSchemeText() + c_AgreementMark + GetAgreementText() + c_ExtrasMark + std::to_string(GetOwnDevice());
 			sendto(s_GameSocket, text.data(), text.size(), 0, reinterpret_cast<sockaddr*>(&s_PeerAddress), sizeof(s_PeerAddress));
 		}
 		if (now - s_LastAnnouncement > c_AnnounceInterval) {
@@ -517,8 +530,8 @@ void NetLobby::Update() {
 		}
 		if (now - s_LastSend > c_SendInterval) {
 			s_LastSend = now;
-			std::string text = "L join\n" + std::string(s_Ready ? "1" : "0") + "\n" + GetLocalName() + c_ControlSchemeMark + NetLockstep::GetOwnControlSchemeText() + c_AgreementMark + GetAgreementText();
-			text += c_ExtrasMark + std::to_string(g_UInputMan.GetControlScheme(Players::PlayerOne)->GetDevice()) + "\n" + std::to_string(s_RequestCount) + "\n" + s_Request + "\n" + (s_Ready ? s_ReadySetup : "");
+			std::string text = "L join\n" + std::string(s_Ready ? "1" : "0") + "\n" + GetLocalName() + c_ControlSchemeMark + GetOwnControlSchemeText() + c_AgreementMark + GetAgreementText();
+			text += c_ExtrasMark + std::to_string(GetOwnDevice()) + "\n" + std::to_string(s_RequestCount) + "\n" + s_Request + "\n" + (s_Ready ? s_ReadySetup : "");
 			send(s_GameSocket, text.data(), text.size(), 0);
 		}
 	}
@@ -611,23 +624,37 @@ std::string NetLobby::GetDisagreement() {
 	return s_HasPeer ? DescribeDisagreement(GetAgreementText(), s_PeerAgreement, s_PeerName) : "";
 }
 
+int NetLobby::GetOwnDevice() {
+	return s_LobbyControls ? s_LobbyControls->GetDevice() : g_UInputMan.GetControlScheme(Players::PlayerOne)->GetDevice();
+}
+
 std::string NetLobby::GetOwnControlsName() {
-	InputDevice device = g_UInputMan.GetControlScheme(Players::PlayerOne)->GetDevice();
+	int device = GetOwnDevice();
 	return device == InputDevice::DEVICE_KEYB_ONLY ? "Keyboard" : (device == InputDevice::DEVICE_MOUSE_KEYB ? "Mouse + Keys" : "Gamepad");
 }
 
 void NetLobby::CycleOwnControls() {
-	InputScheme* controlScheme = g_UInputMan.GetControlScheme(Players::PlayerOne);
-	if (controlScheme->GetDevice() == InputDevice::DEVICE_KEYB_ONLY) {
-		controlScheme->SetDevice(InputDevice::DEVICE_MOUSE_KEYB);
-		controlScheme->SetPreset(InputScheme::InputPreset::PresetMouseWASDKeys);
-	} else if (controlScheme->GetDevice() == InputDevice::DEVICE_MOUSE_KEYB) {
-		controlScheme->SetDevice(InputDevice::DEVICE_GAMEPAD_1);
-		controlScheme->SetPreset(InputScheme::InputPreset::PresetGenericDualAnalog);
-	} else {
-		controlScheme->SetDevice(InputDevice::DEVICE_KEYB_ONLY);
-		controlScheme->SetPreset(InputScheme::InputPreset::PresetWASDKeys);
+	const InputScheme& configured = *g_UInputMan.GetControlScheme(Players::PlayerOne);
+	int next = GetOwnDevice();
+	do {
+		next = (next + 1) % InputDevice::DEVICE_COUNT;
+	} while (next >= InputDevice::DEVICE_GAMEPAD_1 && !g_UInputMan.JoystickActive(next - InputDevice::DEVICE_GAMEPAD_1));
+
+	if (next == configured.GetDevice()) {
+		s_LobbyControls.reset();
+		return;
 	}
+	auto& scheme = s_LobbyControls.emplace();
+	// Reuse this machine's bindings for the chosen device when another local player has configured it.
+	for (int player = Players::PlayerOne; player < Players::MaxPlayerCount; ++player) {
+		const InputScheme& local = *g_UInputMan.GetControlScheme(player);
+		if (local.GetDevice() == next) {
+			scheme.Create(local);
+			return;
+		}
+	}
+	scheme.SetDevice(static_cast<InputDevice>(next));
+	scheme.SetPreset(next == InputDevice::DEVICE_KEYB_ONLY ? InputScheme::PresetWASDKeys : (next == InputDevice::DEVICE_MOUSE_KEYB ? InputScheme::PresetMouseWASDKeys : InputScheme::PresetGenericDualAnalog));
 }
 
 bool NetLobby::HasContentFor(const Setup& setup) {
@@ -659,7 +686,6 @@ bool NetLobby::LaunchGame() {
 		gameActivity->SetTeamTech(team, s_Setup.TeamTechs[team]);
 		gameActivity->SetTeamAISkill(team, s_Setup.TeamAISkills[team]);
 	}
-	g_LuaMan.FileCloseAll();
 	g_ActivityMan.SetStartActivity(gameActivity);
 
 	if (s_State == State::Hosting) {
@@ -670,7 +696,7 @@ bool NetLobby::LaunchGame() {
 		send(s_GameSocket, started.data(), started.size(), 0);
 	}
 	// Each player plays with the controls that their own machine has for its first player.
-	std::string ownControlScheme = NetLockstep::GetOwnControlSchemeText();
+	std::string ownControlScheme = GetOwnControlSchemeText();
 	NetLockstep::SetPlayerControlSchemeTexts(s_State == State::Hosting ? ownControlScheme : s_PeerControlScheme, s_State == State::Hosting ? s_PeerControlScheme : ownControlScheme);
 	NetLockstep::StartWhenGameStarts(s_GameSocket, s_State == State::Hosting ? 0 : 1);
 	NetLockstep::SetPeerName(s_PeerName);

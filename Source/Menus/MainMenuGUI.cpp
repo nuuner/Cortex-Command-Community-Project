@@ -375,6 +375,11 @@ MainMenuGUI::MainMenuUpdateResult MainMenuGUI::Update() {
 
 void MainMenuGUI::HandleBackNavigation(bool backButtonPressed) {
 	if ((!m_ActiveDialogBox || m_ActiveDialogBox == m_MainMenuScreens[MenuScreen::QuitScreen]) && (backButtonPressed || g_UInputMan.KeyPressed(SDLK_ESCAPE))) {
+		if (m_ActiveMenuScreen == MenuScreen::MultiplayerScreen && NetLobby::IsJoined()) {
+			NetLobby::Leave();
+			g_GUISound.BackButtonPressSound()->Play();
+			return;
+		}
 		if (m_ActiveMenuScreen != MenuScreen::MainScreen) {
 			if (m_ActiveMenuScreen == MenuScreen::SettingsScreen || m_ActiveMenuScreen == MenuScreen::ModManagerScreen) {
 				if (m_ActiveMenuScreen == MenuScreen::SettingsScreen) {

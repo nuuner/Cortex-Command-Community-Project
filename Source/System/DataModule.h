@@ -227,7 +227,12 @@ namespace RTE {
 		int LoadScripts() const;
 
 		/// Reloads all scripted Entity Presets with the latest version of their respective script files.
-		void ReloadAllScripts() const;
+		void ReloadPresetScripts() const;
+
+		void ReloadAllScripts() const {
+			ReloadPresetScripts();
+			LoadScripts();
+		}
 #pragma endregion
 
 	protected:

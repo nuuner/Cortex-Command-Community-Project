@@ -277,6 +277,9 @@ namespace RTE {
 		/// Reloads all scripted Entity Presets with the latest version of their respective script files.
 		void ReloadAllScripts() const;
 
+		/// Initializes a new match's module scripts before the entity presets that use them.
+		void LoadMatchScripts() const;
+
 		/// Reloads an Entity preset and all related presets with the latest version of their respective files.
 		/// Stores the passed in Entity preset info for later re-use in PresetMan::QuickReloadEntityPreset.
 		/// @param presetName The name of the preset to reload.

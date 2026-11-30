@@ -224,6 +224,8 @@ namespace RTE {
 
 		/// Clears the Lua script cache.
 		void ClearLuaScriptCache();
+
+		void RestoreEngineGlobals();
 #pragma endregion
 
 #pragma region Error Handling
@@ -290,6 +292,7 @@ namespace RTE {
 		std::set<MovableObject*, UniqueIDOrder> m_RegisteredMOs; //!< The objects using our lua state.
 		std::unordered_set<MovableObject*> m_AddedRegisteredMOs; //!< The objects using our lua state that were recently added.
 
+		int m_RestoreGlobalsRef; //!< Registry reference to the engine globals captured before loading game scripts.
 		lua_State* m_State;
 		std::unique_ptr<LuaBinding::Storage> m_BindingStorage; //!< What the Lua bindings of this state call, kept outside the Lua heap. Has to outlive the Lua state.
 		Entity* m_TempEntity; //!< Temporary holder for an Entity object that we want to pass into the Lua state without fuss. Lets you export objects to lua easily.
@@ -372,6 +375,9 @@ namespace RTE {
 
 		/// Starts handing out the threaded script states from the first one again. Two machines that do this at the same point of the simulation hand them out alike from there on.
 		void RestartScriptStateAssignment() { m_LastAssignedLuaState = 0; }
+
+		/// Discards script globals, pending callbacks and open files from the previous match.
+		void ResetMatchScripts();
 
 		/// Clears internal Lua package tables from all user-defined modules. Those must be reloaded with ReloadAllScripts().
 		void ClearUserModuleCache();

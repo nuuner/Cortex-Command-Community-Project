@@ -39,6 +39,7 @@ ScenarioActivityConfigGUI::ScenarioActivityConfigGUI(GUIControlManager* parentCo
 	m_FogOfWarCheckbox = dynamic_cast<GUICheckbox*>(m_GUIControlManager->GetControl("CheckboxFogOfWar"));
 	m_DeployUnitsCheckbox = dynamic_cast<GUICheckbox*>(m_GUIControlManager->GetControl("CheckboxDeployUnits"));
 	m_HostLANGameCheckbox = dynamic_cast<GUICheckbox*>(m_GUIControlManager->GetControl("CheckboxHostLANGame"));
+	m_LANSceneButton = dynamic_cast<GUIButton*>(m_GUIControlManager->GetControl("ButtonLANScene"));
 	m_LANControlsButton = dynamic_cast<GUIButton*>(m_GUIControlManager->GetControl("ButtonLANControls"));
 
 	m_PlayersAndTeamsConfigBox = dynamic_cast<GUICollectionBox*>(m_GUIControlManager->GetControl("CollectionBoxPlayersAndTeamsConfig"));
@@ -98,7 +99,8 @@ bool ScenarioActivityConfigGUI::IsEnabled() const {
 	return m_ActivityConfigBox->GetEnabled() && m_ActivityConfigBox->GetVisible();
 }
 
-void ScenarioActivityConfigGUI::SetEnabled(bool enable, const Activity* selectedActivity, const Scene* selectedScene) {
+void ScenarioActivityConfigGUI::SetEnabled(bool enable, const Activity* selectedActivity, const Scene* selectedScene, const std::vector<Scene*>& scenes) {
+	m_CompatibleScenes = scenes;
 	m_SetupApplied = false;
 	m_RequestedTech.clear();
 	m_LANHadPeer = false;
@@ -300,6 +302,8 @@ std::string ScenarioActivityConfigGUI::GetLANGameStatus(const std::string& gridE
 		return "Put yourself (P1) on a team!";
 	} else if (setup.PlayerTeams[1] == Activity::Teams::NoTeam) {
 		return peerName + " has joined and is picking a team (P2).";
+	} else if (setup.DuelTeamsConflict()) {
+		return "Choose opposing teams for Duel.";
 	} else if (!gridError.empty()) {
 		return gridError;
 	} else if (NetLobby::IsStarting()) {
@@ -322,7 +326,7 @@ const Icon* ScenarioActivityConfigGUI::GetPlayerIcon(int player) const {
 	// The two players of a LAN game each play with what their own machine has for its first player.
 	if ((NetLobby::IsHosting() || NetLobby::IsJoined()) && player <= Players::PlayerTwo) {
 		bool isOwn = player == (NetLobby::IsJoined() ? Players::PlayerTwo : Players::PlayerOne);
-		return isOwn ? g_UInputMan.GetSchemeIcon(Players::PlayerOne) : g_UInputMan.GetDeviceIcon(NetLobby::GetPeerDevice());
+		return g_UInputMan.GetDeviceIcon(isOwn ? NetLobby::GetOwnDevice() : NetLobby::GetPeerDevice());
 	}
 	return g_UInputMan.GetSchemeIcon(player);
 }
@@ -343,7 +347,7 @@ void ScenarioActivityConfigGUI::PlaceInColumn(int player, int row) {
 }
 
 void ScenarioActivityConfigGUI::RefreshLANIcons() {
-	std::array<int, 2> devices = {g_UInputMan.GetControlScheme(Players::PlayerOne)->GetDevice(), NetLobby::GetPeerDevice()};
+	std::array<int, 2> devices = {NetLobby::GetOwnDevice(), NetLobby::GetPeerDevice()};
 	if (devices != m_LANShownDevices) {
 		m_LANShownDevices = devices;
 		for (int player = Players::PlayerOne; player <= Players::PlayerTwo; ++player) {
@@ -444,6 +448,11 @@ void ScenarioActivityConfigGUI::UpdateLANLook() {
 	}
 	// shortcut: a LAN game has one CPU team at most, so Activities that are for watching several of them can't be hosted. Send all the CPU teams to let them.
 	m_HostLANGameCheckbox->SetVisible(!joined && m_SelectedActivity->GetMaxPlayerSupport() >= 2 && !m_SelectedActivity->GetHumansCanSpectate());
+	m_LANSceneButton->SetVisible(NetLobby::IsHosting() && m_CompatibleScenes.size() > 1);
+	m_LANSceneButton->SetEnabled(!NetLobby::IsStarting());
+	if (m_LANSceneButton->GetVisible()) {
+		m_LANSceneButton->SetText("Scene: " + m_SelectedScene->GetPresetName());
+	}
 	m_LANControlsButton->SetVisible(inLANGame);
 	m_LANControlsButton->SetText("Controls: " + NetLobby::GetOwnControlsName());
 }
@@ -537,6 +546,8 @@ bool ScenarioActivityConfigGUI::UpdateAsJoiner(int mouseX, int mouseY) {
 		status = "Pick a team: click a cell in your column (P2).";
 	} else if (hostTeam == Activity::Teams::NoTeam) {
 		status = hostName + " is not on a team yet.";
+	} else if (setup.DuelTeamsConflict()) {
+		status = "Choose opposing teams for Duel.";
 	} else {
 		canBeReady = true;
 		if (NetLobby::IsReady()) {
@@ -812,7 +823,15 @@ bool ScenarioActivityConfigGUI::HandleInputEvents() {
 	GUIEvent guiEvent;
 	while (m_GUIControlManager->GetEvent(&guiEvent)) {
 		if (guiEvent.GetType() == GUIEvent::Command) {
-			if (guiEvent.GetControl() == m_LANControlsButton) {
+			if (guiEvent.GetControl() == m_LANSceneButton && NetLobby::IsHosting() && !NetLobby::IsStarting() && !m_CompatibleScenes.empty()) {
+				auto current = std::find(m_CompatibleScenes.begin(), m_CompatibleScenes.end(), m_SelectedScene);
+				if (current != m_CompatibleScenes.end()) {
+					++current;
+				}
+				m_SelectedScene = current == m_CompatibleScenes.end() ? m_CompatibleScenes.front() : *current;
+				NetLobby::SetHostedSetup(GetLANGameSetup(false));
+				g_GUISound.ItemChangeSound()->Play();
+			} else if (guiEvent.GetControl() == m_LANControlsButton) {
 				g_GUISound.ButtonPressSound()->Play();
 				NetLobby::CycleOwnControls();
 			} else if (guiEvent.GetControl() == m_CancelConfigButton) {

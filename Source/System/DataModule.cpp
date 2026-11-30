@@ -429,11 +429,10 @@ int DataModule::LoadScripts() const {
 	return 0;
 }
 
-void DataModule::ReloadAllScripts() const {
+void DataModule::ReloadPresetScripts() const {
 	for (const PresetEntry& presetListEntry: m_PresetList) {
 		presetListEntry.m_EntityPreset->ReloadScripts();
 	}
-	LoadScripts();
 }
 
 int DataModule::FindAndRead(const ProgressCallback& progressCallback) {

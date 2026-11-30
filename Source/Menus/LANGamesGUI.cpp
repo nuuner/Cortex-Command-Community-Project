@@ -87,7 +87,7 @@ void LANGamesGUI::UpdateGamesList() {
 		std::string hostToRejoin = NetLobby::GetHostToRejoin();
 		m_GamesStatusLabel->SetText(NetLockstep::GetLastGameEnding() + (hostToRejoin.empty() ? "" : "\nLooking for " + hostToRejoin + "'s lobby..."));
 	} else if (games.empty()) {
-		m_GamesStatusLabel->SetText("Looking for games...\nTo host one, set up a Scenario Battle and tick Host LAN Game.");
+		m_GamesStatusLabel->SetText("Looking for games...");
 	} else {
 		m_GamesStatusLabel->SetText("");
 	}

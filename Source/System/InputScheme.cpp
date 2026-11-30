@@ -20,6 +20,7 @@ void InputScheme::Clear() {
 
 int InputScheme::Create(const InputScheme& reference) {
 	m_ActiveDevice = reference.m_ActiveDevice;
+	m_DeviceID = reference.m_DeviceID;
 	m_SchemePreset = reference.m_SchemePreset;
 	m_JoystickDeadzoneType = reference.m_JoystickDeadzoneType;
 	m_JoystickDeadzone = reference.m_JoystickDeadzone;
