@@ -21,7 +21,7 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
-#include <process.h>
+#include <process.h> // For getpid, which NetLockstep names its files for reloading with.
 #else
 #include <arpa/inet.h>
 #include <cerrno>
@@ -35,17 +35,19 @@
 #endif
 
 namespace RTE::NetSocket {
-#ifdef _WIN32
-	/// Windows has to have its sockets started before any is opened or the computer's name is asked for.
-	inline const bool s_Started = [] {
-		WSADATA data;
-		return WSAStartup(MAKEWORD(2, 2), &data) == 0;
-	}();
-#endif
-
 	/// Opens a UDP socket.
 	/// @return The socket, or -1 if one couldn't be opened.
 	inline int OpenUDP() {
+#ifdef _WIN32
+		// Windows has to have its sockets started before any is opened, or the computer's name is asked for, which only happens once one is open.
+		static const bool started = [] {
+			WSADATA data;
+			return WSAStartup(MAKEWORD(2, 2), &data) == 0;
+		}();
+		if (!started) {
+			return -1;
+		}
+#endif
 		int opened = static_cast<int>(socket(AF_INET, SOCK_DGRAM, 0));
 #ifdef _WIN32
 		// Windows has no MSG_DONTWAIT, so its sockets never wait instead, and whatever has to wait for a message does so with WaitToReceive.
@@ -55,6 +57,15 @@ namespace RTE::NetSocket {
 		}
 #endif
 		return opened;
+	}
+
+	/// Turns on one of a socket's options that are either on or off, like SO_BROADCAST.
+	/// @param socketToSet The socket to turn the option on for.
+	/// @param option The option to turn on.
+	inline void Enable(int socketToSet, int option) {
+		int enable = 1;
+		// Windows takes the value as chars.
+		setsockopt(socketToSet, SOL_SOCKET, option, reinterpret_cast<const char*>(&enable), sizeof(enable));
 	}
 
 	/// Closes a socket if it is open, and marks it closed.
@@ -99,7 +110,8 @@ namespace RTE::NetSocket {
 #endif
 	}
 
-	/// Whether the last send or receive that failed did so because the other machine turned the message away, as one does when nothing is listening on its port anymore.
+	/// Gets whether the last send or receive that failed did so because the other machine turned the message away, as one does when nothing is listening on its port anymore.
+	/// @return Whether the message was turned away.
 	inline bool WasRefused() {
 #ifdef _WIN32
 		return WSAGetLastError() == WSAECONNRESET;
@@ -114,7 +126,8 @@ namespace RTE::NetSocket {
 	inline std::vector<in_addr> GetBroadcastAddresses(int anySocket) {
 		std::vector<in_addr> addresses;
 #ifdef _WIN32
-		INTERFACE_INFO networks[32];
+		// shortcut: up to 64 networks. With more, Windows lists none, and games are announced on this machine alone. Ask Windows for the size first if that ever happens.
+		INTERFACE_INFO networks[64];
 		DWORD size = 0;
 		if (WSAIoctl(anySocket, SIO_GET_INTERFACE_LIST, nullptr, 0, networks, sizeof(networks), &size, nullptr, nullptr) == 0) {
 			for (DWORD index = 0; index < size / sizeof(INTERFACE_INFO); ++index) {

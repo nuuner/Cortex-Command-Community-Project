@@ -207,11 +207,10 @@ void NetLobby::StartBrowsing() {
 	s_Games.clear();
 	s_GamesLastHeardFrom.clear();
 	s_AnnounceSocket = NetSocket::OpenUDP();
-	// Several games on one machine can all listen for announcements this way.
-	int enable = 1;
-	setsockopt(s_AnnounceSocket, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&enable), sizeof(enable));
+	// Several games on one machine can all listen for announcements this way. Windows has no SO_REUSEPORT, and needs only SO_REUSEADDR for it.
+	NetSocket::Enable(s_AnnounceSocket, SO_REUSEADDR);
 #ifdef SO_REUSEPORT
-	setsockopt(s_AnnounceSocket, SOL_SOCKET, SO_REUSEPORT, reinterpret_cast<const char*>(&enable), sizeof(enable));
+	NetSocket::Enable(s_AnnounceSocket, SO_REUSEPORT);
 #endif
 	sockaddr_in address{};
 	address.sin_family = AF_INET;
@@ -228,8 +227,7 @@ void NetLobby::StartBrowsing() {
 bool NetLobby::StartHosting() {
 	Leave();
 	s_AnnounceSocket = NetSocket::OpenUDP();
-	int enable = 1;
-	setsockopt(s_AnnounceSocket, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&enable), sizeof(enable));
+	NetSocket::Enable(s_AnnounceSocket, SO_BROADCAST);
 
 	// Any port that is free will do for the game, since the announcements say which one it is.
 	s_GameSocket = NetSocket::OpenUDP();
@@ -526,7 +524,8 @@ std::string NetLobby::GetAgreementText() {
 	text << "multiplayer version\t" << c_SimVersion << "\n";
 	// shortcut: MSVC builds use Windows' own sine, cosine and the like rather than PortableMath's, so they only play each other. Get PortableMath into them to let Windows play the rest.
 #ifdef _MSC_VER
-	text << "system\tWindows\n";
+	// The 32-bit and 64-bit runtimes have math functions of their own, too.
+	text << "system\tWindows " << sizeof(void*) * 8 << "-bit\n";
 #else
 	text << "system\tmacOS or Linux\n";
 #endif
