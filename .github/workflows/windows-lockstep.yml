@@ -1,0 +1,60 @@
+name: Windows Lockstep Test
+
+# Builds the multiplayer branch for Windows, uploads it for testers, and plays two copies of it against each other in lockstep.
+on:
+  push:
+    branches: [multiplayer]
+  workflow_dispatch:
+
+concurrency:
+  group: windows-lockstep-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    uses: ./.github/workflows/msbuild.yml
+    with:
+      upload_artefacts: true
+      build_configuration: "Final"
+
+  test:
+    name: Two-player lockstep test
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: Cortex Command
+
+      - name: Put the game together
+        shell: bash
+        run: cp external/lib/win/fmod.dll .
+
+      # Uploaded before the test, so that testers can still get it if only the test fails.
+      - name: Upload the game for testers
+        uses: actions/upload-artifact@v4
+        with:
+          name: Cortex Command multiplayer (Windows)
+          path: |
+            Cortex Command.exe
+            fmod.dll
+            Data
+          if-no-files-found: error
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      # The test starts from the game's own settings, which it writes the first time it runs.
+      - name: Make the settings file
+        shell: bash
+        run: |
+          ./"Cortex Command.exe" -headless -activity GAScripted "Brain vs Brain" "Ketanot Hills" -sim-updates 10 -quit-when-over
+          test -f Userdata/Settings.ini
+
+      - name: Lockstep test
+        run: python Tools/lockstep_test.py --loss 3
