@@ -2,6 +2,8 @@
 
 #include "Serializable.h"
 
+#include <map>
+
 namespace RTE {
 
 	/// Helper class to save generic data.

@@ -9,6 +9,7 @@
 
 #include <array>
 #include <execution>
+#include <set>
 
 using namespace RTE;
 

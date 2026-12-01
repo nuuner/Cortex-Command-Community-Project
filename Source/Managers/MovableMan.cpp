@@ -30,6 +30,7 @@
 
 #include "tracy/Tracy.hpp"
 
+#include <deque>
 #include <execution>
 
 using namespace RTE;

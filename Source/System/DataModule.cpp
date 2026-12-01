@@ -7,6 +7,8 @@
 
 #include <System/Semver200/semver200.h>
 
+#include <set>
+
 using namespace RTE;
 
 const std::string DataModule::c_ClassName = "DataModule";

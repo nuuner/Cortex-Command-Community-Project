@@ -3,6 +3,8 @@
 #include "ScenarioActivityConfigGUI.h"
 #include "MOSParticle.h"
 
+#include <map>
+
 namespace RTE {
 
 	class Activity;

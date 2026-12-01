@@ -4,6 +4,8 @@
 #include "MovableObject.h"
 #include "SceneMan.h"
 
+#include <set>
+
 using namespace RTE;
 
 void SpatialPartitionGrid::Clear() {
