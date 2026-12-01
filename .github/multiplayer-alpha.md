@@ -1,5 +1,7 @@
 A test build of two-player LAN games for the Cortex Command Community Project. Only the Duel Activity is supported so far. Expect bugs.
 
+Fixed since alpha 3: games with Fog of War on kept resyncing.
+
 ## Install
 
 Download the zip for your system below and unzip it into a new folder. It contains the whole game, so you don't need another copy.
