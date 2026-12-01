@@ -29,6 +29,8 @@ runs:
     - uses: actions/checkout@v4
       with:
         repository: tpoechtrager/osxcross
+        # The last version that macports.patch applies to. osxcross changed osxcross-macports on 2026-11-27.
+        ref: 8d457942c0237df988eb191c1c88546ad09e2696
         path: ${{env.OSXCROSS_FOLDER}}
 
     - shell: bash
