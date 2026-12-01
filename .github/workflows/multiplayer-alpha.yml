@@ -22,6 +22,8 @@ jobs:
   release:
     name: Publish Pre-release
     needs: [build-meson, build-msbuild]
+    # CI can't always build for macOS (no free runners, packages gone from MacPorts), so whichever builds passed get published, as long as Windows and Linux did.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -29,17 +31,34 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Bundle Release Assets
-        uses: ./.github/actions/bundle_release
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
 
-      - name: Publish
+      - name: Bundle and publish
+        shell: bash
         run: |
+          assets=()
+          # Zips one platform's build with the game's data, if that build passed.
+          bundle() {
+            local zip=$1 label=$2
+            shift 2
+            for file in "$@"; do
+              if [ ! -e "$file" ]; then echo "No $label build."; return 0; fi
+            done
+            zip -j "$zip" "$@"
+            zip -q -r -u "$zip" Data
+            assets+=("$zip#$label")
+          }
+          chmod +x "release/CortexCommand (Linux)/CortexCommand.AppImage" || true
+          bundle CortexCommand.windows.zip Windows "release/Cortex Command/Cortex Command.exe" "release/Cortex Command/Cortex Command.pdb" external/lib/win/fmod.dll
+          bundle CortexCommand.linux.zip Linux "release/CortexCommand (Linux)/CortexCommand.AppImage" external/lib/linux/x86_64/libfmod.so*
+          bundle CortexCommand.macos-arm64.zip "macOS (Apple silicon)" "release/CortexCommand (macOS ARM64)/CortexCommand-arm64.tar" external/lib/macos/libfmod.dylib
+          bundle CortexCommand.macos-x86_64.zip "macOS (Intel)" "release/CortexCommand (macOS x86_64)/CortexCommand-x86_64.tar" external/lib/macos/libfmod.dylib
+          if [ ! -f CortexCommand.windows.zip ] || [ ! -f CortexCommand.linux.zip ]; then echo "The Windows or Linux build failed."; exit 1; fi
           gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease \
             --title "LAN Multiplayer Alpha ${GITHUB_REF_NAME#multiplayer-alpha-}" \
             --notes-file .github/multiplayer-alpha.md \
-            'CortexCommand.windows.zip#Windows' \
-            'CortexCommand.macos-arm64.zip#macOS (Apple silicon)' \
-            'CortexCommand.macos-x86_64.zip#macOS (Intel)' \
-            'CortexCommand.linux.zip#Linux'
+            "${assets[@]}"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

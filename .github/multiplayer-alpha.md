@@ -5,8 +5,10 @@ A test build of two-player LAN games for the Cortex Command Community Project. O
 Download the zip for your system below and unzip it into a new folder. It contains the whole game, so you don't need another copy.
 
 - **Windows:** run `Cortex Command.exe`.
-- **macOS:** open the `.tar` file inside to get `Cortex Command.app`, and keep it in the same folder as `Data`. If macOS refuses to open it, go to System Settings > Privacy & Security and click Open Anyway.
+- **macOS (Apple silicon):** open the `.tar` file inside to get `Cortex Command.app`, and keep it in the same folder as `Data`. If macOS refuses to open it, go to System Settings > Privacy & Security and click Open Anyway.
 - **Linux:** run `CortexCommand.AppImage`. If it doesn't start, make it executable with `chmod +x CortexCommand.AppImage`.
+
+There is no build for Intel Macs yet.
 
 ## Who can play together
 
