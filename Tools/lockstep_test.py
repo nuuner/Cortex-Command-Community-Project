@@ -6,7 +6,7 @@ Each of them records a trace of determinism checkpoints, and the two traces have
 
 Run this from the game's working directory. For example:
     python Tools/lockstep_test.py
-    python Tools/lockstep_test.py --activity GAScripted "Brain vs Brain" "Ketanot Hills" --updates 3000 --windowed
+    python Tools/lockstep_test.py --activity GAScripted Duel "Ketanot Hills" --updates 3000 --windowed
 """
 
 import argparse
@@ -22,7 +22,7 @@ from determinism_test import write_random_input, write_test_settings
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--exe", default="Cortex Command.exe", help="the game executable to test (default: %(default)s)")
-    parser.add_argument("--activity", nargs=3, default=["GAScripted", "Brain vs Brain", "Ketanot Hills"], metavar=("TYPE", "ACTIVITY", "SCENE"), help="the Activity and Scene to play (default: %(default)s)")
+    parser.add_argument("--activity", nargs=3, default=["GAScripted", "Duel", "Ketanot Hills"], metavar=("TYPE", "ACTIVITY", "SCENE"), help="the Activity and Scene to play (default: %(default)s)")
     parser.add_argument("--updates", type=int, default=1500, help="how many sim updates to play for (default: %(default)s)")
     parser.add_argument("--input-seeds", type=int, nargs=2, default=[1, 2], metavar=("HOST", "JOINER"), help="the seeds to make each player's random input from (default: %(default)s)")
     parser.add_argument("--port", type=int, default=47531, help="the port to play over (default: %(default)s)")

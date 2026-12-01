@@ -57,7 +57,7 @@ jobs:
         shell: bash
         run: |
           status=0
-          time timeout 300 ./"Cortex Command.exe" -headless -activity GAScripted "Brain vs Brain" "Ketanot Hills" -sim-updates 10 -quit-when-over || status=$?
+          time timeout 300 ./"Cortex Command.exe" -headless -activity GAScripted Duel "Ketanot Hills" -sim-updates 10 -quit-when-over || status=$?
           for log in LogLoading.txt LogLoadingWarning.txt LogFmod.txt LogConsole.txt AbortLog.txt; do
             if [ -f "$log" ]; then echo "=== $log"; tail -n 30 "$log"; fi
           done
