@@ -56,8 +56,17 @@ jobs:
       - name: Make the settings file
         shell: bash
         run: |
+          ./"Cortex Command.exe" -headless -activity GAScripted Duel "Ketanot Hills" -sim-updates 10 -quit-when-over &
+          game=$!
+          for second in $(seq 120); do kill -0 $game 2>/dev/null || break; sleep 1; done
+          # A run that should take seconds is stuck, so print where each of its threads is.
+          if kill -0 $game 2>/dev/null; then
+            cdb="/c/Program Files (x86)/Windows Kits/10/Debuggers/x64/cdb.exe"
+            if [ -f "$cdb" ]; then "$cdb" -pv -p "$(cat /proc/$game/winpid)" -y . -c "~*k 25; q" || true; else echo "No cdb on this runner."; fi
+            kill $game
+          fi
           status=0
-          time timeout 300 ./"Cortex Command.exe" -headless -activity GAScripted Duel "Ketanot Hills" -sim-updates 10 -quit-when-over || status=$?
+          wait $game || status=$?
           for log in LogLoading.txt LogLoadingWarning.txt LogFmod.txt LogConsole.txt AbortLog.txt; do
             if [ -f "$log" ]; then echo "=== $log"; tail -n 30 "$log"; fi
           done
