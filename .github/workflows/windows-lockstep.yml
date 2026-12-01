@@ -49,6 +49,9 @@ jobs:
         with:
           python-version: "3.x"
 
+      # The runner has no graphics card, and Windows' own OpenGL 1.1 is too old for the game even when headless, so Mesa's software OpenGL stands in.
+      - uses: ssciwr/setup-mesa-dist-win@v3.0.0
+
       # The test starts from the game's own settings, which it writes the first time it runs.
       - name: Make the settings file
         shell: bash
