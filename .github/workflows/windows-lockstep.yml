@@ -56,8 +56,13 @@ jobs:
       - name: Make the settings file
         shell: bash
         run: |
-          ./"Cortex Command.exe" -headless -activity GAScripted "Brain vs Brain" "Ketanot Hills" -sim-updates 10 -quit-when-over
-          test -f Userdata/Settings.ini
+          status=0
+          time timeout 300 ./"Cortex Command.exe" -headless -activity GAScripted "Brain vs Brain" "Ketanot Hills" -sim-updates 10 -quit-when-over || status=$?
+          for log in LogLoading.txt LogLoadingWarning.txt LogFmod.txt LogConsole.txt AbortLog.txt; do
+            if [ -f "$log" ]; then echo "=== $log"; tail -n 30 "$log"; fi
+          done
+          echo "exit status $status"
+          test "$status" = 0 && test -f Userdata/Settings.ini
 
       - name: Lockstep test
         run: python Tools/lockstep_test.py --loss 3
