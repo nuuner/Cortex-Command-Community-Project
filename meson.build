@@ -233,7 +233,7 @@ external_libs = []
 subdir('external')
 
 # One and the same implementation of sine, cosine and the like on every platform, in place of the system's. See PortableMath.c.
-# shortcut: not for MSVC, whose runtime doesn't take being overridden this way. Lockstep doesn't build there yet either.
+# shortcut: not for MSVC, whose runtime doesn't take being overridden this way, so Windows only plays Windows (see NetLobby::GetAgreementText).
 if compiler.get_argument_syntax() == 'gcc'
   portable_math_sources = []
   # All but the first are SDL's copies of uClibc's routines, as they are in SDL 3.2.10.

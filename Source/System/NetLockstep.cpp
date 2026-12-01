@@ -20,7 +20,6 @@
 
 #include <atomic>
 #include <cctype>
-#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -37,11 +36,7 @@
 #include <thread>
 #include <vector>
 
-#include <netdb.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <unistd.h>
+#include "NetSocket.h"
 
 using namespace RTE;
 
@@ -253,7 +248,7 @@ namespace {
 
 	/// Sends a message right away. A lost message is made up for by the next, so whether it got there isn't checked.
 	void SendNow(const std::string& text) {
-		if (s_Socket >= 0 && send(s_Socket, text.data(), text.size(), 0) < 0 && errno == ECONNREFUSED) {
+		if (s_Socket >= 0 && send(s_Socket, text.data(), text.size(), 0) < 0 && NetSocket::WasRefused()) {
 			s_SendWasRefused = true;
 		}
 	}
@@ -293,7 +288,7 @@ void NetLockstep::Connect() {
 	if (s_HostPort.empty() && s_JoinAddress.empty()) {
 		return;
 	}
-	s_Socket = socket(AF_INET, SOCK_DGRAM, 0);
+	s_Socket = NetSocket::OpenUDP();
 	char buffer[2048];
 
 	if (!s_HostPort.empty()) {
@@ -312,7 +307,8 @@ void NetLockstep::Connect() {
 		socklen_t joinerAddressSize = sizeof(joinerAddress);
 		for (bool greeted = false; !greeted;) {
 			joinerAddressSize = sizeof(joinerAddress);
-			ssize_t received = recvfrom(s_Socket, buffer, sizeof(buffer), 0, reinterpret_cast<sockaddr*>(&joinerAddress), &joinerAddressSize);
+			NetSocket::WaitToReceive(s_Socket, -1);
+			int received = NetSocket::ReceiveNow(s_Socket, buffer, sizeof(buffer), reinterpret_cast<sockaddr*>(&joinerAddress), &joinerAddressSize);
 			greeted = received > 0 && std::string_view(buffer, static_cast<size_t>(received)) == "hello";
 		}
 		if (connect(s_Socket, reinterpret_cast<sockaddr*>(&joinerAddress), joinerAddressSize) != 0) {
@@ -341,9 +337,8 @@ void NetLockstep::Connect() {
 				FailSetup("Failed to connect to " + s_JoinAddress + "!");
 			}
 			SendNow("hello");
-			pollfd pollInfo{s_Socket, POLLIN, 0};
-			if (poll(&pollInfo, 1, 200) > 0) {
-				ssize_t received = recv(s_Socket, buffer, sizeof(buffer), 0);
+			if (NetSocket::WaitToReceive(s_Socket, 200)) {
+				int received = NetSocket::ReceiveNow(s_Socket, buffer, sizeof(buffer));
 				welcomed = received > 0 && std::string_view(buffer, static_cast<size_t>(received)) == "welcome";
 			}
 		}
@@ -577,8 +572,7 @@ void NetLockstep::BeginSimUpdate() {
 			SendState();
 			lastSend = Clock::now();
 		}
-		pollfd pollInfo{s_Socket, POLLIN, 0};
-		poll(&pollInfo, 1, 1);
+		NetSocket::WaitToReceive(s_Socket, 1);
 		Receive();
 		if (UseReceivedBlob()) {
 			return;
@@ -747,8 +741,7 @@ void NetLockstep::Stop() {
 			SendNow("bye");
 			std::this_thread::sleep_for(std::chrono::milliseconds(5));
 		}
-		close(s_Socket);
-		s_Socket = -1;
+		NetSocket::Close(s_Socket);
 	}
 	std::cerr << "Lockstep: ran " << s_SimUpdate << " updates, " << s_MatchedHashCount << " state hashes matched" << (s_Desynced ? ", and then the machines DESYNCED." : ".") << std::endl;
 	std::cerr << "Lockstep: the other machine's state was set to the host's " << s_PatchCount << " times, and the machines were rebuilt from the host's game " << s_Epoch << " times." << std::endl;
@@ -966,10 +959,10 @@ void NetLockstep::SendToPeer(const std::string& text) {
 void NetLockstep::Receive() {
 	char buffer[2048];
 	while (s_Socket >= 0) {
-		ssize_t received = recv(s_Socket, buffer, sizeof(buffer), MSG_DONTWAIT);
+		int received = NetSocket::ReceiveNow(s_Socket, buffer, sizeof(buffer));
 		if (received <= 0) {
 			// A machine that the game is no longer running on refuses what it gets sent, which tells that it is gone much sooner than its silence would. One that was yet to be heard from may just not have been listening yet.
-			if (((received < 0 && errno == ECONNREFUSED) || s_SendWasRefused.exchange(false)) && s_RemoteCompleteThrough > 0) {
+			if (((received < 0 && NetSocket::WasRefused()) || s_SendWasRefused.exchange(false)) && s_RemoteCompleteThrough > 0) {
 				s_PeerIsGone = true;
 			}
 			break;
@@ -1120,8 +1113,7 @@ bool NetLockstep::CorrectOtherMachine() {
 			if (s_PeerIsGone || Clock::now() - correctionStart > std::chrono::seconds(c_CorrectionTimeoutS)) {
 				return false;
 			}
-			pollfd pollInfo{s_Socket, POLLIN, 0};
-			poll(&pollInfo, 1, 2);
+			NetSocket::WaitToReceive(s_Socket, 2);
 			Receive();
 		}
 		return true;
@@ -1380,8 +1372,7 @@ bool NetLockstep::SendBlob(const std::string& blob) {
 				++sentCount;
 			}
 		}
-		pollfd pollInfo{s_Socket, POLLIN, 0};
-		poll(&pollInfo, 1, 2);
+		NetSocket::WaitToReceive(s_Socket, 2);
 		Receive();
 	}
 	s_Blob.clear();

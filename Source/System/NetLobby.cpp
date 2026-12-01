@@ -22,12 +22,7 @@
 #include <sstream>
 #include <utility>
 
-#include <arpa/inet.h>
-#include <ifaddrs.h>
-#include <net/if.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
+#include "NetSocket.h"
 
 using namespace RTE;
 
@@ -61,13 +56,6 @@ namespace {
 	Clock::time_point s_LastAnnouncement; //!< When the hosted game was last announced.
 	Clock::time_point s_PeerLastHeardFrom; //!< When the other machine was last heard from.
 	std::vector<Clock::time_point> s_GamesLastHeardFrom; //!< When each of the games on the network was last heard from.
-
-	void CloseSocket(int& socketToClose) {
-		if (socketToClose >= 0) {
-			close(socketToClose);
-			socketToClose = -1;
-		}
-	}
 
 	std::string GetLocalName() {
 		// For trying things out with two games on one machine, which would both be called the same.
@@ -168,17 +156,10 @@ namespace {
 		if (s_TestLobbyPort) {
 			return;
 		}
-		ifaddrs* interfaces = nullptr;
-		if (getifaddrs(&interfaces) != 0) {
-			return;
+		for (in_addr broadcast: NetSocket::GetBroadcastAddresses(s_AnnounceSocket)) {
+			address.sin_addr = broadcast;
+			sendto(s_AnnounceSocket, text.data(), text.size(), 0, reinterpret_cast<sockaddr*>(&address), sizeof(address));
 		}
-		for (ifaddrs* interface = interfaces; interface; interface = interface->ifa_next) {
-			if (interface->ifa_addr && interface->ifa_addr->sa_family == AF_INET && (interface->ifa_flags & IFF_BROADCAST) && interface->ifa_broadaddr) {
-				address.sin_addr = reinterpret_cast<sockaddr_in*>(interface->ifa_broadaddr)->sin_addr;
-				sendto(s_AnnounceSocket, text.data(), text.size(), 0, reinterpret_cast<sockaddr*>(&address), sizeof(address));
-			}
-		}
-		freeifaddrs(interfaces);
 	}
 } // namespace
 
@@ -225,17 +206,19 @@ void NetLobby::StartBrowsing() {
 	}
 	s_Games.clear();
 	s_GamesLastHeardFrom.clear();
-	s_AnnounceSocket = socket(AF_INET, SOCK_DGRAM, 0);
+	s_AnnounceSocket = NetSocket::OpenUDP();
 	// Several games on one machine can all listen for announcements this way.
 	int enable = 1;
-	setsockopt(s_AnnounceSocket, SOL_SOCKET, SO_REUSEADDR, &enable, sizeof(enable));
-	setsockopt(s_AnnounceSocket, SOL_SOCKET, SO_REUSEPORT, &enable, sizeof(enable));
+	setsockopt(s_AnnounceSocket, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&enable), sizeof(enable));
+#ifdef SO_REUSEPORT
+	setsockopt(s_AnnounceSocket, SOL_SOCKET, SO_REUSEPORT, reinterpret_cast<const char*>(&enable), sizeof(enable));
+#endif
 	sockaddr_in address{};
 	address.sin_family = AF_INET;
 	address.sin_addr.s_addr = htonl(s_TestLobbyPort ? INADDR_LOOPBACK : INADDR_ANY);
 	address.sin_port = htons(c_AnnouncePort);
 	if (s_AnnounceSocket < 0 || bind(s_AnnounceSocket, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
-		CloseSocket(s_AnnounceSocket);
+		NetSocket::Close(s_AnnounceSocket);
 		s_Error = "Can't listen for games on this network.";
 		return;
 	}
@@ -244,19 +227,19 @@ void NetLobby::StartBrowsing() {
 
 bool NetLobby::StartHosting() {
 	Leave();
-	s_AnnounceSocket = socket(AF_INET, SOCK_DGRAM, 0);
+	s_AnnounceSocket = NetSocket::OpenUDP();
 	int enable = 1;
-	setsockopt(s_AnnounceSocket, SOL_SOCKET, SO_BROADCAST, &enable, sizeof(enable));
+	setsockopt(s_AnnounceSocket, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&enable), sizeof(enable));
 
 	// Any port that is free will do for the game, since the announcements say which one it is.
-	s_GameSocket = socket(AF_INET, SOCK_DGRAM, 0);
+	s_GameSocket = NetSocket::OpenUDP();
 	sockaddr_in address{};
 	address.sin_family = AF_INET;
 	address.sin_addr.s_addr = htonl(s_TestLobbyPort ? INADDR_LOOPBACK : INADDR_ANY);
 	socklen_t addressSize = sizeof(address);
 	if (s_AnnounceSocket < 0 || s_GameSocket < 0 || bind(s_GameSocket, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0 || getsockname(s_GameSocket, reinterpret_cast<sockaddr*>(&address), &addressSize) != 0) {
-		CloseSocket(s_AnnounceSocket);
-		CloseSocket(s_GameSocket);
+		NetSocket::Close(s_AnnounceSocket);
+		NetSocket::Close(s_GameSocket);
 		s_Error = "Can't host a game on this network.";
 		return false;
 	}
@@ -277,9 +260,9 @@ bool NetLobby::Join(const Game& game) {
 	sockaddr_in address{};
 	address.sin_family = AF_INET;
 	address.sin_port = htons(static_cast<uint16_t>(game.Port));
-	s_GameSocket = socket(AF_INET, SOCK_DGRAM, 0);
+	s_GameSocket = NetSocket::OpenUDP();
 	if (s_GameSocket < 0 || inet_pton(AF_INET, game.Address.c_str(), &address.sin_addr) != 1 || connect(s_GameSocket, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
-		CloseSocket(s_GameSocket);
+		NetSocket::Close(s_GameSocket);
 		s_Error = "Can't connect to " + game.HostName + ".";
 		return false;
 	}
@@ -299,8 +282,8 @@ void NetLobby::Leave() {
 			sendto(s_GameSocket, leave.data(), leave.size(), 0, reinterpret_cast<sockaddr*>(&s_PeerAddress), sizeof(s_PeerAddress));
 		}
 	}
-	CloseSocket(s_AnnounceSocket);
-	CloseSocket(s_GameSocket);
+	NetSocket::Close(s_AnnounceSocket);
+	NetSocket::Close(s_GameSocket);
 	s_State = State::Idle;
 	s_Games.clear();
 	s_GamesLastHeardFrom.clear();
@@ -390,7 +373,7 @@ void NetLobby::Update() {
 	if (s_State == State::Browsing) {
 		sockaddr_in sender{};
 		socklen_t senderSize = sizeof(sender);
-		for (ssize_t received; (received = recvfrom(s_AnnounceSocket, buffer, sizeof(buffer), MSG_DONTWAIT, reinterpret_cast<sockaddr*>(&sender), &senderSize)) > 0; senderSize = sizeof(sender)) {
+		for (int received; (received = NetSocket::ReceiveNow(s_AnnounceSocket, buffer, sizeof(buffer), reinterpret_cast<sockaddr*>(&sender), &senderSize)) > 0; senderSize = sizeof(sender)) {
 			std::vector<std::string> lines = SplitLines(std::string(buffer, static_cast<size_t>(received)));
 			if (lines.size() < 6 || lines[0] != c_AnnounceMark) {
 				continue;
@@ -425,7 +408,7 @@ void NetLobby::Update() {
 	} else if (s_State == State::Hosting) {
 		sockaddr_in sender{};
 		socklen_t senderSize = sizeof(sender);
-		for (ssize_t received; (received = recvfrom(s_GameSocket, buffer, sizeof(buffer), MSG_DONTWAIT, reinterpret_cast<sockaddr*>(&sender), &senderSize)) > 0; senderSize = sizeof(sender)) {
+		for (int received; (received = NetSocket::ReceiveNow(s_GameSocket, buffer, sizeof(buffer), reinterpret_cast<sockaddr*>(&sender), &senderSize)) > 0; senderSize = sizeof(sender)) {
 			std::string message(buffer, static_cast<size_t>(received));
 			std::string extras = TakePart(message, c_ExtrasMark);
 			std::string agreement = TakePart(message, c_AgreementMark);
@@ -486,7 +469,7 @@ void NetLobby::Update() {
 			Announce(std::string(c_AnnounceMark) + "\n" + std::to_string(s_GamePort) + "\n" + (s_HasPeer ? "1" : "0") + "\n" + GetLocalName() + "\n" + s_Setup.ActivityPreset.substr(s_Setup.ActivityPreset.find('/') + 1) + "\n" + s_Setup.ScenePreset.substr(s_Setup.ScenePreset.find('/') + 1));
 		}
 	} else if (s_State == State::Joined) {
-		for (ssize_t received; (received = recv(s_GameSocket, buffer, sizeof(buffer), MSG_DONTWAIT)) > 0;) {
+		for (int received; (received = NetSocket::ReceiveNow(s_GameSocket, buffer, sizeof(buffer))) > 0;) {
 			std::string text(buffer, static_cast<size_t>(received));
 			std::string extras = TakePart(text, c_ExtrasMark);
 			std::string agreement = TakePart(text, c_AgreementMark);
@@ -541,6 +524,12 @@ std::string NetLobby::GetAgreementText() {
 	std::ostringstream text;
 	text << "game version\t" << c_VersionString << "\n";
 	text << "multiplayer version\t" << c_SimVersion << "\n";
+	// shortcut: MSVC builds use Windows' own sine, cosine and the like rather than PortableMath's, so they only play each other. Get PortableMath into them to let Windows play the rest.
+#ifdef _MSC_VER
+	text << "system\tWindows\n";
+#else
+	text << "system\tmacOS or Linux\n";
+#endif
 	// shortcut: mouse positions are shared in game pixels, so both games have to be as many across. Share them in scene units to let this go.
 	text << "game resolution\t" << g_WindowMan.GetResX() << " x " << g_WindowMan.GetResY() << "\n";
 	text << "setting DeltaTime\t" << g_TimerMan.GetDeltaTimeSecs() << "\n";

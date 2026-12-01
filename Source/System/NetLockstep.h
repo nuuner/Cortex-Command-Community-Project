@@ -17,7 +17,7 @@ namespace RTE {
 	/// The two machines also compare hashes of their simulation state now and then, to find out if they have stopped matching.
 	/// When they have, the host has both machines stop at the start of the same simulation update, and gets the other machine matching it again there, changing no more than it has to.
 	/// shortcut: one remote player. Give each player their own connection and input once more are needed.
-	/// shortcut: plain UDP on POSIX sockets, so no Windows and no way through home routers. The linked RakNet would cover both, but it crashes in its own network thread on arm64 macOS as soon as two peers connect.
+	/// shortcut: plain UDP, so no way through home routers. The linked RakNet would do that, but it crashes in its own network thread on arm64 macOS as soon as two peers connect.
 	/// shortcut: both machines have to be started with the same Activity, Scene, seed, game data and settings, nothing checks it. Add a handshake that compares them along with the lobby.
 	class NetLockstep {
 

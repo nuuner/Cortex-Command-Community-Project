@@ -831,6 +831,7 @@
     <ClInclude Include="Source\System\InputRecorder.h" />
     <ClInclude Include="Source\System\NetLobby.h" />
     <ClInclude Include="Source\System\NetLockstep.h" />
+    <ClInclude Include="Source\System\NetSocket.h" />
     <ClInclude Include="Source\System\System.h" />
     <ClInclude Include="Source\System\Timer.h" />
     <ClInclude Include="Source\System\Vector.h" />

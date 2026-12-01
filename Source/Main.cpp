@@ -659,6 +659,10 @@ static const bool RTESetExceptionHandlers = []() {
 /// Implementation of the main function.
 /// </summary>
 int main(int argc, char** argv) {
+#if defined(_MSC_VER) && defined(_M_X64)
+	// Windows' sine, cosine and the like take another way on processors with FMA3, which rounds differently. Two machines playing in lockstep have to get the same numbers.
+	_set_FMA3_enable(0);
+#endif
 	install_allegro(SYSTEM_NONE, &errno, std::atexit);
 	loadpng_init();
 
