@@ -2028,13 +2028,20 @@ void MovableMan::Update() {
 	DeterminismCheckSimState("MOs added and removed");
 
 	// Run seeing rays for all actors
-	m_ActorsSeeFuture = g_ThreadMan.GetPriorityThreadPool().parallelize_loop(m_Actors.size(),
-	                                                                         [&](int start, int end) {
-		                                                                         ZoneScopedN("Actors See");
-		                                                                         for (int i = start; i < end; ++i) {
-			                                                                         m_Actors[i]->CastSeeRays();
-		                                                                         }
-	                                                                         });
+	if (InputRecorder::IsActive()) {
+		// shortcut: actors see one after another here when the simulation has to play out the same elsewhere. In parallel, how much fog a ray reveals depends on which rays ran before it and on terrain that changes meanwhile, and the look directions come from the simulation's random numbers. Collect the reveals and apply them in order to have it in parallel here too.
+		for (Actor* actor: m_Actors) {
+			actor->CastSeeRays();
+		}
+	} else {
+		m_ActorsSeeFuture = g_ThreadMan.GetPriorityThreadPool().parallelize_loop(m_Actors.size(),
+		                                                                         [&](int start, int end) {
+			                                                                         ZoneScopedN("Actors See");
+			                                                                         for (int i = start; i < end; ++i) {
+				                                                                         m_Actors[i]->CastSeeRays();
+			                                                                         }
+		                                                                         });
+	}
 
 	// We've finished stuff that can interact with lua script, so it's the ideal time to start a gc run
 	g_LuaMan.StartAsyncGarbageCollection();

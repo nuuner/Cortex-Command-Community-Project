@@ -7,6 +7,7 @@ Each of them records a trace of determinism checkpoints, and the two traces have
 Run this from the game's working directory. For example:
     python Tools/lockstep_test.py
     python Tools/lockstep_test.py --activity GAScripted Duel "Ketanot Hills" --updates 3000 --windowed
+    python Tools/lockstep_test.py --activity GAScripted "Bunker Breach" "Zekarra Mining Outpost" --fog --updates 3000
 """
 
 import argparse
@@ -31,6 +32,7 @@ def main():
     parser.add_argument("--latency", type=int, default=0, help="how many milliseconds each one holds back what it sends for, which makes for a ping of twice that (default: %(default)s)")
     parser.add_argument("--force-resync", type=int, metavar="UPDATE", help="have the host rebuild both games from its own at this sim update, as it does when the joiner can't be corrected with less")
     parser.add_argument("--force-desync", type=int, metavar="UPDATE", help="have the joiner throw its simulation off at this sim update, for the two to find out and recover from")
+    parser.add_argument("--fog", action="store_true", help="play with fog of war, which has the actors reveal the map with random sight rays")
     parser.add_argument("--windowed", action="store_true", help="run both with the game window, audio and real time pacing, instead of headless")
     parser.add_argument("--trace-dir", type=Path, help="where to keep the inputs and traces, instead of a temporary directory")
     parser.add_argument("--timeout", type=int, default=600, help="how many seconds the two can take before they are given up on (default: %(default)s)")
@@ -53,6 +55,8 @@ def main():
                 args += ["-net-force-resync", str(options.force_resync)]
             if options.force_desync and name == "joiner":
                 args += ["-net-force-desync", str(options.force_desync)]
+            if options.fog:
+                args.append("-fog-of-war")
             if not options.windowed:
                 args.append("-headless")
             processes.append(subprocess.Popen(args, stderr=subprocess.PIPE, text=True, env={**os.environ, "CCCP_SETTINGSPATH": str(settings)}))

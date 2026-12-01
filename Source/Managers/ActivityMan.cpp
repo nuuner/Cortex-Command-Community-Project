@@ -477,6 +477,9 @@ bool ActivityMan::SetStartActivitySetToLaunchInto() {
 	Activity* activityToStart = dynamic_cast<Activity*>(activityPreset->Clone());
 	if (GameActivity* gameActivityToStart = dynamic_cast<GameActivity*>(activityToStart)) {
 		gameActivityToStart->SetStartingGold(gameActivityToStart->GetDefaultGoldMediumDifficulty());
+		if (m_FogOfWarToLaunch) {
+			gameActivityToStart->SetFogOfWarEnabled(true);
+		}
 		if (NetLockstep::IsActive()) {
 			// The two machines each play a team.
 			gameActivityToStart->ClearPlayers(false);

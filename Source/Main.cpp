@@ -253,6 +253,9 @@ void HandleMainArgs(int argCount, char** argValue) {
 		if (currentArg == "-quit-when-over") {
 			s_QuitWhenActivityOver = true;
 		}
+		if (currentArg == "-fog-of-war") {
+			g_ActivityMan.SetFogOfWarToLaunch(true);
+		}
 		if (!launchModeSet) {
 			if (!lastArg && currentArg == "-editor") {
 				g_ActivityMan.SetEditorToLaunch(argValue[++i]);

@@ -127,6 +127,10 @@ namespace RTE {
 			m_ActivityNameToLaunch = activityName;
 			m_SceneNameToLaunch = sceneName;
 		}
+
+		/// Sets whether the Activity launched directly into has fog of war, for tests that need it.
+		/// @param fogOfWar Whether it has fog of war.
+		void SetFogOfWarToLaunch(bool fogOfWar) { m_FogOfWarToLaunch = fogOfWar; }
 #pragma endregion
 
 #pragma region Saving and Loading
@@ -239,6 +243,7 @@ namespace RTE {
 		std::string m_ActivityTypeToLaunch; //!< The type name of the Activity to launch directly into, if any.
 		std::string m_ActivityNameToLaunch; //!< The preset name of the Activity to launch directly into, if any.
 		std::string m_SceneNameToLaunch; //!< The preset name of the Scene to launch the above Activity in.
+		bool m_FogOfWarToLaunch = false; //!< Whether the Activity launched directly into has fog of war.
 
 		/// Clears all the member variables of this ActivityMan, effectively resetting the members of this abstraction level only.
 		void Clear();
