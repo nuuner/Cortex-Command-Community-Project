@@ -590,6 +590,8 @@ void RunGameLoop() {
 				g_AudioMan.Update();
 				g_MusicMan.Update();
 
+				// The MOIDs are still being redrawn in the background, and these scripts could go by them.
+				g_MovableMan.CompleteQueuedMOIDDrawings();
 				g_ActivityMan.LateUpdateGlobalScripts();
 
 				// This is to support hot reloading entities in SceneEditorGUI. It's a bit hacky to put it in Main like this, but PresetMan has no update in which to clear the value, and I didn't want to set up a listener for the job.

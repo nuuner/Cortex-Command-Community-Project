@@ -5,6 +5,7 @@
 #include "FrameMan.h"
 #include "ConsoleMan.h"
 #include "SettingsMan.h"
+#include "InputRecorder.h"
 #include "ThreadMan.h"
 #include "MetaMan.h"
 #include "ContentFile.h"
@@ -2460,7 +2461,12 @@ void Scene::Update() {
 
 	m_PathfindingUpdated = false;
 
-	if (g_SettingsMan.BlipOnRevealUnseen()) {
+	if (InputRecorder::IsActive()) {
+		// The revealed pixels are cleared here rather than when drawing, which each machine does at its own pace, and without the blip, which would leave them unseen until then.
+		for (int team = Activity::TeamOne; team < Activity::MaxTeamCount; ++team) {
+			ClearSeenPixels(team);
+		}
+	} else if (g_SettingsMan.BlipOnRevealUnseen()) {
 		// Highlight the pixels that have been revealed on the unseen maps
 		for (int team = Activity::TeamOne; team < Activity::MaxTeamCount; ++team) {
 			if (m_apUnseenLayer[team]) {

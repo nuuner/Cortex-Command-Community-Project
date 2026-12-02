@@ -7,6 +7,7 @@
 #include "ConsoleMan.h"
 #include "PrimitiveMan.h"
 #include "SettingsMan.h"
+#include "InputRecorder.h"
 #include "Scene.h"
 #include "SLTerrain.h"
 #include "SLBackground.h"
@@ -2572,7 +2573,8 @@ void SceneMan::Update(int screenId) {
 		unseenLayer->SetOffset(offset);
 	}
 
-	if (m_CleanTimer.GetElapsedSimTimeMS() > CLEANAIRINTERVAL) {
+	// shortcut: the air isn't cleaned when the simulation has to play out the same elsewhere, since this runs at whichever update each machine draws, and it changes the terrain's materials. Clean it on the simulation's time if leftover pixels show in long games.
+	if (!InputRecorder::IsActive() && m_CleanTimer.GetElapsedSimTimeMS() > CLEANAIRINTERVAL) {
 		terrain->CleanAir();
 		m_CleanTimer.Reset();
 	}

@@ -10,6 +10,7 @@
 #include "CameraMan.h"
 #include "ConsoleMan.h"
 #include "SettingsMan.h"
+#include "InputRecorder.h"
 #include "UInputMan.h"
 #include "GLResourceMan.h"
 
@@ -935,8 +936,10 @@ void FrameMan::Draw() {
 		g_PostProcessMan.AdjustEffectsPosToPlayerScreen(playerScreen, drawScreen, screenOffset, screenRelativeEffects, screenRelativeGlowBoxes);
 	}
 
-	// Clears the pixels that have been revealed from the unseen layers
-	g_SceneMan.ClearSeenPixels();
+	// Clears the pixels that have been revealed from the unseen layers. Scene::Update does that instead when the simulation has to play out the same elsewhere, since each machine draws at its own pace.
+	if (!InputRecorder::IsActive()) {
+		g_SceneMan.ClearSeenPixels();
+	}
 
 	// Draw separating lines for split-screens
 	if (GetHSplit()) {

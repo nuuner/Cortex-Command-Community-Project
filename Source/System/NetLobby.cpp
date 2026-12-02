@@ -541,6 +541,9 @@ std::string NetLobby::GetAgreementText() {
 	text << "setting RecommendedMOIDCount\t" << g_SettingsMan.RecommendedMOIDCount() << "\n";
 	text << "setting PathFinderGridNodeSize\t" << g_SettingsMan.GetPathFinderGridNodeSize() << "\n";
 	text << "setting AIUpdateInterval\t" << g_SettingsMan.GetAIUpdateInterval() << "\n";
+	text << "setting NumberOfLuaStatesOverride\t" << g_SettingsMan.GetNumberOfLuaStatesOverride() << "\n";
+	text << "setting EnableLuaDebugging\t" << g_SettingsMan.EnableLuaDebugging() << "\n";
+	text << "setting SubPieMenuHoverOpenDelay\t" << g_SettingsMan.GetSubPieMenuHoverOpenDelay() << "\n";
 	text << "setting ScrapCompactingHeight\t" << g_SceneMan.GetScrapCompactingHeight() << "\n";
 	text << "setting EnableParticleSettling\t" << g_MovableMan.IsParticleSettlingEnabled() << "\n";
 	text << "setting EnableMOSubtraction\t" << g_MovableMan.IsMOSubtractionEnabled() << "\n";
