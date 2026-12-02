@@ -4295,6 +4295,9 @@ private:
   sig_handler(int signo, siginfo_t *info, void *_ctx) {
     handleSignal(signo, info, _ctx);
 
+    // SA_RESETHAND doesn't take on every system, and without the default action back the raise below lands here again, for good.
+    signal(signo, SIG_DFL);
+
     // try to forward the signal.
     raise(info->si_signo);
 

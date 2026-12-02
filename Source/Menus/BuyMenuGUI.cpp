@@ -1119,8 +1119,10 @@ void BuyMenuGUI::Update() {
 		}
 
 		int listSize = m_pShopList->GetItemList()->size();
-		if (m_MenuCategory == LOADOUTS && m_DraggedItemIndex != -1) {
-			if (pressDown && m_DraggedItemIndex < listSize - 1) {
+		// The dragged index can also be one from the cart list, which is shared, so it has to be a loadout in both lists to be moved.
+		int loadoutCount = std::min(listSize, static_cast<int>(m_Loadouts.size()));
+		if (m_MenuCategory == LOADOUTS && m_DraggedItemIndex >= 0 && m_DraggedItemIndex < loadoutCount) {
+			if (pressDown && m_DraggedItemIndex < loadoutCount - 1) {
 				m_IsDragging = true;
 				std::swap((*m_pShopList->GetItemList())[m_DraggedItemIndex], (*m_pShopList->GetItemList())[m_DraggedItemIndex + 1]);
 				std::swap((*m_pShopList->GetItemList())[m_DraggedItemIndex]->m_ID, (*m_pShopList->GetItemList())[m_DraggedItemIndex + 1]->m_ID);
