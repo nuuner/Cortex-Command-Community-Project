@@ -43,6 +43,9 @@ def main():
         trace_dir = (options.trace_dir or Path(temp_dir)).resolve()
         trace_dir.mkdir(parents=True, exist_ok=True)
 
+        # The logs get each game added to the end, so only what this run adds counts.
+        logs = {"host": Path("LogMultiplayerHost.txt"), "joiner": Path("LogMultiplayerJoiner.txt")}
+        log_starts = {name: log.stat().st_size if log.exists() else 0 for name, log in logs.items()}
         processes, traces = [], []
         for name, seed, net_args in zip(("host", "joiner"), options.input_seeds, (["-net-host", str(options.port)], ["-net-join", f"127.0.0.1:{options.port}"])):
             player_input, trace, settings = trace_dir / f"{name}.input", trace_dir / f"{name}.trace", trace_dir / f"{name}.Settings.ini"
@@ -73,9 +76,9 @@ def main():
             failed = failed or process.returncode != 0
 
         # Players send these in when something goes wrong, so each machine has to have written its own, with this game last in it.
-        for name, log in (("host", Path("LogMultiplayerHost.txt")), ("joiner", Path("LogMultiplayerJoiner.txt"))):
-            last_game = log.read_text(errors="replace").rsplit("=== Lockstep:", 1)[-1] if log.exists() else ""
-            if "Lockstep: ran " not in last_game or "Lockstep timing:" not in last_game:
+        for name, log in logs.items():
+            last_game = log.read_bytes()[log_starts[name]:].decode(errors="replace") if log.exists() else ""
+            if "=== Lockstep:" not in last_game or "Lockstep: ran " not in last_game or "Lockstep timing:" not in last_game:
                 print(f"The {name}'s {log} doesn't have this game in it.")
                 failed = True
 
