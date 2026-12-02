@@ -47,6 +47,7 @@ namespace {
 	constexpr auto c_AnnounceInterval = std::chrono::milliseconds(1000); //!< How often a hosted game is announced.
 	constexpr auto c_SendInterval = std::chrono::milliseconds(200); //!< How often the machines of a lobby tell each other how things are. Everything gets repeated rather than confirmed, so lost messages don't matter.
 	constexpr auto c_Timeout = std::chrono::seconds(3); //!< How long a game or the other machine can go without being heard from before it is taken to be gone.
+	constexpr auto c_StartTimeout = std::chrono::seconds(120); //!< How long the machine that joined can go without being heard from while the game starts, which covers it loading the game.
 
 	int s_AnnounceSocket = -1; //!< The socket that announcements are listened for on when browsing, or sent from when hosting.
 	int s_GameSocket = -1; //!< The socket that the lobby talks over, and that the game then gets played over.
@@ -81,7 +82,7 @@ namespace {
 	std::string s_PeerControlScheme; //!< The control scheme that the other machine's player plays with, as text.
 
 	constexpr char c_AgreementMark = '\x1d'; //!< What comes before what the sender's simulation depends on, after everything else in a message.
-	constexpr int c_SimVersion = 5; //!< Goes up with every change to the game that makes its simulation play out differently, since builds of the same game version can't be told apart otherwise.
+	constexpr int c_SimVersion = 6; //!< Goes up with every change to the game that makes its simulation play out differently, since builds of the same game version can't be told apart otherwise.
 	std::string s_PeerAgreement; //!< What the other machine's simulation depends on, as its GetAgreementText gave it.
 
 	constexpr char c_ExtrasMark = '\x1c'; //!< What comes before the rest of what the lobby screen needs, at the very end of a message: the sender's input device on the first line, and from the machine that joined its request number, its request, and the setup that it is ready for.
@@ -453,7 +454,8 @@ void NetLobby::Update() {
 				s_GameIsToStart = true;
 			}
 		}
-		if (s_HasPeer && now - s_PeerLastHeardFrom > c_Timeout && !s_GameIsToStart) {
+		// Once the game is starting, the machine that joined only answers again when it has loaded the game, if its one "L started" got lost.
+		if (s_HasPeer && now - s_PeerLastHeardFrom > (s_Starting ? c_StartTimeout : c_Timeout) && !s_GameIsToStart) {
 			s_HasPeer = false;
 			s_Starting = false;
 		}

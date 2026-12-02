@@ -58,7 +58,7 @@ long long NetLockstep::s_ForcedDesyncUpdate = -1;
 namespace {
 	using Clock = std::chrono::steady_clock;
 
-	constexpr size_t c_MaxMessageSize = 1000; //!< How long a message can get before the rest of the input is left for the next one, in bytes. Longer ones wouldn't fit in a single packet.
+	constexpr size_t c_MaxMessageSize = 7000; //!< How long a message's input can get before the rest is left for the next one, in bytes. Each message starts over from what the other machine last confirmed, so this has to hold all the input of a round trip at high ping, while the whole message stays under the 9 KB that a Mac can send.
 	constexpr int c_PlayerCount = 2; //!< How many machines, and so players, there are.
 	constexpr long long c_HashInterval = 30; //!< How many simulation updates there are between the state hashes that get compared.
 	constexpr size_t c_ResentHashCount = 3; //!< How many of the latest state hashes each message repeats.
@@ -1109,8 +1109,13 @@ void NetLockstep::Receive() {
 			}
 			break;
 		}
-		s_LastHeardFrom = Clock::now();
 		std::string text(buffer, static_cast<size_t>(received));
+		// What the other machine says about another game than this one's, from before or after a rebuild, doesn't count as hearing from it, or two machines that ended up in different games would wait on each other for good.
+		long long epoch = 0;
+		int epochLength = 0;
+		if (std::sscanf(text.c_str(), "%lld e%n", &epoch, &epochLength) < 1 || epochLength == 0 || epoch == s_Epoch) {
+			s_LastHeardFrom = Clock::now();
+		}
 		if (text == "hello") {
 			// The answer to the joiner's hello got lost, so it is still asking.
 			SendNow("welcome");
@@ -1227,6 +1232,10 @@ void NetLockstep::StartEpoch(int epoch) {
 	s_ReloadIsForced = false;
 	s_CorrectionUpdate = 0;
 
+	// A resume that was counting down carries on counting in the new count of updates.
+	if (s_ResumeAtUpdate > 0) {
+		s_ResumeAtUpdate = std::max(1LL, s_ResumeAtUpdate - s_SimUpdate);
+	}
 	s_SimUpdate = 0;
 	s_LocalCompleteThrough = 0;
 	s_RemoteAckedThrough = 0;
@@ -1248,6 +1257,20 @@ void NetLockstep::StartEpoch(int epoch) {
 bool NetLockstep::CorrectOtherMachine() {
 	auto correctionStart = Clock::now();
 	bool matching = false;
+
+	// The other machine can only be corrected once it gets to this update, which takes all of this machine's input before it, so that is seen to first.
+	auto lastProgressLog = correctionStart;
+	while (s_RemoteAckedThrough < s_LocalCompleteThrough) {
+		if (s_PeerIsGone || Clock::now() - correctionStart > std::chrono::seconds(c_CorrectionTimeoutS)) {
+			return false;
+		}
+		if (IsTimeToLogProgress(lastProgressLog)) {
+			s_Log << std::format("Lockstep: still sending {} this machine's input through update {} before matching the games, confirmed through {}.", s_PeerName, s_LocalCompleteThrough, s_RemoteAckedThrough) << std::endl;
+		}
+		SendState();
+		NetSocket::WaitToReceive(s_Socket, c_ResendIntervalMS);
+		Receive();
+	}
 
 	// The other machine answers each thing it is sent, with which objects it wants or with how it went.
 	auto waitForAnswer = [&correctionStart]() {
