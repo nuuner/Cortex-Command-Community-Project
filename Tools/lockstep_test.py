@@ -32,7 +32,7 @@ def main():
     parser.add_argument("--latency", type=int, default=0, help="how many milliseconds each one holds back what it sends for, which makes for a ping of twice that (default: %(default)s)")
     parser.add_argument("--force-resync", type=int, metavar="UPDATE", help="have the host rebuild both games from its own at this sim update, as it does when the joiner can't be corrected with less")
     parser.add_argument("--force-desync", type=int, metavar="UPDATE", help="have the joiner throw its simulation off at this sim update, for the two to find out and recover from")
-    parser.add_argument("--mouse-burst", type=int, metavar="UPDATE", help="give the host a long wait's worth of input in this one sim update, as it gets after a wait: mouse movement in a row, then movement between wheel turns, which takes more than one packet to send")
+    parser.add_argument("--input-burst", type=int, metavar="UPDATE", help="give the host a long wait's worth of input in this one sim update, as it gets after a wait: mouse movement in a row, gamepad stick movement, then mouse movement between wheel turns, which takes more than one packet to send")
     parser.add_argument("--fog", action="store_true", help="play with fog of war, which has the actors reveal the map with random sight rays")
     parser.add_argument("--windowed", action="store_true", help="run both with the game window, audio and real time pacing, instead of headless")
     parser.add_argument("--trace-dir", type=Path, help="where to keep the inputs and traces, instead of a temporary directory")
@@ -51,9 +51,11 @@ def main():
         for name, seed, net_args in zip(("host", "joiner"), options.input_seeds, (["-net-host", str(options.port)], ["-net-join", f"127.0.0.1:{options.port}"])):
             player_input, trace, settings = trace_dir / f"{name}.input", trace_dir / f"{name}.trace", trace_dir / f"{name}.Settings.ini"
             write_random_input(player_input, seed, options.updates)
-            if options.mouse_burst and name == "host":
-                motion = [f"{options.mouse_burst} m 0 {300 + step % 40 + 0.34765625} 200.15625 1.0390625 -0.5078125" for step in range(2000)]
-                burst = motion + [line for step in range(50) for line in (motion[step], f"{options.mouse_burst} w 0 {1 if step % 2 else -1}")]
+            if options.input_burst and name == "host":
+                update = options.input_burst
+                motion = [f"{update} m 0 {300 + step % 40 + 0.34765625} 200.15625 1.0390625 -0.5078125" for step in range(2000)]
+                sticks = [f"{update} j a 0 {step % 2} {step * 97 % 65536 - 32768}" for step in range(4000)]
+                burst = motion + sticks + [line for step in range(50) for line in (motion[step], f"{update} w 0 {1 if step % 2 else -1}")]
                 lines = player_input.read_text().splitlines() + burst
                 # Stable, so the lines of each update stay in the order they came in.
                 player_input.write_text("\n".join(sorted(lines, key=lambda line: int(line.split()[0]))) + "\n")

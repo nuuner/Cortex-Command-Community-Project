@@ -79,10 +79,10 @@ jobs:
       - name: Lockstep test
         run: python Tools/lockstep_test.py --loss 3
 
-      # Fog of war has the actors cast random sight rays, and AI that reacts to what they reveal.
       # A wait piles up input for the update after it. Windows throws away messages that don't fit what they are read into.
       - name: Lockstep test with a burst of input
-        run: python Tools/lockstep_test.py --mouse-burst 300 --updates 600
+        run: python Tools/lockstep_test.py --input-burst 300 --updates 600
 
+      # Fog of war has the actors cast random sight rays, and AI that reacts to what they reveal.
       - name: Lockstep test with fog of war
         run: python Tools/lockstep_test.py --activity GAScripted "Bunker Breach" "Zekarra Mining Outpost" --fog --updates 3000

@@ -344,6 +344,23 @@ namespace {
 		return true;
 	}
 
+	/// Drops the earlier position of a gamepad stick or trigger from the row of them that the lines end with, if the line about to be added moves the same one again, since only where it ends up counts.
+	/// @param lines The input lines so far.
+	/// @param line The input line about to be added.
+	void DropEarlierAxisPosition(std::vector<std::string>& lines, const std::string& line) {
+		if (!line.starts_with("j a ")) {
+			return;
+		}
+		// Everything but the value, with the space before it, so that one gamepad or axis number can't pass for the start of another.
+		std::string_view axis = std::string_view(line).substr(0, line.rfind(' ') + 1);
+		for (auto previous = lines.rbegin(); previous != lines.rend() && previous->starts_with("j a "); ++previous) {
+			if (previous->starts_with(axis)) {
+				lines.erase(std::next(previous).base());
+				return;
+			}
+		}
+	}
+
 	/// Reports a failure to set up the connection, and quits. There are no managers around yet to report through.
 	[[noreturn]] void FailSetup(const std::string& message) {
 		s_Log << "Lockstep: " << message << std::endl;
@@ -605,10 +622,11 @@ void NetLockstep::BeginSimUpdate() {
 
 	// This machine's input since the last update goes to a later update, to give it time to get to the other machine. It can't go to an update that was already said to be complete.
 	long long inputUpdate = std::max(s_SimUpdate + s_InputDelay, s_LocalCompleteThrough + 1);
-	// Mouse movements in a row go as one, since a wait piles up a lot of them for the update after it, and an update's input has to fit in a message.
+	// Mouse movements in a row go as one, and so do the positions of a gamepad's sticks and triggers, since a wait piles up a lot of them for the update after it, and an update's input has to fit in a message.
 	// shortcut: the rest of an update's input still goes in one message, which a Mac can't send past 9 KB. Split it across messages if keys pressed during long waits ever get there.
 	std::vector<std::string> lines;
 	for (std::string& line: s_PendingLines) {
+		DropEarlierAxisPosition(lines, line);
 		if (lines.empty() || !MergeMouseMotion(lines.back(), line)) {
 			lines.emplace_back(std::move(line));
 		}
