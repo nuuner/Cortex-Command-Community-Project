@@ -98,6 +98,10 @@ def main():
             print(f"The joiner was corrected {corrections[1]} times, going by the host {corrections[0]} times. Comparing the traces from the last time on.")
             host_trace, joiner_trace = (trace[max(index for index, line in enumerate(trace) if "Lockstep correction" in line):] if count else trace for trace, count in zip((host_trace, joiner_trace), corrections))
             failed = failed or corrections[0] != corrections[1]
+            # A correction that wasn't asked for means the two stopped matching, even if it got them matching again.
+            if not (options.force_desync or options.force_resync):
+                print("They stopped matching without being made to.")
+                failed = True
         if not host_trace or host_trace != joiner_trace:
             failed = True
             difference = next((line for line, (host, joiner) in enumerate(zip(host_trace, joiner_trace)) if host != joiner), min(len(host_trace), len(joiner_trace)))

@@ -1439,6 +1439,10 @@ void SceneEditorGUI::UpdateBrainSkyPathAndCost(Vector brainPos) {
 		                                                          m_BrainSkyPath = const_cast<std::list<Vector>&>(pathRequest->path);
 		                                                          m_BrainSkyPathCost = pathRequest->totalCost;
 	                                                          });
+	// Whether the path is done the next time it is checked, and so which cost brain placement goes by, has to come out the same on every machine when the simulation plays out elsewhere too.
+	if (g_SettingsMan.GetForceImmediatePathingRequestCompletion()) {
+		g_SceneMan.GetScene()->BlockUntilAllPathingRequestsComplete();
+	}
 }
 
 bool SceneEditorGUI::UpdateBrainPath() {

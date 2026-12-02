@@ -3,6 +3,7 @@
 #include "LuaAdapterDefinitions.h"
 #include "LuaObjectWrapper.h"
 #include "LuaMan.h"
+#include "SettingsMan.h"
 
 #include "lj_obj.h"
 
@@ -334,6 +335,10 @@ void LuaAdaptersScene::CalculatePathAsync(Scene* luaSelfObject, const luabridge:
 	};
 
 	luaSelfObject->CalculatePathAsync(start, end, jumpHeight, digStrength, team, callLuaCallback);
+	// When the simulation has to play out the same elsewhere, each path is done before the script goes on, so that the callbacks queue up in the order the paths were asked for, not the order the pathfinding threads finish them in.
+	if (g_SettingsMan.GetForceImmediatePathingRequestCompletion()) {
+		luaSelfObject->BlockUntilAllPathingRequestsComplete();
+	}
 }
 
 bool LuaAdaptersAHuman::EquipShieldInBGArm(AHuman* luaSelfObject) {

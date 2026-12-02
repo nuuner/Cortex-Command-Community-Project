@@ -1049,6 +1049,10 @@ void Actor::UpdateMovePath() {
 			m_PathRequest = g_SceneMan.GetScene()->CalculatePathAsync(g_SceneMan.MovePointToGround(m_Pos, m_CharHeight * 0.2, 10), Vector(m_MovePath.back()), jumpHeight, digStrength, static_cast<Activity::Teams>(m_Team));
 		}
 	}
+	// This actor goes on to check whether its path is done later in this same update, which has to come out the same on every machine when the simulation plays out elsewhere too, however fast the pathfinding threads are.
+	if (g_SettingsMan.GetForceImmediatePathingRequestCompletion()) {
+		g_SceneMan.GetScene()->BlockUntilAllPathingRequestsComplete();
+	}
 
 	m_UpdateMovePath = false;
 }
