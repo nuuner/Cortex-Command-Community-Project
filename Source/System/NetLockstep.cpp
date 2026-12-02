@@ -322,6 +322,28 @@ namespace {
 		return std::chrono::duration<double>(Clock::now() - start).count();
 	}
 
+	/// Merges a movement of a mouse into the one before it, if that was of the same mouse, as one movement to where the second ended up, by both distances.
+	/// @param previous The input line before, which becomes the merged movement.
+	/// @param line The input line to merge into it.
+	/// @return Whether the two were merged.
+	bool MergeMouseMotion(std::string& previous, const std::string& line) {
+		if (!previous.starts_with("m ") || !line.starts_with("m ")) {
+			return false;
+		}
+		std::istringstream previousValues(previous.substr(2));
+		std::istringstream values(line.substr(2));
+		unsigned long previousMouse = 0;
+		unsigned long mouse = 0;
+		float previousX = 0, previousY = 0, previousXRel = 0, previousYRel = 0, x = 0, y = 0, xRel = 0, yRel = 0;
+		previousValues >> previousMouse >> previousX >> previousY >> previousXRel >> previousYRel;
+		values >> mouse >> x >> y >> xRel >> yRel;
+		if (previousValues.fail() || values.fail() || mouse != previousMouse) {
+			return false;
+		}
+		previous = std::format("m {} {} {} {} {}", mouse, x, y, previousXRel + xRel, previousYRel + yRel);
+		return true;
+	}
+
 	/// Reports a failure to set up the connection, and quits. There are no managers around yet to report through.
 	[[noreturn]] void FailSetup(const std::string& message) {
 		s_Log << "Lockstep: " << message << std::endl;
@@ -583,11 +605,19 @@ void NetLockstep::BeginSimUpdate() {
 
 	// This machine's input since the last update goes to a later update, to give it time to get to the other machine. It can't go to an update that was already said to be complete.
 	long long inputUpdate = std::max(s_SimUpdate + s_InputDelay, s_LocalCompleteThrough + 1);
+	// Mouse movements in a row go as one, since a wait piles up a lot of them for the update after it, and an update's input has to fit in a message.
+	// shortcut: the rest of an update's input still goes in one message, which a Mac can't send past 9 KB. Split it across messages if keys pressed during long waits ever get there.
+	std::vector<std::string> lines;
 	for (std::string& line: s_PendingLines) {
+		if (lines.empty() || !MergeMouseMotion(lines.back(), line)) {
+			lines.emplace_back(std::move(line));
+		}
+	}
+	s_PendingLines.clear();
+	for (std::string& line: lines) {
 		s_UnconfirmedLines[inputUpdate].emplace_back(line);
 		s_InputLines[s_LocalPlayer][inputUpdate].emplace_back(std::move(line));
 	}
-	s_PendingLines.clear();
 
 	if (s_SimUpdate % c_HashInterval == 0) {
 		uint64_t stateHash = GetStateHash();
@@ -1050,7 +1080,8 @@ void NetLockstep::SendToPeer(const std::string& text) {
 }
 
 void NetLockstep::Receive() {
-	char buffer[2048];
+	// As big as a UDP message can be. A smaller one has Windows throw away whatever doesn't fit, and other systems cut it short, which the other machine would repeat for good.
+	static char buffer[65536];
 	while (s_Socket >= 0) {
 		int received = NetSocket::ReceiveNow(s_Socket, buffer, sizeof(buffer));
 		if (received <= 0) {
