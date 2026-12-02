@@ -869,9 +869,12 @@ void MovableMan::WriteSyncObjects(const std::vector<bool>& wanted, std::string& 
 	}
 }
 
-bool MovableMan::ApplySyncObjects(std::string_view digest, std::string_view objects, int& recreatedCount, int& removedCount) {
+bool MovableMan::ApplySyncObjects(std::string_view digest, std::string_view objects, int& recreatedCount, int& removedCount, std::string& changedObjects) {
 	recreatedCount = 0;
 	removedCount = 0;
+	std::map<std::string, int> recreatedNames;
+	std::map<std::string, int> removedNames;
+	auto nameOf = [](const MovableObject* movableObject) { return movableObject->GetClassName() + " " + movableObject->GetPresetName(); };
 	std::vector<SyncDigestEntry> entries = ReadSyncDigest(digest);
 
 	std::map<uint32_t, std::string> texts;
@@ -908,6 +911,7 @@ bool MovableMan::ApplySyncObjects(std::string_view digest, std::string_view obje
 			FinishSyncedMO(pixel);
 			pixel->SetAge(loose.age);
 			++recreatedCount;
+			++recreatedNames["MOPixel"];
 			return pixel;
 		}
 		Reader reader(std::make_unique<std::istringstream>(text), g_PresetMan.GetFullModulePath(c_UserScriptedSavesModuleName) + "/Sync.ini", true, nullptr, false);
@@ -941,6 +945,7 @@ bool MovableMan::ApplySyncObjects(std::string_view digest, std::string_view obje
 		}
 		FinishSyncedMO(movableObject);
 		++recreatedCount;
+		++recreatedNames[nameOf(movableObject)];
 		return movableObject;
 	};
 
@@ -990,9 +995,18 @@ bool MovableMan::ApplySyncObjects(std::string_view digest, std::string_view obje
 
 	// What is left over are MOs that the other machine doesn't have.
 	for (auto& [uniqueID, movableObject]: ownNonActors) {
+		++removedNames[nameOf(movableObject)];
 		delete movableObject;
 		++removedCount;
 	}
+	auto listNames = [](const std::map<std::string, int>& names) {
+		std::string list;
+		for (const auto& [name, count]: names) {
+			list += (list.empty() ? "" : ", ") + name + (count > 1 ? " x" + std::to_string(count) : "");
+		}
+		return list.empty() ? std::string("none") : list;
+	};
+	changedObjects = "recreated " + listNames(recreatedNames) + "; removed " + listNames(removedNames);
 	m_ValidItems.clear();
 	m_ValidItems.insert(m_Items.begin(), m_Items.end());
 	m_ValidItems.insert(m_AddedItems.begin(), m_AddedItems.end());

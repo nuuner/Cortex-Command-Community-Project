@@ -10,6 +10,7 @@
 #include "TimerMan.h"
 
 #include "DeterminismChecker.h"
+#include "GameVersion.h"
 #include "ConsoleMan.h"
 #include "InputRecorder.h"
 #include "InputScheme.h"
@@ -26,6 +27,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <format>
 #include <fstream>
 #include <iostream>
@@ -240,9 +242,73 @@ namespace {
 		return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch()).count();
 	}
 
+	std::ofstream s_LogFile; //!< The log of the games that this machine plays, for players to send in when something goes wrong.
+
+	/// Passes what is written to it on to the log file, with the time at the start of each line there, and to stderr if wanted.
+	class LogBuffer : public std::streambuf {
+	public:
+		explicit LogBuffer(bool toStderr) :
+		    m_ToStderr(toStderr) {}
+
+	protected:
+		int overflow(int character) override {
+			if (character == traits_type::eof()) {
+				return traits_type::not_eof(character);
+			}
+			if (m_ToStderr) {
+				std::cerr.put(static_cast<char>(character));
+			}
+			if (s_LogFile.is_open()) {
+				if (m_AtLineStart) {
+					long long secondOfDay = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count() % 86400;
+					s_LogFile << std::format("{:02}:{:02}:{:02} ", secondOfDay / 3600, secondOfDay / 60 % 60, secondOfDay % 60);
+				}
+				s_LogFile.put(static_cast<char>(character));
+			}
+			m_AtLineStart = character == '\n';
+			return character;
+		}
+
+		int sync() override {
+			if (m_ToStderr) {
+				std::cerr.flush();
+			}
+			s_LogFile.flush();
+			return 0;
+		}
+
+	private:
+		bool m_ToStderr; //!< Whether what is written goes to stderr as well.
+		bool m_AtLineStart = true; //!< Whether what is written next starts a line.
+	};
+
+	LogBuffer s_LogBuffer(true);
+	LogBuffer s_DetailLogBuffer(std::getenv("CCCP_NET_LOG") != nullptr);
+	std::ostream s_Log(&s_LogBuffer); //!< Where what happens in a game is told: stderr, and the log file.
+	std::ostream s_DetailLog(&s_DetailLogBuffer); //!< Where the details of a game go, like its timings once a second: the log file, and stderr too with CCCP_NET_LOG.
+
+	/// Starts this machine's log of a game, after those of the games before it, so that a game that crashed is still there once the next one is played.
+	/// @param isHost Whether this machine is the host. Two games on one machine each write their own log.
+	void OpenLog(bool isHost) {
+		const char* fileName = isHost ? "LogMultiplayerHost.txt" : "LogMultiplayerJoiner.txt";
+		s_LogFile.close();
+		std::error_code error;
+		// shortcut: the log starts over once it is past 5 MB, losing the games before. Keep a file per game if older ones turn out to be wanted.
+		bool startOver = std::filesystem::file_size(fileName, error) > 5 * 1024 * 1024;
+#ifdef _WIN32
+		const char* system = "Windows";
+#elif defined(__APPLE__)
+		const char* system = "macOS";
+#else
+		const char* system = "Linux";
+#endif
+		s_LogFile.open(fileName, startOver ? std::ios::trunc : std::ios::app);
+		s_Log << std::format("=== Lockstep: game {}, built {} {}, on {} {}-bit. The times are UTC.", c_VersionString, __DATE__, __TIME__, system, sizeof(void*) * 8) << std::endl;
+	}
+
 	/// Reports a failure to set up the connection, and quits. There are no managers around yet to report through.
 	[[noreturn]] void FailSetup(const std::string& message) {
-		std::cerr << "Lockstep: " << message << std::endl;
+		s_Log << "Lockstep: " << message << std::endl;
 		std::exit(EXIT_FAILURE);
 	}
 
@@ -288,6 +354,7 @@ void NetLockstep::Connect() {
 	if (s_HostPort.empty() && s_JoinAddress.empty()) {
 		return;
 	}
+	OpenLog(!s_HostPort.empty());
 	s_Socket = NetSocket::OpenUDP();
 	char buffer[2048];
 
@@ -300,7 +367,7 @@ void NetLockstep::Connect() {
 			FailSetup("Failed to listen on port " + s_HostPort + "!");
 		}
 		s_LocalPlayer = 0;
-		std::cerr << "Lockstep: waiting for the other player to connect to port " << s_HostPort << "..." << std::endl;
+		s_Log << "Lockstep: waiting for the other player to connect to port " << s_HostPort << "..." << std::endl;
 
 		// Whoever says hello first is the other player, and nothing from anywhere else gets through after that.
 		sockaddr_storage joinerAddress{};
@@ -355,8 +422,8 @@ void NetLockstep::Connect() {
 			}
 		});
 	}
-	std::cerr << "Lockstep: connected, playing as player " << s_LocalPlayer + 1 << "." << std::endl;
-	std::cerr << "Lockstep: input is delayed by " << s_InputDelay << " updates" << (s_InputDelayIsFixed ? "" : " to begin with") << ". What this machine sends is held back by " << s_ArtificialLatencyMS << " ms, and " << s_ArtificialLossPercent << "% of it is thrown away." << std::endl;
+	s_Log << "Lockstep: connected, playing as player " << s_LocalPlayer + 1 << "." << std::endl;
+	s_Log << "Lockstep: input is delayed by " << s_InputDelay << " updates" << (s_InputDelayIsFixed ? "" : " to begin with") << ". What this machine sends is held back by " << s_ArtificialLatencyMS << " ms, and " << s_ArtificialLossPercent << "% of it is thrown away." << std::endl;
 }
 
 std::string NetLockstep::GetStatusText() {
@@ -480,7 +547,7 @@ void NetLockstep::BeginSimUpdate() {
 		}
 		if (s_CorrectionUpdate != 0 && s_SimUpdate == s_CorrectionUpdate) {
 			if (!CorrectOtherMachine()) {
-				std::cerr << "Lockstep: failed to get the other player's game matching again, ending at update " << s_SimUpdate << "." << std::endl;
+				s_Log << "Lockstep: failed to get the other player's game matching again, ending at update " << s_SimUpdate << "." << std::endl;
 				s_Desynced = true;
 				EndGame("The two games stopped matching.");
 				return;
@@ -543,7 +610,7 @@ void NetLockstep::BeginSimUpdate() {
 		int limitS = isLoading ? c_WaitTimeoutS : c_SilenceTimeoutS;
 		auto silentFor = Clock::now() - std::max(waitStart, s_LastHeardFrom);
 		if (s_PeerIsGone || silentFor > std::chrono::seconds(limitS)) {
-			std::cerr << "Lockstep: the other player is gone, ending at update " << s_SimUpdate << "." << std::endl;
+			s_Log << "Lockstep: the other player is gone, ending at update " << s_SimUpdate << "." << std::endl;
 			std::string reason = s_PeerIsGone ? StartOfSentence(s_PeerName) + " left the game." : "Lost the connection to " + s_PeerName + ".";
 			s_PeerIsGone = true;
 			s_WaitText.clear();
@@ -583,23 +650,24 @@ void NetLockstep::BeginSimUpdate() {
 		s_WaitText.clear();
 	}
 	// A wait of less than an update is just this machine keeping in step with the other one, and doesn't show.
-	// For tuning the input delay: set CCCP_NET_LOG to get a line a second about how evenly this machine gets to its updates, and how long it waits for the other one's input.
+	// A line a second about how evenly this machine gets to its updates, and how long it waits for the other one's input, goes to the log file, and to stderr with CCCP_NET_LOG.
 	static const bool logTimings = std::getenv("CCCP_NET_LOG") != nullptr;
-	if (logTimings) {
+	{
 		static Clock::time_point lastUpdateStart = waitStart;
 		static double longestIntervalMS = 0.0, longestWaitMS = 0.0, totalWaitMS = 0.0;
 		double waitMS = std::chrono::duration<double, std::milli>(Clock::now() - waitStart).count();
 		longestIntervalMS = std::max(longestIntervalMS, std::chrono::duration<double, std::milli>(waitStart - lastUpdateStart).count());
 		static double lastWaitMS = 0.0;
-		if (waitMS > 25.0) {
-			std::cerr << std::format("Lockstep wait: update {}, waited {:.0f} ms for input through it, had it through {} when the wait began. This machine took {:.0f} ms over the update before, apart from waiting. Delay {}, own input complete through {}.", s_SimUpdate, waitMS, remoteCompleteAtWaitStart, std::chrono::duration<double, std::milli>(waitStart - lastUpdateStart).count() - lastWaitMS, s_InputDelay, s_LocalCompleteThrough) << std::endl;
+		// The log file only gets the waits that players would notice, so that it stays small enough to send.
+		if (waitMS > (logTimings ? 25.0 : 100.0)) {
+			s_DetailLog << std::format("Lockstep wait: update {}, waited {:.0f} ms for input through it, had it through {} when the wait began. This machine took {:.0f} ms over the update before, apart from waiting. Delay {}, own input complete through {}.", s_SimUpdate, waitMS, remoteCompleteAtWaitStart, std::chrono::duration<double, std::milli>(waitStart - lastUpdateStart).count() - lastWaitMS, s_InputDelay, s_LocalCompleteThrough) << std::endl;
 		}
 		lastWaitMS = waitMS;
 		longestWaitMS = std::max(longestWaitMS, waitMS);
 		totalWaitMS += waitMS;
 		lastUpdateStart = waitStart;
 		if (s_SimUpdate % 60 == 0) {
-			std::cerr << std::format("Lockstep timing: update {}, delay {} (allowance {}), worst ping {:.0f} ms, longest gap between updates {:.0f} ms, waited {:.0f} ms in all and {:.0f} ms at most.", s_SimUpdate, s_InputDelay, s_StallAllowance, s_PingSamplesMS.empty() ? 0.0 : *std::max_element(s_PingSamplesMS.begin(), s_PingSamplesMS.end()), longestIntervalMS, totalWaitMS, longestWaitMS) << std::endl;
+			s_DetailLog << std::format("Lockstep timing: update {}, delay {} (allowance {}), worst ping {:.0f} ms, longest gap between updates {:.0f} ms, waited {:.0f} ms in all and {:.0f} ms at most.", s_SimUpdate, s_InputDelay, s_StallAllowance, s_PingSamplesMS.empty() ? 0.0 : *std::max_element(s_PingSamplesMS.begin(), s_PingSamplesMS.end()), longestIntervalMS, totalWaitMS, longestWaitMS) << std::endl;
 			longestIntervalMS = longestWaitMS = totalWaitMS = 0.0;
 		}
 	}
@@ -613,7 +681,7 @@ void NetLockstep::BeginSimUpdate() {
 		}
 	}
 
-	// With CCCP_NET_LOG, how much input of each kind each player's machine sent, to see where a dead mouse or keyboard goes missing.
+	// How much input of each kind each player's machine sent, for the log, to see where a dead mouse or keyboard goes missing.
 	static int appliedCounts[c_PlayerCount][3] = {};
 	int endedBy = -1;
 	s_ApplyingInput = true;
@@ -626,11 +694,11 @@ void NetLockstep::BeginSimUpdate() {
 						s_Paused = true;
 						s_PausedBy = player;
 						s_ResumeAtUpdate = 0;
-						std::cerr << "Lockstep: paused by player " << player + 1 << " at update " << s_SimUpdate << "." << std::endl;
+						s_Log << "Lockstep: paused by player " << player + 1 << " at update " << s_SimUpdate << "." << std::endl;
 					} else if (line == "Z 0" && s_Paused && s_ResumeAtUpdate == 0) {
 						s_ConfirmEnd = false;
 						s_ResumeAtUpdate = s_SimUpdate + std::lround(3.0F / g_TimerMan.GetDeltaTimeSecs());
-						std::cerr << "Lockstep: resumed at update " << s_SimUpdate << ", to carry on at update " << s_ResumeAtUpdate << "." << std::endl;
+						s_Log << "Lockstep: resumed at update " << s_SimUpdate << ", to carry on at update " << s_ResumeAtUpdate << "." << std::endl;
 					}
 					continue;
 				} else if (line == "X") {
@@ -655,10 +723,10 @@ void NetLockstep::BeginSimUpdate() {
 		EndGame((endedBy == s_LocalPlayer ? std::string("You") : StartOfSentence(s_PeerName)) + " ended the game.");
 		return;
 	}
-	if (logTimings && s_SimUpdate % 60 == 0) {
+	if (s_SimUpdate % 60 == 0) {
 		for (int player = 0; player < c_PlayerCount; ++player) {
 			Vector aim = g_UInputMan.AnalogAimValues(player);
-			std::cerr << std::format("Lockstep input: player {} on device {}, got {} key, {} mouse move and {} mouse button events, aim {:.2f} {:.2f}.", player + 1, static_cast<int>(g_UInputMan.GetControlScheme(player)->GetDevice()), appliedCounts[player][0], appliedCounts[player][1], appliedCounts[player][2], aim.m_X, aim.m_Y) << std::endl;
+			s_DetailLog << std::format("Lockstep input: player {} on device {}, got {} key, {} mouse move and {} mouse button events, aim {:.2f} {:.2f}.", player + 1, static_cast<int>(g_UInputMan.GetControlScheme(player)->GetDevice()), appliedCounts[player][0], appliedCounts[player][1], appliedCounts[player][2], aim.m_X, aim.m_Y) << std::endl;
 			std::fill(std::begin(appliedCounts[player]), std::end(appliedCounts[player]), 0);
 		}
 	}
@@ -743,10 +811,11 @@ void NetLockstep::Stop() {
 		}
 		NetSocket::Close(s_Socket);
 	}
-	std::cerr << "Lockstep: ran " << s_SimUpdate << " updates, " << s_MatchedHashCount << " state hashes matched" << (s_Desynced ? ", and then the machines DESYNCED." : ".") << std::endl;
-	std::cerr << "Lockstep: the other machine's state was set to the host's " << s_PatchCount << " times, and the machines were rebuilt from the host's game " << s_Epoch << " times." << std::endl;
-	std::cerr << std::format("Lockstep: {} updates waited for the other player's input, for {:.0f} ms in total.", s_StalledUpdateCount, s_StalledMS) << std::endl;
-	std::cerr << std::format("Lockstep: input delay ended at {} updates, with a ping of about {:.0f} ms. {} of {} messages were thrown away.", s_InputDelay, s_PingSamplesMS.empty() ? 0.0 : s_PingSamplesMS.back(), s_LostMessageCount, s_SentMessageCount) << std::endl;
+	s_Log << "Lockstep: ran " << s_SimUpdate << " updates, " << s_MatchedHashCount << " state hashes matched" << (s_Desynced ? ", and then the machines DESYNCED." : ".") << std::endl;
+	s_Log << "Lockstep: the other machine's state was set to the host's " << s_PatchCount << " times, and the machines were rebuilt from the host's game " << s_Epoch << " times." << std::endl;
+	s_Log << std::format("Lockstep: {} updates waited for the other player's input, for {:.0f} ms in total.", s_StalledUpdateCount, s_StalledMS) << std::endl;
+	s_Log << std::format("Lockstep: input delay ended at {} updates, with a ping of about {:.0f} ms. {} of {} messages were thrown away.", s_InputDelay, s_PingSamplesMS.empty() ? 0.0 : s_PingSamplesMS.back(), s_LostMessageCount, s_SentMessageCount) << std::endl;
+	s_LogFile.close();
 	s_Active = false;
 	if (s_ControlSchemesAreTakenOver) {
 		for (int player = 0; player < c_PlayerCount; ++player) {
@@ -791,6 +860,7 @@ std::string NetLockstep::GetOverlayText() {
 }
 
 void NetLockstep::EndGame(const std::string& reason) {
+	s_Log << "Lockstep: the game ended at update " << s_SimUpdate << ": " << reason << std::endl;
 	if (!s_StartedFromMenus) {
 		System::SetQuit();
 		return;
@@ -885,7 +955,9 @@ void NetLockstep::PrepareGameStart() {
 		}
 		s_LastHeardFrom = Clock::now();
 		s_Active = true;
-		std::cerr << "Lockstep: starting a game from the menus, playing as player " << s_LocalPlayer + 1 << "." << std::endl;
+		OpenLog(s_LocalPlayer == 0);
+		s_Log << "Lockstep: starting a game from the menus with " << s_PeerName << ", playing as player " << s_LocalPlayer + 1 << "." << std::endl;
+		s_DetailLog << "The game as set up in the lobby:\n" << NetLobby::GetSetup().ToText() << "\nWhat both machines agreed on:\n" << NetLobby::GetAgreementText() << std::flush;
 	}
 	if (!s_Active) {
 		return;
@@ -1165,9 +1237,12 @@ bool NetLockstep::CorrectOtherMachine() {
 			uint64_t seed = s_LocalRandom();
 			int recreatedCount = 0;
 			int removedCount = 0;
+			std::string changedObjects;
 			// Creating objects takes random numbers, so those have to match before rather than after.
 			SeedSimRandomGenerators(seed);
-			if (g_MovableMan.ApplySyncObjects(digest, objects, recreatedCount, removedCount)) {
+			bool applied = g_MovableMan.ApplySyncObjects(digest, objects, recreatedCount, removedCount, changedObjects);
+			s_Log << std::format("Lockstep: the other player had these objects differently at update {}: {}.", s_SimUpdate, changedObjects) << std::endl;
+			if (applied) {
 				std::string objectsBlob(1, c_ObjectsBlob);
 				AppendValue(objectsBlob, s_SimUpdate);
 				AppendValue(objectsBlob, seed);
@@ -1192,7 +1267,7 @@ bool NetLockstep::CorrectOtherMachine() {
 		ForgetStateHashes();
 		// The traces of the two machines can't match up to here, so this marks where they are to match from again.
 		DeterminismCheck("Lockstep correction", s_LastBlobID);
-		std::cerr << std::format("Lockstep: recreated the objects that the other player had differently at update {}, in {:.0f} ms.", s_SimUpdate, std::chrono::duration<double, std::milli>(Clock::now() - correctionStart).count()) << std::endl;
+		s_Log << std::format("Lockstep: recreated the objects that the other player had differently at update {}, in {:.0f} ms.", s_SimUpdate, std::chrono::duration<double, std::milli>(Clock::now() - correctionStart).count()) << std::endl;
 		return true;
 	}
 
@@ -1211,13 +1286,14 @@ bool NetLockstep::CorrectOtherMachine() {
 		reload.append(std::istreambuf_iterator<char>(saveFile), std::istreambuf_iterator<char>());
 	}
 	long long correctedUpdate = s_SimUpdate;
+	s_Log << std::format("Lockstep: rebuilding both games from this one at update {}, sending {} KB.", correctedUpdate, reload.size() / 1024) << std::endl;
 	if (reload.size() <= 1 + sizeof(s_SimUpdate) || !SendBlob(reload)) {
 		return false;
 	}
 	if (!RebuildGame()) {
 		return false;
 	}
-	std::cerr << std::format("Lockstep: rebuilt both games from this one at update {}, in {:.0f} ms.", correctedUpdate, std::chrono::duration<double, std::milli>(Clock::now() - correctionStart).count()) << std::endl;
+	s_Log << std::format("Lockstep: rebuilt both games from this one at update {}, in {:.0f} ms.", correctedUpdate, std::chrono::duration<double, std::milli>(Clock::now() - correctionStart).count()) << std::endl;
 	return true;
 }
 
@@ -1240,7 +1316,7 @@ bool NetLockstep::UseReceivedBlob() {
 			s_Desynced = true;
 			EndGame("The two games stopped matching.");
 		} else {
-			std::cerr << "Lockstep: rebuilt this game from the host's." << std::endl;
+			s_Log << "Lockstep: rebuilt this game from the host's." << std::endl;
 		}
 		return true;
 	}
@@ -1275,7 +1351,7 @@ bool NetLockstep::UseReceivedBlob() {
 			}
 			s_WantedBlobID = s_LastBlobID;
 		} else {
-			std::cerr << "Lockstep: this game is too far from the host's at update " << s_SimUpdate << " to be matched by recreating objects." << std::endl;
+			s_Log << "Lockstep: this game is too far from the host's at update " << s_SimUpdate << " to be matched by recreating objects." << std::endl;
 			s_VerdictBlobID = s_LastBlobID;
 			s_Verdict = false;
 		}
@@ -1286,6 +1362,7 @@ bool NetLockstep::UseReceivedBlob() {
 	int recreatedCount = 0;
 	int removedCount = 0;
 	int tileCount = 0;
+	std::string changedObjects;
 	uint32_t objectsSize = 0;
 	uint64_t seed = 0;
 	uint32_t uniqueIDCounterCount = 0;
@@ -1299,7 +1376,7 @@ bool NetLockstep::UseReceivedBlob() {
 		// The objects that get recreated get new unique IDs, which have to come out the same as they did on the host.
 		MovableObject::SetUniqueIDCounters(uniqueIDCounters);
 		SeedSimRandomGenerators(seed);
-		matching = g_MovableMan.ApplySyncObjects(s_SyncDigest, blob.substr(0, objectsSize), recreatedCount, removedCount) && GetStateHash() == hostStateHash;
+		matching = g_MovableMan.ApplySyncObjects(s_SyncDigest, blob.substr(0, objectsSize), recreatedCount, removedCount, changedObjects) && GetStateHash() == hostStateHash;
 		// What is left are the terrain tiles that this machine asked for, each as its number and then its pixels.
 		blob.remove_prefix(objectsSize);
 		uint32_t hostTile = 0;
@@ -1325,9 +1402,9 @@ bool NetLockstep::UseReceivedBlob() {
 		s_CorrectionIsWanted = false;
 		ForgetStateHashes();
 		DeterminismCheck("Lockstep correction", s_LastBlobID);
-		std::cerr << std::format("Lockstep: recreated {} objects from the host's, removed {} and copied {} terrain tiles at update {}.", recreatedCount, removedCount, tileCount, s_SimUpdate) << std::endl;
+		s_Log << std::format("Lockstep: recreated {} objects from the host's, removed {} and copied {} terrain tiles at update {}: {}.", recreatedCount, removedCount, tileCount, s_SimUpdate, changedObjects) << std::endl;
 	} else {
-		std::cerr << std::format("Lockstep: recreating {} objects from the host's and removing {} at update {} didn't get the games matching.", recreatedCount, removedCount, s_SimUpdate) << std::endl;
+		s_Log << std::format("Lockstep: recreating {} objects from the host's and removing {} at update {} didn't get the games matching: {}.", recreatedCount, removedCount, s_SimUpdate, changedObjects) << std::endl;
 	}
 	return false;
 }
@@ -1448,7 +1525,7 @@ void NetLockstep::CompareStateHashes(long long simUpdate) {
 	if (localHash->second == remoteHash->second) {
 		++s_MatchedHashCount;
 	} else if (!s_Desynced && !s_CorrectionIsWanted) {
-		std::cerr << std::format("Lockstep: DESYNC! The machines stopped matching by update {}. This one has {:016x}, the other one has {:016x}.", simUpdate, localHash->second, remoteHash->second) << std::endl;
+		s_Log << std::format("Lockstep: DESYNC! The machines stopped matching by update {}. This one has {:016x}, the other one has {:016x}.", simUpdate, localHash->second, remoteHash->second) << std::endl;
 		s_CorrectionIsWanted = true;
 	}
 	// Hashes get repeated, and ones from before this update could still turn up, so those are done with as well.

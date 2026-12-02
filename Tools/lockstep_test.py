@@ -72,6 +72,13 @@ def main():
             print(f"{name}: exit code {process.returncode}\n{report}")
             failed = failed or process.returncode != 0
 
+        # Players send these in when something goes wrong, so each machine has to have written its own, with this game last in it.
+        for name, log in (("host", Path("LogMultiplayerHost.txt")), ("joiner", Path("LogMultiplayerJoiner.txt"))):
+            last_game = log.read_text(errors="replace").rsplit("=== Lockstep:", 1)[-1] if log.exists() else ""
+            if "Lockstep: ran " not in last_game or "Lockstep timing:" not in last_game:
+                print(f"The {name}'s {log} doesn't have this game in it.")
+                failed = True
+
         host_trace, joiner_trace = (trace.read_text().splitlines() if trace.exists() else [] for trace in traces)
         # The two aren't expected to match from when they stopped matching up to when the joiner was last corrected, which is what that is for.
         corrections = [sum("Lockstep correction" in line for line in trace) for trace in (host_trace, joiner_trace)]

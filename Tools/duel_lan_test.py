@@ -238,6 +238,10 @@ def verify(run, role):
     assert len(hashes) == 3 and all(int(count) > 0 for _, count in hashes), hashes
     assert "DESYNCED" not in log and log.count("0 times, and the machines were rebuilt from the host's game 0 times.") == 3
     assert log.count("starting a game from the menus") == 3
+    # What players send in when something goes wrong: every game of the session, with how it was set up and how it ended.
+    sent_log = (run / ("LogMultiplayerHost.txt" if role == "host" else "LogMultiplayerJoiner.txt")).read_text(errors="replace")
+    for line in ("The game as set up in the lobby:", "What both machines agreed on:", "Lockstep: the game ended at update", "Lockstep: ran "):
+        assert sent_log.count(line) == 3, (role, line, sent_log[-3500:])
     check("returned", peer="1", active="0", ending="You ended the game." if role == "host" else "Testhost ended the game.")
     assert "won the last game" in checks["won"]["ending"], checks["won"]
     if role == "host":

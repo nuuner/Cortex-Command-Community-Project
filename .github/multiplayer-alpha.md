@@ -44,4 +44,7 @@ The Controls button switches between mouse and keyboard, keyboard only and gamep
 - **The game isn't in the list:** check that you're both on the same network. On Windows, allow Cortex Command when the firewall asks, or later under Windows Security > Firewall & network protection > Allow an app through firewall. On macOS, allow incoming connections if asked.
 - **The lobby says you differ in something:** change that setting on one side so both match.
 - **Lag on a Mac over Wi-Fi:** the AirDrop and Handoff link interrupts Wi-Fi about twice a second. Turn it off with `sudo ifconfig awdl0 down` until Wi-Fi restarts, or use a network cable.
-- **Reporting a bug:** send it to whoever shared this page, with `LogConsole.txt` from the game folder, and `AbortLog.txt` if the game crashed.
+- **Reporting a bug:** send it to whoever shared this page, with these files from the game folder. Both players should send theirs, even if only one had the problem.
+  - `LogMultiplayerHost.txt` if you hosted, or `LogMultiplayerJoiner.txt` if you joined. It keeps your last few hours of games, so it still has the one that went wrong after you restart.
+  - `AbortLog.txt`, if the game crashed.
+  - `LogConsole.txt`.
