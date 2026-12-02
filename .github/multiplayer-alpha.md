@@ -1,6 +1,8 @@
 A test build of two-player LAN games for the Cortex Command Community Project. Only the Duel Activity is supported so far. Expect bugs.
 
-Fixed since alpha 3: games with Fog of War on kept resyncing.
+New in alpha 5: each game writes a log for you to send with bug reports (see Reporting a bug below). Alpha 5 only plays against alpha 5.
+
+Fixed in alpha 4: games with Fog of War on kept resyncing.
 
 ## Install
 
