@@ -306,6 +306,22 @@ namespace {
 		s_Log << std::format("=== Lockstep: game {}, built {} {}, on {} {}-bit. The times are UTC.", c_VersionString, __DATE__, __TIME__, system, sizeof(void*) * 8) << std::endl;
 	}
 
+	/// Gets whether it is time to say in the log again what this machine is still waiting on, which shows where a game that seems frozen is stuck.
+	/// @param lastLogged When it was last said. Set to now when it is time.
+	/// @return Whether it is time.
+	bool IsTimeToLogProgress(Clock::time_point& lastLogged) {
+		if (Clock::now() - lastLogged < std::chrono::seconds(5)) {
+			return false;
+		}
+		lastLogged = Clock::now();
+		return true;
+	}
+
+	/// Gets how many seconds have gone by since a point in time.
+	double SecondsSince(Clock::time_point start) {
+		return std::chrono::duration<double>(Clock::now() - start).count();
+	}
+
 	/// Reports a failure to set up the connection, and quits. There are no managers around yet to report through.
 	[[noreturn]] void FailSetup(const std::string& message) {
 		s_Log << "Lockstep: " << message << std::endl;
@@ -604,7 +620,12 @@ void NetLockstep::BeginSimUpdate() {
 		return;
 	}
 	Clock::time_point lastWaitDraw{};
+	Clock::time_point lastProgressLog = waitStart;
 	while (s_RemoteCompleteThrough < s_SimUpdate && !s_Desynced) {
+		if (IsTimeToLogProgress(lastProgressLog)) {
+			std::string receiving = s_IncomingBlobID != 0 && s_BlobPartsLeft > 0 ? std::format(", receiving {} of {} parts of the host's game", s_BlobPartsDone.size() - s_BlobPartsLeft, s_BlobPartsDone.size()) : "";
+			s_Log << std::format("Lockstep: still waiting for {}'s input for update {} after {:.0f} s, last heard from {:.0f} s ago{}.", s_PeerName, s_SimUpdate, SecondsSince(waitStart), SecondsSince(s_LastHeardFrom), receiving) << std::endl;
+		}
 		// The other machine can't be heard from while it loads the game, which is why it gets longer before it has been.
 		bool isLoading = s_RemoteCompleteThrough <= 0;
 		int limitS = isLoading ? c_WaitTimeoutS : c_SilenceTimeoutS;
@@ -1181,7 +1202,11 @@ bool NetLockstep::CorrectOtherMachine() {
 
 	// The other machine answers each thing it is sent, with which objects it wants or with how it went.
 	auto waitForAnswer = [&correctionStart]() {
+		auto lastProgressLog = Clock::now();
 		while (s_WantedBlobID != s_LastBlobID && s_VerdictBlobID != s_LastBlobID) {
+			if (IsTimeToLogProgress(lastProgressLog)) {
+				s_Log << std::format("Lockstep: still waiting for {}'s answer, {:.0f} s into matching the games.", s_PeerName, SecondsSince(correctionStart)) << std::endl;
+			}
 			if (s_PeerIsGone || Clock::now() - correctionStart > std::chrono::seconds(c_CorrectionTimeoutS)) {
 				return false;
 			}
@@ -1434,7 +1459,11 @@ bool NetLockstep::SendBlob(const std::string& blob) {
 
 	// shortcut: the parts go out as fast as the other machine confirms them, without regard for how much the connection can take. Pace them once this takes long over real connections.
 	auto sendStart = Clock::now();
+	auto lastProgressLog = sendStart;
 	while (s_BlobPartsLeft > 0) {
+		if (IsTimeToLogProgress(lastProgressLog)) {
+			s_Log << std::format("Lockstep: still sending {} KB to {}, {} of {} parts confirmed after {:.0f} s.", s_Blob.size() / 1024, s_PeerName, partCount - s_BlobPartsLeft, partCount, SecondsSince(sendStart)) << std::endl;
+		}
 		if (s_PeerIsGone || Clock::now() - sendStart > std::chrono::seconds(c_CorrectionTimeoutS)) {
 			return false;
 		}
