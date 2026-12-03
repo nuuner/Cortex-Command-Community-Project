@@ -1571,11 +1571,7 @@ void BuyMenuGUI::Update() {
 				SetEnabled(false);
 			}
 		} else if (m_pController->IsState(PRESS_SECONDARY) || g_UInputMan.AnyStartPress(false)) {
-			if (m_SelectingEquipment) {
-				EnableEquipmentSelection(false);
-			} else {
-				SetEnabled(false);
-			}
+			Back();
 		}
 	}
 

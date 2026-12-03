@@ -77,6 +77,15 @@ namespace RTE {
 		/// @param enable Whether to enable or disable the menu. (default: true)
 		void SetEnabled(bool enable = true);
 
+		/// Goes back the way Esc does: out of equipment selection, or else out of the menu.
+		void Back() {
+			if (m_SelectingEquipment) {
+				EnableEquipmentSelection(false);
+			} else {
+				SetEnabled(false);
+			}
+		}
+
 		/// Reports whether the menu is enabled or not.
 		bool IsEnabled() const { return m_MenuEnabled == ENABLED || m_MenuEnabled == ENABLING; }
 

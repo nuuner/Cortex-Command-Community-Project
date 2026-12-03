@@ -2,6 +2,8 @@
 
 #include "Actor.h"
 #include "ActivityMan.h"
+#include "BuyMenuGUI.h"
+#include "GameActivity.h"
 #include "LuaMan.h"
 #include "MovableMan.h"
 #include "PresetMan.h"
@@ -506,7 +508,13 @@ bool NetLockstep::CaptureLocalInput(const SDL_Event& inputEvent) {
 		case SDL_EVENT_KEY_DOWN:
 			if (inputEvent.key.scancode == SDL_SCANCODE_ESCAPE) {
 				if (inputEvent.type == SDL_EVENT_KEY_DOWN && !inputEvent.key.repeat) {
-					HandlePauseKey();
+					// Esc backs out of this player's buy menu, as it does in single player, rather than pausing the game for both. It goes as a line of its own, since the buy menu would take a plain Esc as both players'.
+					const GameActivity* gameActivity = dynamic_cast<const GameActivity*>(g_ActivityMan.GetActivity());
+					if (!s_Paused && gameActivity && gameActivity->GetBuyGUI(s_LocalPlayer) && gameActivity->GetBuyGUI(s_LocalPlayer)->IsEnabled()) {
+						s_PendingLines.emplace_back("M");
+					} else {
+						HandlePauseKey();
+					}
 				}
 				return true;
 			}
@@ -772,6 +780,11 @@ void NetLockstep::BeginSimUpdate() {
 					continue;
 				} else if (line == "X") {
 					endedBy = s_Paused ? player : endedBy;
+					continue;
+				} else if (line == "M") {
+					if (GameActivity* gameActivity = dynamic_cast<GameActivity*>(g_ActivityMan.GetActivity()); gameActivity && gameActivity->GetBuyGUI(player)) {
+						gameActivity->GetBuyGUI(player)->Back();
+					}
 					continue;
 				}
 				InputRecorder::ApplyLine(line);

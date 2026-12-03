@@ -6,6 +6,7 @@
 #include "Scene.h"
 #include "SceneMan.h"
 #include "SLTerrain.h"
+#include "NetLockstep.h"
 
 using namespace RTE;
 
@@ -232,7 +233,8 @@ void CameraMan::Update(int screenId) {
 		newOffset += scrollVec * scrollProgress;
 	}
 
-	if (g_ActivityMan.GetActivity()->GetActivityState() == Activity::ActivityState::Running) {
+	// A paused game with another machine still counts as running, but its time stands still, so the shake would never die down while the camera kept shaking.
+	if (g_ActivityMan.GetActivity()->GetActivityState() == Activity::ActivityState::Running && !NetLockstep::IsPaused()) {
 		// Don't let our screen shake beyond our max.
 		screen.ScreenShakeMagnitude = std::min(screen.ScreenShakeMagnitude, m_ScreenShakeDecay * m_MaxScreenShakeTime);
 

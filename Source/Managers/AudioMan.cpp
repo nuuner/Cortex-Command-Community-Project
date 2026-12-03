@@ -9,6 +9,7 @@
 #include "WindowMan.h"
 #include "SoundSet.h"
 #include "System.h"
+#include "NetLockstep.h"
 
 #include <array>
 #include <cstring>
@@ -166,7 +167,8 @@ void AudioMan::Update() {
 
 		if (!g_ActivityMan.ActivityPaused()) {
 			const Activity* currentActivity = g_ActivityMan.GetActivity();
-			uint8_t currentActivityHumanCount = m_IsInMultiplayerMode ? 1 : currentActivity->GetHumanCount();
+			// A game with another machine has both players' screens on both machines, but each machine's player only hears around their own.
+			uint8_t currentActivityHumanCount = (m_IsInMultiplayerMode || NetLockstep::IsActive()) ? 1 : currentActivity->GetHumanCount();
 
 			if (m_CurrentActivityHumanPlayerPositions.size() != currentActivityHumanCount) {
 				status = status == FMOD_OK ? m_AudioSystem->set3DNumListeners(currentActivityHumanCount) : status;
@@ -174,7 +176,7 @@ void AudioMan::Update() {
 
 			m_CurrentActivityHumanPlayerPositions.clear();
 			for (int player = Players::PlayerOne; player < Players::MaxPlayerCount && m_CurrentActivityHumanPlayerPositions.size() < currentActivityHumanCount; player++) {
-				if (currentActivity->PlayerActive(player) && currentActivity->PlayerHuman(player)) {
+				if (currentActivity->PlayerActive(player) && currentActivity->PlayerHuman(player) && (!NetLockstep::IsActive() || player == NetLockstep::GetLocalPlayer())) {
 					int screen = currentActivity->ScreenOfPlayer(player);
 					Vector humanPlayerPosition = g_CameraMan.GetScrollTarget(screen);
 					if (IsInMultiplayerMode()) {
@@ -368,6 +370,10 @@ void AudioMan::ClearSoundEvents(int player) {
 
 bool AudioMan::PlaySoundContainer(SoundContainer* soundContainer, int player) {
 	if (!m_AudioEnabled || !soundContainer || soundContainer->GetPlayingChannels()->size() >= c_MaxPlayingSoundsPerContainer) {
+		return false;
+	}
+	// The other machine's player's own sounds, like their menus', are theirs to hear.
+	if (NetLockstep::IsActive() && player != Players::NoPlayer && player != NetLockstep::GetLocalPlayer()) {
 		return false;
 	}
 	FMOD_RESULT result = FMOD_OK;
