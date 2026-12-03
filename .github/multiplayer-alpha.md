@@ -1,6 +1,8 @@
 A test build of two-player LAN games for the Cortex Command Community Project. Only the Duel Activity is supported so far. Expect bugs.
 
-New in alpha 6: over a slow connection, games no longer freeze or end with "Lost the connection" after a long wait. Alpha 6 only plays against alpha 6.
+New in alpha 7: fewer stalls and less waiting over slow connections, fewer desyncs with fog of war and AI, a lobby start that no longer fails when one packet is lost, and on macOS and Linux a crash now closes the game instead of freezing it. Alpha 7 only plays against alpha 7.
+
+Fixed in alpha 6: games over a slow connection froze or ended with "Lost the connection" after a long wait.
 
 Since alpha 5, each game writes a log for you to send with bug reports (see Reporting a bug below).
 
