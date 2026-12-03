@@ -1,6 +1,6 @@
 A test build of two-player LAN games for the Cortex Command Community Project. Only the Duel Activity is supported so far. Expect bugs.
 
-New in alpha 9:
+## New in alpha 9
 
 - Fewer desyncs in matches with gold. In multiplayer, the buy menu doesn't use your saved loadouts or your buy menu settings, so it is the same for both players.
 - You no longer hear the other player's pie menu and inventory sounds.
@@ -8,14 +8,6 @@ New in alpha 9:
 - A resync that fails no longer leaves a save in your saved games.
 
 Alpha 9 only plays against alpha 9.
-
-New in alpha 8: Esc or Start backs out of the buy menu instead of pausing, you only hear your own game, and the camera stays still while paused. Also fewer stalls over slow connections, fewer desyncs with fog of war and AI, and on macOS and Linux a crash closes the game instead of freezing it.
-
-Fixed in alpha 6: games over a slow connection froze or ended with "Lost the connection" after a long wait.
-
-Since alpha 5, each game writes a log for you to send with bug reports (see Reporting a bug below).
-
-Fixed in alpha 4: games with Fog of War on kept resyncing.
 
 ## Install
 
@@ -63,3 +55,10 @@ The Controls button switches between mouse and keyboard, keyboard only and gamep
   - `LogMultiplayerHost.txt` if you hosted, or `LogMultiplayerJoiner.txt` if you joined. It keeps your last few hours of games, so it still has the one that went wrong after you restart.
   - `AbortLog.txt`, if the game crashed.
   - `LogConsole.txt`.
+
+## Earlier alphas
+
+- Alpha 8: Esc or Start backs out of the buy menu instead of pausing, you only hear your own game, and the camera stays still while paused. Also fewer stalls over slow connections, fewer desyncs with fog of war and AI, and on macOS and Linux a crash closes the game instead of freezing it.
+- Alpha 6: games over a slow connection no longer freeze or end with "Lost the connection" after a long wait.
+- Alpha 5: each game writes a log for you to send with bug reports.
+- Alpha 4: games with Fog of War on no longer keep resyncing.
