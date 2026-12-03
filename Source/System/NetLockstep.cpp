@@ -51,6 +51,7 @@ bool NetLockstep::s_InputDelayIsFixed = false;
 int NetLockstep::s_ArtificialLatencyMS = 0;
 int NetLockstep::s_ArtificialLossPercent = 0;
 int NetLockstep::s_ReceiveBufferBytes = 0;
+int NetLockstep::s_ArtificialBandwidthKBps = 0;
 bool NetLockstep::s_Active = false;
 bool NetLockstep::s_Desynced = false;
 int NetLockstep::s_LocalPlayer = 0;
@@ -85,7 +86,7 @@ namespace {
 	constexpr double c_MaxBlobBurst = 16.0; //!< How many parts of something big get sent at once at the most.
 	constexpr int c_SocketBufferBytes = 4 * 1024 * 1024; //!< How much the socket keeps of what is sent and of what comes in before it is taken, in bytes.
 	constexpr int c_MaxReloadCount = 10; //!< How many times the machines get rebuilt from the host's game before giving up on keeping them matching.
-	constexpr int c_CorrectionTimeoutS = 60; //!< How long correcting the other machine can take before it is given up on.
+	constexpr int c_CorrectionTimeoutS = 60; //!< How long correcting the other machine can wait on it for its input or for an answer before it is given up on.
 	constexpr char c_DigestBlob = 'D'; //!< What the host's digest of its objects, for the other machine to find its differences by, starts with.
 	constexpr char c_ObjectsBlob = 'O'; //!< What the host's copies of the objects that the other machine asked for start with.
 	constexpr int c_TerrainTileSize = 64; //!< How wide and tall the tiles are that the terrain is compared and copied in, in pixels.
@@ -161,6 +162,8 @@ namespace {
 
 	std::mutex s_HeldBackMutex; //!< Guards what is being held back, which the sender thread shares with the main thread.
 	std::deque<std::pair<Clock::time_point, std::string>> s_HeldBackMessages; //!< What is being held back for the artificial latency, with when each is to be sent.
+	Clock::time_point s_ArtificialLinkFreeAt; //!< When the artificially slow connection is done sending what it was given so far.
+	constexpr std::chrono::milliseconds c_ArtificialLinkQueue(500); //!< How long what the artificially slow connection was given can wait to be sent before more of it is thrown away, as a router's buffer does.
 	std::thread s_SenderThread; //!< Sends what is being held back when its time comes, so that the artificial latency doesn't also wait for the next simulation update.
 	std::atomic<bool> s_SenderThreadRunning = false; //!< Whether the sender thread is to keep going.
 	std::mt19937_64 s_LocalRandom{std::random_device{}()}; //!< Random numbers for what has nothing to do with the simulation: which messages the artificial loss throws away, and new seeds for the simulation's random numbers.
@@ -428,9 +431,6 @@ void NetLockstep::Connect() {
 	}
 	OpenLog(!s_HostPort.empty());
 	s_Socket = NetSocket::OpenUDP();
-	// A game being rebuilt keeps coming in while this machine draws, which is more than some systems keep by default.
-	NetSocket::Set(s_Socket, SO_SNDBUF, c_SocketBufferBytes);
-	NetSocket::Set(s_Socket, SO_RCVBUF, s_ReceiveBufferBytes > 0 ? s_ReceiveBufferBytes : c_SocketBufferBytes);
 	char buffer[2048];
 
 	if (!s_HostPort.empty()) {
@@ -488,7 +488,7 @@ void NetLockstep::Connect() {
 	s_LastHeardFrom = Clock::now();
 
 	s_Active = true;
-	if (s_ArtificialLatencyMS > 0) {
+	if (s_ArtificialLatencyMS > 0 || s_ArtificialBandwidthKBps > 0) {
 		s_SenderThreadRunning = true;
 		s_SenderThread = std::thread([]() {
 			while (s_SenderThreadRunning) {
@@ -1061,6 +1061,11 @@ void NetLockstep::PrepareGameStart() {
 	if (!s_Active) {
 		return;
 	}
+	// A game being rebuilt keeps coming in while this machine draws, which is more than some systems keep by default. This is where games started from the menus and from the command line both come through.
+	NetSocket::Set(s_Socket, SO_SNDBUF, c_SocketBufferBytes);
+	NetSocket::Set(s_Socket, SO_RCVBUF, s_ReceiveBufferBytes > 0 ? s_ReceiveBufferBytes : c_SocketBufferBytes);
+	// Systems can give less than asked for.
+	s_Log << std::format("Lockstep: the socket keeps {} KB of what is sent and {} KB of what comes in.", NetSocket::Get(s_Socket, SO_SNDBUF) / 1024, NetSocket::Get(s_Socket, SO_RCVBUF) / 1024) << std::endl;
 	// Everything that the simulation goes by and that the game doesn't set up itself has to start out the same on both machines.
 	if (s_StartedFromMenus) {
 		g_LuaMan.ResetMatchScripts();
@@ -1119,9 +1124,18 @@ void NetLockstep::SendToPeer(const std::string& text) {
 		++s_LostMessageCount;
 		return;
 	}
-	if (s_ArtificialLatencyMS > 0) {
+	if (s_ArtificialLatencyMS > 0 || s_ArtificialBandwidthKBps > 0) {
+		auto sendAt = Clock::now();
+		if (s_ArtificialBandwidthKBps > 0) {
+			sendAt = std::max(sendAt, s_ArtificialLinkFreeAt);
+			if (sendAt - Clock::now() > c_ArtificialLinkQueue) {
+				++s_LostMessageCount;
+				return;
+			}
+			s_ArtificialLinkFreeAt = sendAt + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(static_cast<double>(text.size()) / (s_ArtificialBandwidthKBps * 1024.0)));
+		}
 		std::lock_guard<std::mutex> lock(s_HeldBackMutex);
-		s_HeldBackMessages.emplace_back(Clock::now() + std::chrono::milliseconds(s_ArtificialLatencyMS), text);
+		s_HeldBackMessages.emplace_back(sendAt + std::chrono::milliseconds(s_ArtificialLatencyMS), text);
 	} else {
 		SendNow(text);
 	}
@@ -1305,12 +1319,14 @@ bool NetLockstep::CorrectOtherMachine() {
 
 	// The other machine answers each thing it is sent, with which objects it wants or with how it went.
 	auto waitForAnswer = [&correctionStart]() {
-		auto lastProgressLog = Clock::now();
+		// Sending what is answered can take long over a slow connection, so the wait for the answer goes from when that is done.
+		auto answerStart = Clock::now();
+		auto lastProgressLog = answerStart;
 		while (s_WantedBlobID != s_LastBlobID && s_VerdictBlobID != s_LastBlobID) {
 			if (IsTimeToLogProgress(lastProgressLog)) {
 				s_Log << std::format("Lockstep: still waiting for {}'s answer, {:.0f} s into matching the games.", s_PeerName, SecondsSince(correctionStart)) << std::endl;
 			}
-			if (s_PeerIsGone || Clock::now() - correctionStart > std::chrono::seconds(c_CorrectionTimeoutS)) {
+			if (s_PeerIsGone || Clock::now() - answerStart > std::chrono::seconds(c_CorrectionTimeoutS)) {
 				return false;
 			}
 			NetSocket::WaitToReceive(s_Socket, 2);
@@ -1561,6 +1577,7 @@ bool NetLockstep::SendBlob(const std::string& blob) {
 	s_BlobPartsDone.assign(partCount, false);
 	s_BlobPartsLeft = partCount;
 	std::vector<Clock::time_point> partLastSent(partCount);
+	std::vector<int> partSendCount(partCount); //!< How many times each part was sent, or -1 once it was confirmed and timed.
 
 	// The parts go out evenly and a few at a time, since most of a lot sent at once gets thrown away on the way or by the other machine.
 	double partsPerSecond = c_FirstBlobPartsPerSecond;
@@ -1571,18 +1588,34 @@ bool NetLockstep::SendBlob(const std::string& blob) {
 	auto lastProgressLog = sendStart;
 	auto lastSend = sendStart;
 	auto rateStart = sendStart;
+	auto lastConfirmation = sendStart;
+	size_t confirmedBefore = 0;
+	double roundTripMS = 0.0;
 	while (s_BlobPartsLeft > 0) {
 		if (IsTimeToLogProgress(lastProgressLog)) {
 			s_Log << std::format("Lockstep: still sending {} KB to {}, {} of {} parts confirmed after {:.0f} s.", s_Blob.size() / 1024, s_PeerName, partCount - s_BlobPartsLeft, partCount, SecondsSince(sendStart)) << std::endl;
 		}
-		if (s_PeerIsGone || Clock::now() - sendStart > std::chrono::seconds(c_CorrectionTimeoutS)) {
-			return false;
-		}
-		// A part is sent again when the other machine has had the time to confirm it and hasn't.
-		double pingMS = s_PingSamplesMS.empty() ? 50.0 : *std::max_element(s_PingSamplesMS.begin(), s_PingSamplesMS.end());
-		auto resendAfter = std::chrono::milliseconds(static_cast<int>(pingMS * 2.0) + 50);
 		auto now = Clock::now();
 		size_t confirmed = partCount - s_BlobPartsLeft;
+		if (confirmed != confirmedBefore) {
+			confirmedBefore = confirmed;
+			lastConfirmation = now;
+			for (size_t part = 0; part < partCount; ++part) {
+				// Only a part that was sent once tells how long the round trip takes, since it can't be told which sending the confirmation of another is for.
+				if (s_BlobPartsDone[part] && partSendCount[part] == 1) {
+					double sampleMS = std::chrono::duration<double, std::milli>(now - partLastSent[part]).count();
+					roundTripMS = roundTripMS > 0.0 ? roundTripMS * 0.875 + sampleMS * 0.125 : sampleMS;
+					partSendCount[part] = -1;
+				}
+			}
+		}
+		// A slow connection can take a long while, which is fine for as long as parts keep getting through.
+		if (s_PeerIsGone || now - lastConfirmation > std::chrono::seconds(c_SilenceTimeoutS)) {
+			return false;
+		}
+		// A part is sent again when the other machine has had the time to confirm it and hasn't. What is sent can wait along the way, which makes the round trip longer than the pings from before.
+		double pingMS = s_PingSamplesMS.empty() ? 50.0 : *std::max_element(s_PingSamplesMS.begin(), s_PingSamplesMS.end());
+		auto resendAfter = std::chrono::milliseconds(static_cast<int>(std::max(pingMS, roundTripMS) * 2.0) + 50);
 		// Once what was sent has had the time to be confirmed, the pace goes up if none of it had to be sent again, or down to a little over how much got through if some did. Over, so that parts lost along the way to no fault of the pace don't slow it down each time.
 		if (now - rateStart > resendAfter) {
 			double confirmedPerSecond = static_cast<double>(confirmed - confirmedAtRateStart) / std::chrono::duration<double>(now - rateStart).count();
@@ -1598,6 +1631,7 @@ bool NetLockstep::SendBlob(const std::string& blob) {
 				partsWereLost = partsWereLost || partLastSent[part] != Clock::time_point{};
 				SendToPeer(std::format("S {} {} {}\n", s_LastBlobID, part, s_Blob.size()) + s_Blob.substr(part * c_BlobPartSize, c_BlobPartSize));
 				partLastSent[part] = now;
+				++partSendCount[part];
 				partsToSend -= 1.0;
 			}
 		}

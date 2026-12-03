@@ -68,6 +68,17 @@ namespace RTE::NetSocket {
 		setsockopt(socketToSet, SOL_SOCKET, option, reinterpret_cast<const char*>(&value), sizeof(value));
 	}
 
+	/// Gets one of a socket's options that are a number, like SO_RCVBUF.
+	/// @param socketToGet The socket to get the option of.
+	/// @param option The option to get.
+	/// @return What it is set to, or 0 if that couldn't be found out.
+	inline int Get(int socketToGet, int option) {
+		int value = 0;
+		socklen_t size = sizeof(value);
+		getsockopt(socketToGet, SOL_SOCKET, option, reinterpret_cast<char*>(&value), &size);
+		return value;
+	}
+
 	/// Turns on one of a socket's options that are either on or off, like SO_BROADCAST.
 	/// @param socketToSet The socket to turn the option on for.
 	/// @param option The option to turn on.

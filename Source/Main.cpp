@@ -204,6 +204,8 @@ void HandleEarlyMainArgs(int argCount, char** argValue) {
 			NetLockstep::SetForcedDesyncUpdate(std::atoll(argValue[++i]));
 		} else if (!lastArg && currentArg == "-net-loss") {
 			NetLockstep::SetArtificialLoss(std::atoi(argValue[++i]));
+		} else if (!lastArg && currentArg == "-net-bandwidth") {
+			NetLockstep::SetArtificialBandwidth(std::atoi(argValue[++i]));
 		} else if (!lastArg && currentArg == "-net-receive-buffer") {
 			NetLockstep::SetReceiveBuffer(std::atoi(argValue[++i]));
 		} else if (!lastArg && currentArg == "-net-latency") {

@@ -49,6 +49,10 @@ namespace RTE {
 		/// @param bytes How many bytes it can keep.
 		static void SetReceiveBuffer(int bytes) { s_ReceiveBufferBytes = std::max(0, bytes); }
 
+		/// Sets how much this machine can send each second, to try out how a slower connection plays. What it can't send yet waits, as at a router, and what doesn't fit there is thrown away.
+		/// @param kilobytesPerSecond How many kilobytes it can send each second, or 0 for as many as it likes.
+		static void SetArtificialBandwidth(int kilobytesPerSecond) { s_ArtificialBandwidthKBps = std::max(0, kilobytesPerSecond); }
+
 		/// Sets the host to rebuild both machines from its own game at a simulation update, as it does when the other machine can't be corrected with less. This is for testing that.
 		/// @param simUpdate The simulation update to do it at.
 		static void SetForcedResyncUpdate(long long simUpdate) { s_ForcedResyncUpdate = simUpdate; }
@@ -151,6 +155,7 @@ namespace RTE {
 		static bool s_InputDelayIsFixed; //!< Whether the input delay was set, and so isn't adapted to the connection.
 		static int s_ArtificialLatencyMS; //!< How long everything this machine sends is held back for, in milliseconds.
 		static int s_ArtificialLossPercent; //!< How many of each hundred messages this machine sends are thrown away.
+		static int s_ArtificialBandwidthKBps; //!< How many kilobytes this machine can send each second, or 0 for as many as it likes.
 		static int s_ReceiveBufferBytes; //!< How many bytes of what comes in this machine can keep before taking it, or 0 for as many as it keeps by default.
 		static bool s_Active; //!< Whether lockstep is on.
 		static bool s_Desynced; //!< Whether the simulation states stopped matching.

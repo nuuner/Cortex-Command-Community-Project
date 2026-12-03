@@ -30,6 +30,7 @@ def main():
     parser.add_argument("--delay", type=int, help="how many sim updates each one has its input held back for, instead of adapting it to the connection")
     parser.add_argument("--loss", type=int, default=0, help="how many of each hundred messages each one throws away instead of sending (default: %(default)s)")
     parser.add_argument("--latency", type=int, default=0, help="how many milliseconds each one holds back what it sends for, which makes for a ping of twice that (default: %(default)s)")
+    parser.add_argument("--bandwidth", type=int, default=0, metavar="KB", help="how many kilobytes a second each one can send, with what can't be sent yet waiting half a second at most before it is thrown away, as at a router (default: as many as it likes)")
     parser.add_argument("--receive-buffer", type=int, metavar="BYTES", help="have each one keep only this many bytes of what comes in before taking it, as some machines do")
     parser.add_argument("--force-resync", type=int, metavar="UPDATE", help="have the host rebuild both games from its own at this sim update, as it does when the joiner can't be corrected with less")
     parser.add_argument("--force-desync", type=int, metavar="UPDATE", help="have the joiner throw its simulation off at this sim update, for the two to find out and recover from")
@@ -70,7 +71,7 @@ def main():
                 settings.write_text("\n".join(lines) + "\n")
             traces.append(trace)
             args = [exe, "-activity", *options.activity, "-sim-updates", str(options.updates), "-quit-when-over", "-input-replay", str(player_input), "-determinism-record", str(trace), *net_args]
-            args += ["-net-latency", str(options.latency), "-net-loss", str(options.loss)] + (["-net-delay", str(options.delay)] if options.delay else [])
+            args += ["-net-latency", str(options.latency), "-net-loss", str(options.loss), "-net-bandwidth", str(options.bandwidth)] + (["-net-delay", str(options.delay)] if options.delay else [])
             if options.receive_buffer:
                 args += ["-net-receive-buffer", str(options.receive_buffer)]
             if options.force_resync and name == "host":
