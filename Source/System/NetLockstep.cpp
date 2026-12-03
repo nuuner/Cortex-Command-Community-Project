@@ -602,12 +602,14 @@ void NetLockstep::BeginSimUpdate() {
 	}
 	++s_SimUpdate;
 	if (s_Epoch == 0 && s_SimUpdate == s_ForcedDesyncUpdate) {
-		// Using up a random number is enough to send this machine's simulation its own way, and shoving an actor over makes for objects that are off as well.
+		// Using up a random number is enough to send this machine's simulation its own way. Hurting every actor a little makes for objects that are off as well, so that the correction has to recreate all of them, brains and the players' own actors included, as it did when testers' games crashed after one.
 		RandomNum();
-		Vector distance;
-		if (Actor* actor = g_MovableMan.GetClosestActor(Vector(), 1000000, distance)) {
-			actor->SetPos(actor->GetPos() + Vector(4.0F, -4.0F));
-			actor->SetVel(actor->GetVel() + Vector(2.0F, -6.0F));
+		for (int team = Activity::TeamOne; team < Activity::MaxTeamCount; ++team) {
+			for (Actor* actor: *g_MovableMan.GetTeamRoster(team)) {
+				if (actor->GetHealth() > 1.0F) {
+					actor->SetHealth(actor->GetHealth() - 1.0F);
+				}
+			}
 		}
 	}
 	if (s_LocalPlayer == 0 && s_Epoch == 0 && s_SimUpdate == s_ForcedResyncUpdate) {

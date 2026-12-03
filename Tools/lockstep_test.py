@@ -113,6 +113,10 @@ def main():
             if not (options.force_desync or options.force_resync):
                 print("They stopped matching without being made to.")
                 failed = True
+            # One correction has to be enough, as a second one means it left something different that the first didn't fix.
+            elif options.force_desync and corrections[1] > 1:
+                print("The joiner had to be corrected again after the forced desync.")
+                failed = True
         if not host_trace or host_trace != joiner_trace:
             failed = True
             difference = next((line for line, (host, joiner) in enumerate(zip(host_trace, joiner_trace)) if host != joiner), min(len(host_trace), len(joiner_trace)))
