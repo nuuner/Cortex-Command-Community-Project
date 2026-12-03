@@ -1395,6 +1395,8 @@ bool NetLockstep::CorrectOtherMachine() {
 	long long correctedUpdate = s_SimUpdate;
 	s_Log << std::format("Lockstep: rebuilding both games from this one at update {}, sending {} KB.", correctedUpdate, reload.size() / 1024) << std::endl;
 	if (reload.size() <= 1 + sizeof(s_SimUpdate) || !SendBlob(reload)) {
+		// The game won't be rebuilt from it, which is what would have removed it.
+		std::remove(GetReloadSavePath().c_str());
 		return false;
 	}
 	if (!RebuildGame()) {
