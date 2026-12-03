@@ -1,6 +1,15 @@
 A test build of two-player LAN games for the Cortex Command Community Project. Only the Duel Activity is supported so far. Expect bugs.
 
-New in alpha 7: fewer stalls and less waiting over slow connections, fewer desyncs with fog of war and AI, a lobby start that no longer fails when one packet is lost, and on macOS and Linux a crash now closes the game instead of freezing it. Alpha 7 only plays against alpha 7.
+New in alpha 8:
+
+- Esc backs out of the buy menu instead of pausing the game for both players.
+- You only hear your own game, not the other player's.
+- The camera stays still while the game is paused.
+- Fewer stalls and less waiting over slow connections, and fewer desyncs with fog of war and AI.
+- A lobby start no longer fails when one packet is lost.
+- On macOS and Linux, a crash closes the game instead of freezing it.
+
+Alpha 8 only plays against alpha 8.
 
 Fixed in alpha 6: games over a slow connection froze or ended with "Lost the connection" after a long wait.
 
