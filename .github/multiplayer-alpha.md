@@ -2,7 +2,7 @@ A test build of two-player LAN games for the Cortex Command Community Project. O
 
 New in alpha 8:
 
-- Esc backs out of the buy menu instead of pausing the game for both players.
+- Esc, or Start on a gamepad, backs out of the buy menu instead of pausing the game for both players.
 - You only hear your own game, not the other player's.
 - The camera stays still while the game is paused.
 - Fewer stalls and less waiting over slow connections, and fewer desyncs with fog of war and AI.
