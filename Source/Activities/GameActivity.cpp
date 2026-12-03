@@ -28,6 +28,7 @@
 #include "GUIFont.h"
 #include "AllegroBitmap.h"
 #include "InventoryMenuGUI.h"
+#include "DeterminismChecker.h"
 #include "BuyMenuGUI.h"
 #include "SceneEditorGUI.h"
 #include "GUIBanner.h"
@@ -1671,6 +1672,8 @@ void GameActivity::Update() {
 			//            m_pBuyGUI[player]->SetEnabled(m_ControlledActor[player] == m_Brain[player] && m_ViewState[player] != ViewState::LandingZoneSelect && m_ActivityState != ActivityState::Over);
 			m_pBuyGUI[player]->Update();
 		}
+		// What is in the cart gets bought, so it has to be the same on every machine and every run, even before anything is.
+		DeterminismCheck("Buy menu order", player, m_pBuyGUI[player]->GetTotalOrderCost());
 
 		// Trap the mouse if we're in gameplay and not in menus
 		g_UInputMan.TrapMousePos(!m_pBuyGUI[player]->IsEnabled() && !m_InventoryMenuGUI[player]->IsEnabledAndNotCarousel() && !m_LuaLockActor[player], player);

@@ -15,6 +15,19 @@ using namespace RTE;
 
 const std::string SettingsMan::c_ClassName = "SettingsMan";
 
+// These change what each player's buy menu lists and where it goes, and a game shared with another machine, or played back, runs both players' buy menus the same on every run, so it keeps to the defaults rather than this machine's choices.
+bool SettingsMan::FactionBuyMenuThemesDisabled() const {
+	return m_DisableFactionBuyMenuThemes && !InputRecorder::IsActive();
+}
+
+bool SettingsMan::ShowForeignItems() const {
+	return m_ShowForeignItems || InputRecorder::IsActive();
+}
+
+bool SettingsMan::SmartBuyMenuNavigationEnabled() const {
+	return m_EnableSmartBuyMenuNavigation || InputRecorder::IsActive();
+}
+
 void SettingsMan::Clear() {
 	m_SettingsPath = System::GetUserdataDirectory() + "Settings.ini";
 	m_SettingsNeedOverwrite = false;

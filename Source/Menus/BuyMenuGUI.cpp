@@ -31,6 +31,7 @@
 #include "AHuman.h"
 #include "ACraft.h"
 #include "System.h"
+#include "InputRecorder.h"
 
 using namespace RTE;
 
@@ -347,6 +348,10 @@ bool BuyMenuGUI::LoadAllLoadoutsFromFile() {
 			loadoutPath[0] = 0;
 		}
 	}
+	// Each machine keeps its own presets, and the first one goes in the cart. A game shared with another machine, or played back, has to start every run with the same cart, so it goes by the factions' presets alone.
+	else if (InputRecorder::IsActive()) {
+		loadoutPath[0] = 0;
+	}
 	// Not a metagame player, just a regular scenario player
 	else {
 		std::snprintf(loadoutPath, sizeof(loadoutPath), "%sLoadoutsP%d.ini", System::GetUserdataDirectory().c_str(), m_pController->GetPlayer() + 1);
@@ -426,8 +431,8 @@ bool BuyMenuGUI::LoadAllLoadoutsFromFile() {
 }
 
 bool BuyMenuGUI::SaveAllLoadoutsToFile() {
-	// Nothing to save
-	if (m_Loadouts.empty())
+	// Nothing to save. A shared or played back game didn't load this machine's presets, and the other player's would overwrite them.
+	if (m_Loadouts.empty() || InputRecorder::IsActive())
 		return true;
 
 	char loadoutPath[256];

@@ -67,7 +67,7 @@ namespace RTE {
 
 		/// Gets whether faction BuyMenu theme support is disabled.
 		/// @return Whether faction BuyMenu theme support is disabled.
-		bool FactionBuyMenuThemesDisabled() const { return m_DisableFactionBuyMenuThemes; }
+		bool FactionBuyMenuThemesDisabled() const;
 
 		/// Sets whether faction BuyMenu theme support is disabled.
 		/// @param disable Whether faction BuyMenu theme support is disabled or not.
@@ -158,7 +158,7 @@ namespace RTE {
 
 		/// Whether we need to show items from other factions in buy menu GUI.
 		/// @return True if we need to show foreign items.
-		bool ShowForeignItems() const { return m_ShowForeignItems; }
+		bool ShowForeignItems() const;
 
 		/// Set whether we need to show items from other factions in buy menu GUI.
 		/// @param newValue If we need to show foreign items.
@@ -190,7 +190,7 @@ namespace RTE {
 
 		/// Gets whether smart BuyMenu navigation is enabled, meaning swapping to equipment mode and back will change active tabs in the BuyMenu.
 		/// @return Whether smart BuyMenu navigation is enabled or not.
-		bool SmartBuyMenuNavigationEnabled() const { return m_EnableSmartBuyMenuNavigation; }
+		bool SmartBuyMenuNavigationEnabled() const;
 
 		/// Sets whether smart BuyMenu navigation is enabled, meaning swapping to equipment mode and back will change active tabs in the BuyMenu.
 		/// @param enable Whether to enable smart BuyMenu navigation or not.
