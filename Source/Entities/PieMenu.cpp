@@ -279,7 +279,7 @@ void PieMenu::SetEnabled(bool enable, bool playSounds) {
 
 		if (playSounds) {
 			SoundContainer* soundToPlay = enable ? g_GUISound.PieMenuEnterSound() : g_GUISound.PieMenuExitSound();
-			soundToPlay->Play();
+			soundToPlay->Play(GetController()->GetPlayer());
 		}
 
 		if (!enable) {
@@ -800,12 +800,12 @@ bool PieMenu::HandleDigitalInput() {
 					} else if (pieQuadrantAtControlStateDirection.m_Enabled) {
 						MoveToPieQuadrant(pieQuadrantAtControlStateDirection);
 					} else {
-						g_GUISound.HoverDisabledSound()->Play();
+						g_GUISound.HoverDisabledSound()->Play(GetController()->GetPlayer());
 					}
 				} else if (hoveredPieSlicePieQuadrant->m_Direction == controlStateDirection) {
 					if (m_HoveredPieSlice == pieQuadrantAtControlStateDirection.m_MiddlePieSlice.get()) {
 						if (IsSubPieMenu()) {
-							g_GUISound.HoverDisabledSound()->Play();
+							g_GUISound.HoverDisabledSound()->Play(GetController()->GetPlayer());
 						} else {
 							SetHoveredPieSlice(nullptr);
 						}
@@ -841,10 +841,10 @@ void PieMenu::UpdateSliceActivation() {
 		m_AlreadyActivatedPieSlice = m_ActivatedPieSlice;
 
 		if (m_HoveredPieSlice->GetSubPieMenu() && controller->IsState(ControlState::RELEASE_SECONDARY)) {
-			g_GUISound.UserErrorSound()->Play();
+			g_GUISound.UserErrorSound()->Play(GetController()->GetPlayer());
 		} else {
 			SoundContainer* soundToPlay = m_HoveredPieSlice->IsEnabled() ? g_GUISound.SlicePickedSound() : g_GUISound.DisabledPickedSound();
-			soundToPlay->Play();
+			soundToPlay->Play(GetController()->GetPlayer());
 		}
 	}
 
@@ -1230,7 +1230,7 @@ bool PieMenu::SetHoveredPieSlice(const PieSlice* pieSliceToSelect, bool moveCurs
 		}
 
 		SoundContainer* soundToPlay = pieSliceToSelect->IsEnabled() ? g_GUISound.HoverChangeSound() : g_GUISound.HoverDisabledSound();
-		soundToPlay->Play();
+		soundToPlay->Play(GetController()->GetPlayer());
 	} else {
 		m_CursorInVisiblePosition = false;
 	}

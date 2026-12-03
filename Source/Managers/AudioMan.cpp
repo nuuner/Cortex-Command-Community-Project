@@ -603,6 +603,10 @@ bool AudioMan::StopSoundContainerPlayingChannels(SoundContainer* soundContainer,
 	if (!m_AudioEnabled || !soundContainer || !soundContainer->IsBeingPlayed()) {
 		return false;
 	}
+	// The other machine's player's sounds weren't played here, and stopping theirs would cut off this player's own of a menu sound they share.
+	if (NetLockstep::IsActive() && player != Players::NoPlayer && player != NetLockstep::GetLocalPlayer()) {
+		return false;
+	}
 	if (m_IsInMultiplayerMode) {
 		RegisterSoundEvent(player, SOUND_STOP, soundContainer);
 	}

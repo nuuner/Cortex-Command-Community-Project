@@ -302,7 +302,7 @@ void InventoryMenuGUI::SetEnabled(bool enable) {
 				inventoryItemButton->OnMouseLeave(0, 0, 0, 0);
 			}
 			SoundContainer* soundToPlay = enable ? g_GUISound.EnterMenuSound() : g_GUISound.ExitMenuSound();
-			soundToPlay->Play();
+			soundToPlay->Play(m_MenuController->GetPlayer());
 		}
 	}
 }
