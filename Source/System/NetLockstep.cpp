@@ -703,7 +703,12 @@ void NetLockstep::BeginSimUpdate() {
 		// A wait that the player gets to notice says who it is for and how long it can go on for, and the window is kept alive through it.
 		if (Clock::now() - waitStart > std::chrono::seconds(1) && Clock::now() - lastWaitDraw > std::chrono::milliseconds(50)) {
 			lastWaitDraw = Clock::now();
-			s_WaitText = std::format("Waiting for {}{}... {}\nPress [Esc] to leave the game", s_PeerName, isLoading ? " to load" : "", limitS - std::chrono::duration_cast<std::chrono::seconds>(silentFor).count());
+			if (s_IncomingBlobID != 0 && s_BlobPartsLeft > 0) {
+				// The host's game can take a while to come in, and it keeps coming in until it has, so how much of it has is what the player gets told.
+				s_WaitText = std::format("Getting {}'s game: {}%\nPress [Esc] to leave the game", s_PeerName, 100 * (s_BlobPartsDone.size() - s_BlobPartsLeft) / s_BlobPartsDone.size());
+			} else {
+				s_WaitText = std::format("Waiting for {}{}... {}\nPress [Esc] to leave the game", s_PeerName, isLoading ? " to load" : "", limitS - std::chrono::duration_cast<std::chrono::seconds>(silentFor).count());
+			}
 			if (s_WaitCallback) {
 				s_WaitCallback();
 			}
