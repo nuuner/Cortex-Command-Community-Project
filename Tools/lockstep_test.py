@@ -34,6 +34,7 @@ def main():
     parser.add_argument("--force-desync", type=int, metavar="UPDATE", help="have the joiner throw its simulation off at this sim update, for the two to find out and recover from")
     parser.add_argument("--input-burst", type=int, metavar="UPDATE", help="give the host a long wait's worth of input in this one sim update, as it gets after a wait: mouse movement in a row, gamepad stick movement, then mouse movement between wheel turns, which takes more than one packet to send")
     parser.add_argument("--fog", action="store_true", help="play with fog of war, which has the actors reveal the map with random sight rays")
+    parser.add_argument("--joiner-setting", action="append", default=[], metavar="'NAME = VALUE'", help="give the joiner this setting where the host keeps its own, as two players' machines can be set differently; can be given more than once")
     parser.add_argument("--windowed", action="store_true", help="run both with the game window, audio and real time pacing, instead of headless")
     parser.add_argument("--trace-dir", type=Path, help="where to keep the inputs and traces, instead of a temporary directory")
     parser.add_argument("--timeout", type=int, default=600, help="how many seconds the two can take before they are given up on (default: %(default)s)")
@@ -60,6 +61,12 @@ def main():
                 # Stable, so the lines of each update stay in the order they came in.
                 player_input.write_text("\n".join(sorted(lines, key=lambda line: int(line.split()[0]))) + "\n")
             write_test_settings(settings)
+            if name == "joiner" and options.joiner_setting:
+                names = {setting.split("=")[0].strip() for setting in options.joiner_setting}
+                lines = [line for line in settings.read_text().splitlines() if line.split("=")[0].strip() not in names]
+                # The first line is the class name, which the settings have to come after.
+                lines[1:1] = [f"\t{setting.strip()}" for setting in options.joiner_setting]
+                settings.write_text("\n".join(lines) + "\n")
             traces.append(trace)
             args = [exe, "-activity", *options.activity, "-sim-updates", str(options.updates), "-quit-when-over", "-input-replay", str(player_input), "-determinism-record", str(trace), *net_args]
             args += ["-net-latency", str(options.latency), "-net-loss", str(options.loss)] + (["-net-delay", str(options.delay)] if options.delay else [])
