@@ -1,15 +1,15 @@
 A test build of two-player LAN games for the Cortex Command Community Project. Only the Duel Activity is supported so far. Expect bugs.
 
-New in alpha 8:
+New in alpha 9:
 
-- Esc, or Start on a gamepad, backs out of the buy menu instead of pausing the game for both players.
-- You only hear your own game, not the other player's.
-- The camera stays still while the game is paused.
-- Fewer stalls and less waiting over slow connections, and fewer desyncs with fog of war and AI.
-- A lobby start no longer fails when one packet is lost.
-- On macOS and Linux, a crash closes the game instead of freezing it.
+- Fewer desyncs in matches with gold. In multiplayer, the buy menu doesn't use your saved loadouts or your buy menu settings, so it is the same for both players.
+- You no longer hear the other player's pie menu and inventory sounds.
+- Resyncing over a slow connection is faster, and the joining player sees how much of the host's game has arrived.
+- A resync that fails no longer leaves a save in your saved games.
 
-Alpha 8 only plays against alpha 8.
+Alpha 9 only plays against alpha 9.
+
+New in alpha 8: Esc or Start backs out of the buy menu instead of pausing, you only hear your own game, and the camera stays still while paused. Also fewer stalls over slow connections, fewer desyncs with fog of war and AI, and on macOS and Linux a crash closes the game instead of freezing it.
 
 Fixed in alpha 6: games over a slow connection froze or ended with "Lost the connection" after a long wait.
 
