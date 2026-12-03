@@ -141,6 +141,7 @@ namespace {
 	std::map<long long, std::vector<std::string>> s_InputLines[c_PlayerCount]; //!< The input of each player that is yet to be applied, by the simulation update it gets applied in.
 
 	std::map<long long, uint64_t> s_StateHashes[c_PlayerCount]; //!< The state hashes of each machine that haven't been compared yet, by simulation update.
+	std::map<long long, std::pair<uint64_t, uint32_t>> s_StateHashParts; //!< What this machine's state hashes that haven't been compared yet were made from: the objects' hash and the next random number. The two machines' logs tell which of those stopped matching.
 	std::deque<std::pair<long long, uint64_t>> s_LatestStateHashes; //!< The latest state hashes of this machine, which each message repeats.
 	long long s_LastComparedHashUpdate = 0; //!< The latest simulation update that state hashes have been compared for.
 	long long s_MatchedHashCount = 0; //!< How many state hashes have been compared and matched.
@@ -223,11 +224,16 @@ namespace {
 	}
 
 	/// Gets the hash of the simulation state that the machines compare.
-	uint64_t GetStateHash() {
+	/// @param parts Where to put what the hash is made from, the objects' hash and the next random number, if anywhere.
+	uint64_t GetStateHash(std::pair<uint64_t, uint32_t>* parts = nullptr) {
 		StateHasher hasher;
 		g_MovableMan.HashState(hasher);
 		// The objects can stay the same for a good while after the random numbers have stopped matching, so those are compared too.
-		hasher.Add(g_RandomGenerator.PeekNext());
+		uint32_t nextRandomNumber = g_RandomGenerator.PeekNext();
+		if (parts) {
+			*parts = {hasher.GetHash(), nextRandomNumber};
+		}
+		hasher.Add(nextRandomNumber);
 		return hasher.GetHash();
 	}
 
@@ -652,7 +658,7 @@ void NetLockstep::BeginSimUpdate() {
 	}
 
 	if (s_SimUpdate % c_HashInterval == 0) {
-		uint64_t stateHash = GetStateHash();
+		uint64_t stateHash = GetStateHash(&s_StateHashParts[s_SimUpdate]);
 		s_StateHashes[s_LocalPlayer][s_SimUpdate] = stateHash;
 		s_LatestStateHashes.emplace_back(s_SimUpdate, stateHash);
 		if (s_LatestStateHashes.size() > c_ResentHashCount) {
@@ -1246,6 +1252,7 @@ void NetLockstep::ForgetStateHashes() {
 	for (std::map<long long, uint64_t>& stateHashes: s_StateHashes) {
 		stateHashes.clear();
 	}
+	s_StateHashParts.clear();
 	s_LatestStateHashes.clear();
 	s_LastComparedHashUpdate = s_SimUpdate;
 }
@@ -1670,11 +1677,13 @@ void NetLockstep::CompareStateHashes(long long simUpdate) {
 	if (localHash->second == remoteHash->second) {
 		++s_MatchedHashCount;
 	} else if (!s_Desynced && !s_CorrectionIsWanted) {
-		s_Log << std::format("Lockstep: DESYNC! The machines stopped matching by update {}. This one has {:016x}, the other one has {:016x}.", simUpdate, localHash->second, remoteHash->second) << std::endl;
+		const std::pair<uint64_t, uint32_t>& parts = s_StateHashParts[simUpdate];
+		s_Log << std::format("Lockstep: DESYNC! The machines stopped matching by update {}. This one has {:016x} (objects {:016x}, random number {:08x}), the other one has {:016x}.", simUpdate, localHash->second, parts.first, parts.second, remoteHash->second) << std::endl;
 		s_CorrectionIsWanted = true;
 	}
 	// Hashes get repeated, and ones from before this update could still turn up, so those are done with as well.
 	s_LastComparedHashUpdate = std::max(s_LastComparedHashUpdate, simUpdate);
 	localHashes.erase(localHashes.begin(), localHashes.upper_bound(s_LastComparedHashUpdate));
+	s_StateHashParts.erase(s_StateHashParts.begin(), s_StateHashParts.upper_bound(s_LastComparedHashUpdate));
 	remoteHashes.erase(remoteHashes.begin(), remoteHashes.upper_bound(s_LastComparedHashUpdate));
 }
