@@ -50,6 +50,7 @@ long long NetLockstep::s_InputDelay = 3;
 bool NetLockstep::s_InputDelayIsFixed = false;
 int NetLockstep::s_ArtificialLatencyMS = 0;
 int NetLockstep::s_ArtificialLossPercent = 0;
+int NetLockstep::s_ReceiveBufferBytes = 0;
 bool NetLockstep::s_Active = false;
 bool NetLockstep::s_Desynced = false;
 int NetLockstep::s_LocalPlayer = 0;
@@ -78,6 +79,11 @@ namespace {
 
 	constexpr size_t c_BlobPartSize = 1000; //!< How much of something big each message carries, in bytes.
 	constexpr size_t c_MaxBlobSize = 64 * 1024 * 1024; //!< The biggest thing that the other machine is believed about, in bytes.
+	constexpr double c_FirstBlobPartsPerSecond = 4000.0; //!< How many parts of something big get sent each second to begin with.
+	constexpr double c_MinBlobPartsPerSecond = 250.0; //!< How few parts of something big get sent each second at the least, however few get through.
+	constexpr double c_MaxBlobPartsPerSecond = 16000.0; //!< How many parts of something big get sent each second at the most.
+	constexpr double c_MaxBlobBurst = 16.0; //!< How many parts of something big get sent at once at the most.
+	constexpr int c_SocketBufferBytes = 4 * 1024 * 1024; //!< How much the socket keeps of what is sent and of what comes in before it is taken, in bytes.
 	constexpr int c_MaxReloadCount = 10; //!< How many times the machines get rebuilt from the host's game before giving up on keeping them matching.
 	constexpr int c_CorrectionTimeoutS = 60; //!< How long correcting the other machine can take before it is given up on.
 	constexpr char c_DigestBlob = 'D'; //!< What the host's digest of its objects, for the other machine to find its differences by, starts with.
@@ -416,6 +422,9 @@ void NetLockstep::Connect() {
 	}
 	OpenLog(!s_HostPort.empty());
 	s_Socket = NetSocket::OpenUDP();
+	// A game being rebuilt keeps coming in while this machine draws, which is more than some systems keep by default.
+	NetSocket::Set(s_Socket, SO_SNDBUF, c_SocketBufferBytes);
+	NetSocket::Set(s_Socket, SO_RCVBUF, s_ReceiveBufferBytes > 0 ? s_ReceiveBufferBytes : c_SocketBufferBytes);
 	char buffer[2048];
 
 	if (!s_HostPort.empty()) {
@@ -1541,9 +1550,15 @@ bool NetLockstep::SendBlob(const std::string& blob) {
 	s_BlobPartsLeft = partCount;
 	std::vector<Clock::time_point> partLastSent(partCount);
 
-	// shortcut: the parts go out as fast as the other machine confirms them, without regard for how much the connection can take. Pace them once this takes long over real connections.
+	// The parts go out evenly and a few at a time, since most of a lot sent at once gets thrown away on the way or by the other machine.
+	double partsPerSecond = c_FirstBlobPartsPerSecond;
+	double partsToSend = 0.0;
+	bool partsWereLost = false;
+	size_t confirmedAtRateStart = 0;
 	auto sendStart = Clock::now();
 	auto lastProgressLog = sendStart;
+	auto lastSend = sendStart;
+	auto rateStart = sendStart;
 	while (s_BlobPartsLeft > 0) {
 		if (IsTimeToLogProgress(lastProgressLog)) {
 			s_Log << std::format("Lockstep: still sending {} KB to {}, {} of {} parts confirmed after {:.0f} s.", s_Blob.size() / 1024, s_PeerName, partCount - s_BlobPartsLeft, partCount, SecondsSince(sendStart)) << std::endl;
@@ -1554,15 +1569,27 @@ bool NetLockstep::SendBlob(const std::string& blob) {
 		// A part is sent again when the other machine has had the time to confirm it and hasn't.
 		double pingMS = s_PingSamplesMS.empty() ? 50.0 : *std::max_element(s_PingSamplesMS.begin(), s_PingSamplesMS.end());
 		auto resendAfter = std::chrono::milliseconds(static_cast<int>(pingMS * 2.0) + 50);
-		int sentCount = 0;
-		for (size_t part = 0; part < partCount && sentCount < 64; ++part) {
-			if (!s_BlobPartsDone[part] && Clock::now() - partLastSent[part] > resendAfter) {
+		auto now = Clock::now();
+		size_t confirmed = partCount - s_BlobPartsLeft;
+		// Once what was sent has had the time to be confirmed, the pace goes up if none of it had to be sent again, or down to a little over how much got through if some did. Over, so that parts lost along the way to no fault of the pace don't slow it down each time.
+		if (now - rateStart > resendAfter) {
+			double confirmedPerSecond = static_cast<double>(confirmed - confirmedAtRateStart) / std::chrono::duration<double>(now - rateStart).count();
+			partsPerSecond = std::clamp(partsWereLost ? confirmedPerSecond * 1.25 : partsPerSecond * 2.0, c_MinBlobPartsPerSecond, c_MaxBlobPartsPerSecond);
+			partsWereLost = false;
+			confirmedAtRateStart = confirmed;
+			rateStart = now;
+		}
+		partsToSend = std::min(partsToSend + partsPerSecond * std::chrono::duration<double>(now - lastSend).count(), c_MaxBlobBurst);
+		lastSend = now;
+		for (size_t part = 0; part < partCount && partsToSend >= 1.0; ++part) {
+			if (!s_BlobPartsDone[part] && now - partLastSent[part] > resendAfter) {
+				partsWereLost = partsWereLost || partLastSent[part] != Clock::time_point{};
 				SendToPeer(std::format("S {} {} {}\n", s_LastBlobID, part, s_Blob.size()) + s_Blob.substr(part * c_BlobPartSize, c_BlobPartSize));
-				partLastSent[part] = Clock::now();
-				++sentCount;
+				partLastSent[part] = now;
+				partsToSend -= 1.0;
 			}
 		}
-		NetSocket::WaitToReceive(s_Socket, 2);
+		NetSocket::WaitToReceive(s_Socket, 1);
 		Receive();
 	}
 	s_Blob.clear();

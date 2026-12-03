@@ -59,14 +59,19 @@ namespace RTE::NetSocket {
 		return opened;
 	}
 
+	/// Sets one of a socket's options that take a number, like SO_RCVBUF.
+	/// @param socketToSet The socket to set the option for.
+	/// @param option The option to set.
+	/// @param value What to set it to.
+	inline void Set(int socketToSet, int option, int value) {
+		// Windows takes the value as chars.
+		setsockopt(socketToSet, SOL_SOCKET, option, reinterpret_cast<const char*>(&value), sizeof(value));
+	}
+
 	/// Turns on one of a socket's options that are either on or off, like SO_BROADCAST.
 	/// @param socketToSet The socket to turn the option on for.
 	/// @param option The option to turn on.
-	inline void Enable(int socketToSet, int option) {
-		int enable = 1;
-		// Windows takes the value as chars.
-		setsockopt(socketToSet, SOL_SOCKET, option, reinterpret_cast<const char*>(&enable), sizeof(enable));
-	}
+	inline void Enable(int socketToSet, int option) { Set(socketToSet, option, 1); }
 
 	/// Closes a socket if it is open, and marks it closed.
 	/// @param socketToClose The socket to close. Set to -1.

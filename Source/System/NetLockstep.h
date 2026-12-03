@@ -45,6 +45,10 @@ namespace RTE {
 		/// @param lossPercent How many of each hundred messages to throw away.
 		static void SetArtificialLoss(int lossPercent) { s_ArtificialLossPercent = std::clamp(lossPercent, 0, 90); }
 
+		/// Sets how much this machine can have come in before it takes it, to try out how a machine that keeps less of it plays.
+		/// @param bytes How many bytes it can keep.
+		static void SetReceiveBuffer(int bytes) { s_ReceiveBufferBytes = std::max(0, bytes); }
+
 		/// Sets the host to rebuild both machines from its own game at a simulation update, as it does when the other machine can't be corrected with less. This is for testing that.
 		/// @param simUpdate The simulation update to do it at.
 		static void SetForcedResyncUpdate(long long simUpdate) { s_ForcedResyncUpdate = simUpdate; }
@@ -147,6 +151,7 @@ namespace RTE {
 		static bool s_InputDelayIsFixed; //!< Whether the input delay was set, and so isn't adapted to the connection.
 		static int s_ArtificialLatencyMS; //!< How long everything this machine sends is held back for, in milliseconds.
 		static int s_ArtificialLossPercent; //!< How many of each hundred messages this machine sends are thrown away.
+		static int s_ReceiveBufferBytes; //!< How many bytes of what comes in this machine can keep before taking it, or 0 for as many as it keeps by default.
 		static bool s_Active; //!< Whether lockstep is on.
 		static bool s_Desynced; //!< Whether the simulation states stopped matching.
 		static int s_LocalPlayer; //!< Which player this machine is.
