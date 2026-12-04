@@ -81,6 +81,10 @@ namespace RTE {
 		/// @return A pointer to Turret of this ACrab. Ownership is NOT transferred!
 		Turret* GetTurret() const { return m_pTurret; }
 
+		/// Gets how far the view looked ahead along the aim on the last update, for drawing.
+		/// @return The look-ahead from this ACrab's position.
+		const Vector& GetAimSight() const { return m_AimSight; }
+
 		/// Sets the Turret for this ACrab. Ownership IS transferred!
 		/// @param newTurret The new Turret to use.
 		void SetTurret(Turret* newTurret);
@@ -323,6 +327,7 @@ namespace RTE {
 		float m_AimRangeLowerLimit;
 		// Whether mouse input should be locked to the aim range, or whether we can "wander" out. For static emplacements like turrets, this is good, but for moving things it's a bit sticky.
 		bool m_LockMouseAimInput;
+		Vector m_AimSight; //!< How far the view looked ahead along the aim on the last update. Only drawing reads it, so it isn't saved, copied or hashed.
 
 		// AI States
 		enum DeviceHandlingState {

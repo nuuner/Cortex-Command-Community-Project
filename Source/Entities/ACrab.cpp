@@ -15,6 +15,7 @@
 #include "FrameMan.h"
 #include "UInputMan.h"
 #include "PieMenu.h"
+#include "InstantAim.h"
 
 #include "GUI.h"
 #include "AllegroBitmap.h"
@@ -35,6 +36,7 @@ ACrab::~ACrab() {
 
 void ACrab::Clear() {
 	m_pTurret = 0;
+	m_AimSight.Reset();
 	m_pLFGLeg = 0;
 	m_pLBGLeg = 0;
 	m_pRFGLeg = 0;
@@ -1232,6 +1234,7 @@ void ACrab::Update() {
 
 	// Rotate the aiming spot vector and add it to the view point
 	aimSight *= aimMatrix;
+	m_AimSight = aimSight;
 	m_ViewPoint = m_Pos.GetFloored() + aimSight;
 
 	// Add velocity also so the viewpoint moves ahead at high speeds
@@ -1294,6 +1297,7 @@ void ACrab::Update() {
 }
 
 void ACrab::Draw(BITMAP* pTargetBitmap, const Vector& targetPos, DrawMode mode, bool onlyPhysical) const {
+	InstantAim::Scope turn(*this, mode == g_DrawColor && !onlyPhysical);
 	Actor::Draw(pTargetBitmap, targetPos, mode, onlyPhysical);
 
 	if (mode == g_DrawColor && !onlyPhysical && g_SettingsMan.DrawHandAndFootGroupVisualizations()) {
@@ -1333,6 +1337,7 @@ void ACrab::DrawHUD(BITMAP* pTargetBitmap, const Vector& targetPos, int whichScr
 	// Player AI drawing
 
 	if ((m_Controller.IsState(AIM_SHARP) || (m_Controller.IsPlayerControlled() && !m_Controller.IsState(PIE_MENU_ACTIVE))) && m_pTurret && m_pTurret->IsAttached() && m_pTurret->HasMountedDevice()) {
+		InstantAim::Scope turn(*this, true);
 		m_pTurret->GetFirstMountedDevice()->DrawHUD(pTargetBitmap, targetPos, whichScreen, m_Controller.IsState(AIM_SHARP) && m_Controller.IsPlayerControlled());
 	}
 	//////////////////////////////////////

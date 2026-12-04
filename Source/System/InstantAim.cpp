@@ -1,9 +1,11 @@
 #include "InstantAim.h"
 
 #include "ActivityMan.h"
+#include "ACrab.h"
 #include "AHuman.h"
 #include "Arm.h"
 #include "ThrownDevice.h"
+#include "Turret.h"
 #include "UInputMan.h"
 
 #include "Constants.h"
@@ -27,9 +29,10 @@ float InstantAim::s_KeptTurn = 0;
 float InstantAim::s_LargestTurn = 0;
 Vector InstantAim::s_CameraShift;
 int InstantAim::s_CameraScreen = -1;
-thread_local std::array<InstantAim::TurnedArm, 2> InstantAim::t_TurnedArms;
+thread_local InstantAim::TurnedParts InstantAim::t_TurnedParts;
 
-float InstantAim::GetTurn(float simAimAngle, const Vector& instantAim, bool hFlipped, float aimRange) {
+/// GetTurn's turn, with the aim angle kept between two limits.
+static float GetTurnWithin(float simAimAngle, const Vector& instantAim, bool hFlipped, float upperLimit, float lowerLimit) {
 	if (!instantAim.MagnitudeIsGreaterThan(c_AimDeadZone)) {
 		return 0;
 	}
@@ -44,8 +47,18 @@ float InstantAim::GetTurn(float simAimAngle, const Vector& instantAim, bool hFli
 		aim.m_X = -aim.m_X;
 	}
 	float aimAngle = (hFlipped ? c_PI : 0) + aim.GetAbsRadAngle() * flipFactor;
-	Clamp(aimAngle, aimRange, -aimRange);
+	Clamp(aimAngle, upperLimit, lowerLimit);
 	return (aimAngle - simAimAngle) * flipFactor;
+}
+
+float InstantAim::GetTurn(float simAimAngle, const Vector& instantAim, bool hFlipped, float aimRange) {
+	return GetTurnWithin(simAimAngle, instantAim, hFlipped, aimRange, -aimRange);
+}
+
+float InstantAim::GetCrabTurn(float simAimAngle, const Vector& instantAim, bool hFlipped, float rotAngle, float aimRangeUpperLimit, float aimRangeLowerLimit) {
+	float upperLimit = hFlipped ? aimRangeUpperLimit - rotAngle : aimRangeUpperLimit + rotAngle;
+	float lowerLimit = hFlipped ? -aimRangeLowerLimit - rotAngle : -aimRangeLowerLimit + rotAngle;
+	return GetTurnWithin(simAimAngle, instantAim, hFlipped, upperLimit, lowerLimit);
 }
 
 Vector InstantAim::GetHeadedAim(const Vector& simAim, const std::vector<Vector>& pendingAims) {
@@ -87,6 +100,29 @@ bool InstantAim::CheckTurns() {
 			allPassed = false;
 		}
 	}
+	struct CrabCase {
+		char name;
+		bool hFlipped;
+		float rotAngle;
+		Vector instantAim;
+		float expected;
+	};
+	// Limits of 0.5 up and 0.3 down, from an aim straight ahead.
+	const CrabCase crabCases[] = {
+	    {'p', false, 0, Vector(1, -1), 0.5F},
+	    // The body tilted up takes the lower limit up with it.
+	    {'q', false, 0.2F, Vector(1, 1), -0.1F},
+	    // Facing left, a body tilted the same way lowers the upper limit.
+	    {'r', true, 0.2F, Vector(-1, -1), -0.3F},
+	    {'s', false, 0.2F, Vector(1, -0.2F), std::atan(0.2F)},
+	};
+	for (const CrabCase& check: crabCases) {
+		float turn = GetCrabTurn(0, check.instantAim, check.hFlipped, check.rotAngle, 0.5F, 0.3F);
+		if (std::abs(turn - check.expected) > 1e-4F) {
+			std::cerr << std::format("Instant aim case {}: expected {:.4f}, got {:.4f}.", check.name, check.expected, turn) << std::endl;
+			allPassed = false;
+		}
+	}
 	struct HeadedCase {
 		char name;
 		std::vector<Vector> pendingAims;
@@ -121,23 +157,37 @@ void InstantAim::Prepare() {
 		return;
 	}
 	int player = NetLockstep::GetLocalPlayer();
-	AHuman* actor = dynamic_cast<AHuman*>(activity->GetControlledActor(player));
-	if (!actor) {
+	Actor* actor = activity->GetControlledActor(player);
+	const AHuman* human = dynamic_cast<AHuman*>(actor);
+	const ACrab* crab = dynamic_cast<ACrab*>(actor);
+	if (!human && !crab) {
 		return;
 	}
 	const Controller* controller = actor->GetController();
-	const HeldDevice* heldDevice = actor->GetFGArm() ? actor->GetFGArm()->GetHeldDevice() : nullptr;
-	// Only an aimed gun is drawn ahead. Throwing, the pie menu and reloading draw the arms in their own ways, which the simulation's aim goes with. Throwing is ruled out with the ThrownDevice, as only those are thrown.
-	if (!controller->IsPlayerControlled() || controller->GetPlayer() != player || !(controller->IsMouseControlled() || controller->IsGamepadControlled()) || controller->IsState(PIE_MENU_ACTIVE) ||
-	    actor->GetStatus() == Actor::INACTIVE || !heldDevice || dynamic_cast<const ThrownDevice*>(heldDevice) || heldDevice->IsReloading()) {
+	if (!controller->IsPlayerControlled() || controller->GetPlayer() != player || !(controller->IsMouseControlled() || controller->IsGamepadControlled()) || controller->IsState(PIE_MENU_ACTIVE) || actor->GetStatus() == Actor::INACTIVE) {
 		return;
 	}
+	Vector instantAim = g_UInputMan.InstantAnalogAimValues(player);
+	if (human) {
+		const HeldDevice* heldDevice = human->GetFGArm() ? human->GetFGArm()->GetHeldDevice() : nullptr;
+		// Only an aimed gun is drawn ahead. Throwing, the pie menu and reloading draw the arms in their own ways, which the simulation's aim goes with. Throwing is ruled out with the ThrownDevice, as only those are thrown.
+		if (!heldDevice || dynamic_cast<const ThrownDevice*>(heldDevice) || heldDevice->IsReloading()) {
+			return;
+		}
+		s_KeptTurn = GetTurn(human->GetAimAngle(false), instantAim, human->IsHFlipped(), human->GetAimRange());
+	} else {
+		// A turret's guns follow its aim whatever they do, reloading included.
+		if (!crab->GetTurret() || !crab->GetTurret()->IsAttached() || !crab->GetTurret()->HasMountedDevice()) {
+			return;
+		}
+		s_KeptTurn = GetCrabTurn(crab->GetAimAngle(false), instantAim, crab->IsHFlipped(), crab->GetRotAngle(), crab->GetAimRangeUpperLimit(), crab->GetAimRangeLowerLimit());
+	}
 	s_KeptUniqueID = actor->GetUniqueID();
-	s_KeptTurn = GetTurn(actor->GetAimAngle(false), g_UInputMan.InstantAnalogAimValues(player), actor->IsHFlipped(), actor->GetAimRange());
 	s_LargestTurn = std::max(s_LargestTurn, std::abs(s_KeptTurn));
 	// The view looks ahead along the aim, so it turns with it. Not while the player is picking an actor or the like, when the view is elsewhere.
 	if (s_KeptTurn != 0 && activity->GetViewState(player) == Activity::ViewState::Normal) {
-		s_CameraShift = actor->GetAimSight().GetRadRotatedCopy(s_KeptTurn) - actor->GetAimSight();
+		const Vector& aimSight = human ? human->GetAimSight() : crab->GetAimSight();
+		s_CameraShift = aimSight.GetRadRotatedCopy(s_KeptTurn) - aimSight;
 		s_CameraScreen = activity->ScreenOfPlayer(player);
 	}
 }
@@ -157,49 +207,65 @@ float InstantAim::TakeLargestTurn() {
 }
 
 InstantAim::Scope::Scope(const AHuman& actor, bool active) :
-    m_Set(false), m_Previous(t_TurnedArms) {
+    m_Set(false), m_Previous(t_TurnedParts) {
 	float turn = active ? GetKeptTurn(actor.GetUniqueID()) : 0;
 	if (turn == 0) {
 		return;
 	}
 	m_Set = true;
-	t_TurnedArms = {};
+	t_TurnedParts = {};
 	const Arm* fgArm = actor.GetFGArm();
 	if (fgArm) {
-		t_TurnedArms[0] = {fgArm, fgArm->GetJointPos(), turn, fgArm->GetJointPos(), turn};
+		t_TurnedParts[0] = {fgArm, fgArm->GetJointPos(), turn, fgArm->GetJointPos(), turn};
 	}
 	if (const Arm* bgArm = actor.GetBGArm()) {
 		if (bgArm->GetHeldDevice()) {
-			t_TurnedArms[1] = {bgArm, bgArm->GetJointPos(), turn, bgArm->GetJointPos(), turn};
+			t_TurnedParts[1] = {bgArm, bgArm->GetJointPos(), turn, bgArm->GetJointPos(), turn};
 		} else if (fgArm && fgArm->GetHeldDevice() && bgArm->GetHeldDeviceThisArmIsTryingToSupport() == fgArm->GetHeldDevice()) {
 			// The back hand stays on the gun as it turns about the front shoulder, and the back arm points at where the hand went.
 			Vector handOffset = g_SceneMan.ShortestDistance(fgArm->GetJointPos(), bgArm->GetHandPos(), g_SceneMan.SceneWrapsX());
 			Vector fromBGJoint = g_SceneMan.ShortestDistance(bgArm->GetJointPos(), bgArm->GetHandPos(), g_SceneMan.SceneWrapsX());
 			Vector turnedFromBGJoint = fromBGJoint + handOffset.GetRadRotatedCopy(turn) - handOffset;
 			float armTurn = NormalizeAngleBetweenNegativePIAndPI(turnedFromBGJoint.GetAbsRadAngle() - fromBGJoint.GetAbsRadAngle());
-			t_TurnedArms[1] = {bgArm, bgArm->GetJointPos(), armTurn, fgArm->GetJointPos(), turn};
+			t_TurnedParts[1] = {bgArm, bgArm->GetJointPos(), armTurn, fgArm->GetJointPos(), turn};
 		}
+	}
+}
+
+InstantAim::Scope::Scope(const ACrab& actor, bool active) :
+    m_Set(false), m_Previous(t_TurnedParts) {
+	float turn = active ? GetKeptTurn(actor.GetUniqueID()) : 0;
+	const Turret* turret = actor.GetTurret();
+	if (turn == 0 || !turret || !turret->IsAttached()) {
+		return;
+	}
+	m_Set = true;
+	t_TurnedParts = {};
+	// Each gun turns about where it is mounted, as the turret aims it.
+	const std::vector<HeldDevice*>& mountedDevices = turret->GetMountedDevices();
+	for (size_t i = 0; i < std::min(mountedDevices.size(), t_TurnedParts.size()); ++i) {
+		t_TurnedParts[i] = {mountedDevices[i], mountedDevices[i]->GetJointPos(), turn};
 	}
 }
 
 InstantAim::Scope::~Scope() {
 	if (m_Set) {
-		t_TurnedArms = m_Previous;
+		t_TurnedParts = m_Previous;
 	}
 }
 
 void InstantAim::Turn(const MovableObject* object, Vector& point, float* rotation) {
-	if (!t_TurnedArms[0].arm && !t_TurnedArms[1].arm) {
+	if (std::none_of(t_TurnedParts.begin(), t_TurnedParts.end(), [](const TurnedPart& turnedPart) { return turnedPart.part; })) {
 		return;
 	}
 	for (const MovableObject* part = object; part; part = part->GetParent()) {
-		for (const TurnedArm& turnedArm: t_TurnedArms) {
-			if (turnedArm.arm && part == turnedArm.arm) {
+		for (const TurnedPart& turnedPart: t_TurnedParts) {
+			if (turnedPart.part && part == turnedPart.part) {
 				// Moved by how much the offset from the pivot turns, so that the point stays on its own side of a wrapping scene's seam.
-				Vector offset = g_SceneMan.ShortestDistance(turnedArm.pivot, point, g_SceneMan.SceneWrapsX());
-				point += offset.GetRadRotatedCopy(turnedArm.turn) - offset;
+				Vector offset = g_SceneMan.ShortestDistance(turnedPart.pivot, point, g_SceneMan.SceneWrapsX());
+				point += offset.GetRadRotatedCopy(turnedPart.turn) - offset;
 				if (rotation) {
-					*rotation += turnedArm.turn;
+					*rotation += turnedPart.turn;
 				}
 				return;
 			}
@@ -208,10 +274,10 @@ void InstantAim::Turn(const MovableObject* object, Vector& point, float* rotatio
 }
 
 void InstantAim::TurnHand(const Arm* arm, Vector& handPos) {
-	for (const TurnedArm& turnedArm: t_TurnedArms) {
-		if (turnedArm.arm && arm == turnedArm.arm) {
-			Vector offset = g_SceneMan.ShortestDistance(turnedArm.handPivot, handPos, g_SceneMan.SceneWrapsX());
-			handPos += offset.GetRadRotatedCopy(turnedArm.handTurn) - offset;
+	for (const TurnedPart& turnedPart: t_TurnedParts) {
+		if (turnedPart.part && arm == turnedPart.part) {
+			Vector offset = g_SceneMan.ShortestDistance(turnedPart.handPivot, handPos, g_SceneMan.SceneWrapsX());
+			handPos += offset.GetRadRotatedCopy(turnedPart.handTurn) - offset;
 			return;
 		}
 	}
