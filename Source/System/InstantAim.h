@@ -37,8 +37,9 @@ namespace RTE {
 		/// @param instantAim The analog aim the player has given, with y pointing down.
 		/// @param hFlipped Whether the actor faces left.
 		/// @param aimRange How far the actor's aim can go up or down.
+		/// @param lookTurn Set to the turn for the head, which looks along the aim. That is the gun's, except while the actor is still to turn around, when it is the one the head will have once it has.
 		/// @return The turn in radians on screen, counter-clockwise being positive as with Vector::RadRotate. 0 when the instant aim is inside the dead zone.
-		static float GetTurn(float simAimAngle, const Vector& instantAim, bool hFlipped, float aimRange);
+		static float GetTurn(float simAimAngle, const Vector& instantAim, bool hFlipped, float aimRange, float* lookTurn = nullptr);
 
 		/// Works out how far an ACrab's aim still has to turn, the way ACrab::PreControllerUpdate turns analog aim into its aim angle: like an AHuman's, but within limits that turn with its body.
 		/// @param simAimAngle The simulation's aim angle, not adjusted for flipping.
@@ -119,6 +120,7 @@ namespace RTE {
 
 		static int64_t s_KeptUniqueID; //!< The unique ID of the actor the kept turn was worked out for. Only the ID is kept, as the actor can be gone by the next frame.
 		static float s_KeptTurn; //!< The turn worked out on the last drawn update.
+		static float s_KeptLookTurn; //!< The head's turn worked out with it, for the same actor.
 		static Vector s_CameraShift; //!< How far the local player's view is shifted, worked out with the kept turn.
 		static int s_CameraScreen; //!< The screen the camera shift is for, or -1 when there is none.
 		static float s_LargestTurn; //!< The largest absolute turn kept since TakeLargestTurn was last called.

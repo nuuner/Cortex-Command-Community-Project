@@ -26,13 +26,17 @@ static constexpr float c_AimDeadZone = 0.1F;
 
 int64_t InstantAim::s_KeptUniqueID = 0;
 float InstantAim::s_KeptTurn = 0;
+float InstantAim::s_KeptLookTurn = 0;
 float InstantAim::s_LargestTurn = 0;
 Vector InstantAim::s_CameraShift;
 int InstantAim::s_CameraScreen = -1;
 thread_local InstantAim::TurnedParts InstantAim::t_TurnedParts;
 
-/// GetTurn's turn, with the aim angle kept between two limits.
-static float GetTurnWithin(float simAimAngle, const Vector& instantAim, bool hFlipped, float upperLimit, float lowerLimit) {
+/// GetTurn's turns, with the aim angle kept between two limits.
+static float GetTurnWithin(float simAimAngle, const Vector& instantAim, bool hFlipped, float upperLimit, float lowerLimit, float* lookTurn = nullptr) {
+	if (lookTurn) {
+		*lookTurn = 0;
+	}
 	if (!instantAim.MagnitudeIsGreaterThan(c_AimDeadZone)) {
 		return 0;
 	}
@@ -42,17 +46,27 @@ static float GetTurnWithin(float simAimAngle, const Vector& instantAim, bool hFl
 	if (aim.m_X == 0) {
 		aim.m_X += 0.01F * flipFactor;
 	}
-	// AHuman::Update turns the actor around when the aim is behind it. Drawing can't, so an aim behind is drawn as it will be once the simulation has, mirrored to the front. Unlike stopping at an edge of the range, that doesn't flip between the top and the bottom when the aim is straight behind.
-	if (aim.m_X * flipFactor < 0) {
+	// AHuman::Update turns the actor around when the aim is behind it. Drawing can't, so an aim behind is worked out as it will be once the simulation has, mirrored to the front. Unlike stopping at an edge of the range, that doesn't flip between the top and the bottom when the aim is straight behind.
+	bool turnsAround = aim.m_X * flipFactor < 0;
+	if (turnsAround) {
 		aim.m_X = -aim.m_X;
 	}
 	float aimAngle = (hFlipped ? c_PI : 0) + aim.GetAbsRadAngle() * flipFactor;
 	Clamp(aimAngle, upperLimit, lowerLimit);
-	return (aimAngle - simAimAngle) * flipFactor;
+	float turn = (aimAngle - simAimAngle) * flipFactor;
+	if (lookTurn) {
+		*lookTurn = turn;
+	}
+	if (turnsAround) {
+		// The gun is mirrored back, reaching behind from the side the actor still faces, so that it points the way it will once the actor has turned around. Drawn mirrored to the front, it would swing against the aim until then.
+		float simScreenAngle = hFlipped ? c_PI - simAimAngle : simAimAngle;
+		turn = NormalizeAngleBetweenNegativePIAndPI(c_PI - 2 * simScreenAngle - turn);
+	}
+	return turn;
 }
 
-float InstantAim::GetTurn(float simAimAngle, const Vector& instantAim, bool hFlipped, float aimRange) {
-	return GetTurnWithin(simAimAngle, instantAim, hFlipped, aimRange, -aimRange);
+float InstantAim::GetTurn(float simAimAngle, const Vector& instantAim, bool hFlipped, float aimRange, float* lookTurn) {
+	return GetTurnWithin(simAimAngle, instantAim, hFlipped, aimRange, -aimRange, lookTurn);
 }
 
 float InstantAim::GetCrabTurn(float simAimAngle, const Vector& instantAim, bool hFlipped, float rotAngle, float aimRangeUpperLimit, float aimRangeLowerLimit) {
@@ -77,26 +91,31 @@ bool InstantAim::CheckTurns() {
 		float simAimAngle;
 		Vector instantAim;
 		float expected;
+		float expectedLook;
 	};
 	const Case cases[] = {
-	    {'a', false, 0, Vector(1, -1), c_PI / 4},
-	    {'b', true, 0, Vector(-1, -1), -c_PI / 4},
-	    {'c', false, 0.5F, Vector(1, 0), -0.5F},
-	    // Behind the actor, the aim is drawn as it will be once the simulation turns the actor around.
-	    {'d', false, 0, Vector(-1, 1), -c_PI / 4},
-	    {'e', false, 0, Vector(-1, -1), c_PI / 4},
-	    {'f', true, 0, Vector(1, 1), c_PI / 4},
-	    {'g', false, 0, Vector(0.05F, 0), 0},
-	    {'h', false, 0, Vector(0, -1), 1.4F},
-	    // A hand shaking about straight behind mustn't flip the drawn gun between the top and the bottom of its range.
-	    {'i', false, 0, Vector(-1, 0.01F), -0.01F},
-	    {'j', false, 0, Vector(-1, -0.01F), 0.01F},
+	    {'a', false, 0, Vector(1, -1), c_PI / 4, c_PI / 4},
+	    {'b', true, 0, Vector(-1, -1), -c_PI / 4, -c_PI / 4},
+	    {'c', false, 0.5F, Vector(1, 0), -0.5F, -0.5F},
+	    // Behind the actor, the gun is drawn reaching back to where it will point once the simulation turns the actor around, and the head looks as it will then, mirrored to the front.
+	    {'d', false, 0, Vector(-1, 1), -3 * c_PI / 4, -c_PI / 4},
+	    {'e', false, 0, Vector(-1, -1), 3 * c_PI / 4, c_PI / 4},
+	    {'f', true, 0, Vector(1, 1), 3 * c_PI / 4, c_PI / 4},
+	    {'u', false, 0.5F, Vector(-1, -1), 3 * c_PI / 4 - 0.5F, c_PI / 4 - 0.5F},
+	    // Within the range it will have facing the other way.
+	    {'v', false, 0, Vector(-0.1F, -1), c_PI - 1.4F, 1.4F},
+	    {'g', false, 0, Vector(0.05F, 0), 0, 0},
+	    {'h', false, 0, Vector(0, -1), 1.4F, 1.4F},
+	    // A hand shaking about straight behind turns the gun half a turn one way or the other, which draws it the same, and keeps the head from flipping between looking up and down.
+	    {'i', false, 0, Vector(-1, 0.01F), 0.01F - c_PI, -0.01F},
+	    {'j', false, 0, Vector(-1, -0.01F), c_PI - 0.01F, 0.01F},
 	};
 	bool allPassed = true;
 	for (const Case& check: cases) {
-		float turn = GetTurn(check.simAimAngle, check.instantAim, check.hFlipped, 1.4F);
-		if (std::abs(turn - check.expected) > 1e-4F) {
-			std::cerr << std::format("Instant aim case {}: expected {:.4f}, got {:.4f}.", check.name, check.expected, turn) << std::endl;
+		float look = 0;
+		float turn = GetTurn(check.simAimAngle, check.instantAim, check.hFlipped, 1.4F, &look);
+		if (std::abs(turn - check.expected) > 1e-4F || std::abs(look - check.expectedLook) > 1e-4F) {
+			std::cerr << std::format("Instant aim case {}: expected {:.4f} looking {:.4f}, got {:.4f} looking {:.4f}.", check.name, check.expected, check.expectedLook, turn, look) << std::endl;
 			allPassed = false;
 		}
 	}
@@ -115,6 +134,8 @@ bool InstantAim::CheckTurns() {
 	    // Facing left, a body tilted the same way lowers the upper limit.
 	    {'r', true, 0.2F, Vector(-1, -1), -0.3F},
 	    {'s', false, 0.2F, Vector(1, -0.2F), std::atan(0.2F)},
+	    // Behind, within the limits it has before turning around, which ACrab::PreControllerUpdate keeps for that update.
+	    {'t', false, 0.2F, Vector(-1, -1), c_PI - 0.7F},
 	};
 	for (const CrabCase& check: crabCases) {
 		float turn = GetCrabTurn(0, check.instantAim, check.hFlipped, check.rotAngle, 0.5F, 0.3F);
@@ -148,6 +169,7 @@ bool InstantAim::CheckTurns() {
 void InstantAim::Prepare() {
 	s_KeptUniqueID = 0;
 	s_KeptTurn = 0;
+	s_KeptLookTurn = 0;
 	s_CameraShift.Reset();
 	s_CameraScreen = -1;
 	InstantInput::Prepare();
@@ -174,7 +196,7 @@ void InstantAim::Prepare() {
 		if (!heldDevice || dynamic_cast<const ThrownDevice*>(heldDevice) || heldDevice->IsReloading()) {
 			return;
 		}
-		s_KeptTurn = GetTurn(human->GetAimAngle(false), instantAim, human->IsHFlipped(), human->GetAimRange());
+		s_KeptTurn = GetTurn(human->GetAimAngle(false), instantAim, human->IsHFlipped(), human->GetAimRange(), &s_KeptLookTurn);
 	} else {
 		// A turret's guns follow its aim whatever they do, reloading included.
 		if (!crab->GetTurret() || !crab->GetTurret()->IsAttached() || !crab->GetTurret()->HasMountedDevice()) {
@@ -232,7 +254,7 @@ InstantAim::Scope::Scope(const AHuman& actor, bool active) :
 	}
 	// The head looks along part of the aim, as AHuman::Update turns it, only while the actor stands upright.
 	if (const Attachable* head = actor.GetHead(); head && actor.GetStatus() == Actor::STABLE && std::abs(actor.GetRotAngle()) < c_HalfPI + c_QuarterPI) {
-		t_TurnedParts[2] = {head, head->GetJointPos(), turn * actor.GetLookToAimRatio()};
+		t_TurnedParts[2] = {head, head->GetJointPos(), s_KeptLookTurn * actor.GetLookToAimRatio()};
 	}
 }
 
