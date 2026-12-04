@@ -170,6 +170,9 @@ namespace RTE {
 		/// @return Whether the pending input opens and works the menu.
 		static bool PieMenuTakesInput(Controller::InputMode inputMode, bool disabled);
 
+		/// Forgets what is kept from frame to frame, so that nothing of a game is carried into the next one, whose actors can have the same unique IDs.
+		static void ForgetGame();
+
 		/// Works out what to draw ahead for the local player. Can be called more than once a frame, and each call starts over.
 		static void Prepare();
 

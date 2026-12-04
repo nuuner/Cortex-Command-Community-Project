@@ -828,6 +828,11 @@ void InstantInput::PreparePieMenus(const GameActivity* activity, int player, con
 	}
 }
 
+void InstantInput::ForgetGame() {
+	ForgetPieMenu();
+	ForgetRing();
+}
+
 void InstantInput::ForgetPieMenu() {
 	delete s_PieCopy;
 	s_PieCopy = nullptr;
@@ -1245,6 +1250,18 @@ bool InstantInput::Check() {
 	// A Lua lock or the buy menu hands the actor to the AI, which opens no menu from the player's input.
 	expectTakesInput("pie-ai", Controller::CIM_AI, false, false);
 	expectTakesInput("pie-disabled", Controller::CIM_PLAYER, true, false);
+
+	// A game that ended while a closing or the carousel was still to play leaves nothing for the next one.
+	s_PieActorID = 7;
+	s_PieOpenUpdate = 90;
+	s_PieCloseUpdate = 100;
+	s_CarouselUpdate = 100;
+	s_RingCopyActorID = 8;
+	ForgetGame();
+	if (s_PieActorID != 0 || s_PieOpenUpdate != -1 || s_PieCloseUpdate != -1 || s_CarouselUpdate != -1 || s_RingCopyActorID != 0) {
+		std::cerr << "Instant input case forget-game: expected nothing kept from the last game." << std::endl;
+		allPassed = false;
+	}
 
 	updates = updatesOf(3);
 	updates[0].MousePosition = Vector(10, 20);

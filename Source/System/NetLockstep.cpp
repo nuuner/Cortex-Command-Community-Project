@@ -17,6 +17,7 @@
 #include "InputRecorder.h"
 #include "InputScheme.h"
 #include "InstantAim.h"
+#include "InstantInput.h"
 #include "NetLobby.h"
 #include "UInputMan.h"
 #include "RTETools.h"
@@ -1074,6 +1075,7 @@ void NetLockstep::PrepareGameStart() {
 
 		// Whatever is left of a game before this one is forgotten.
 		StartEpoch(0);
+		InstantInput::ForgetGame();
 		s_PeerIsGone = false;
 		s_SendWasRefused = false;
 		s_Paused = false;
