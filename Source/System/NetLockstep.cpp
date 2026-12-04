@@ -861,27 +861,34 @@ std::vector<std::pair<float, float>> NetLockstep::GetPendingLocalMouseMotion() {
 	return motions;
 }
 
-std::optional<int> NetLockstep::GetLatestPendingLocalAxis(SDL_JoystickID joystick, int axis) {
-	std::optional<int> latest;
+std::vector<std::pair<std::optional<int>, std::optional<int>>> NetLockstep::GetPendingLocalStickMotion(SDL_JoystickID joystick, int axisX, int axisY) {
+	std::vector<std::pair<std::optional<int>, std::optional<int>>> motions;
 	if (!s_Active) {
-		return latest;
+		return motions;
 	}
-	auto findLatest = [&](const std::vector<std::string>& lines) {
+	auto findLast = [&](const std::vector<std::string>& lines) {
+		std::pair<std::optional<int>, std::optional<int>> motion;
 		for (const std::string& line: lines) {
 			unsigned int lineJoystick = 0;
-			int lineAxis = 0;
+			int axis = 0;
 			int value = 0;
 			// See InputRecorder::EventToLine: the joystick, the axis and where it is.
-			if (std::sscanf(line.c_str(), "j a %u %d %d", &lineJoystick, &lineAxis, &value) == 3 && lineJoystick == joystick && lineAxis == axis) {
-				latest = value;
+			if (std::sscanf(line.c_str(), "j a %u %d %d", &lineJoystick, &axis, &value) == 3 && lineJoystick == joystick) {
+				if (axis == axisX) {
+					motion.first = value;
+				} else if (axis == axisY) {
+					motion.second = value;
+				}
 			}
 		}
+		motions.emplace_back(motion);
 	};
 	for (const auto& [simUpdate, lines]: s_InputLines[s_LocalPlayer]) {
-		findLatest(lines);
+		findLast(lines);
 	}
-	findLatest(s_PendingLines);
-	return latest;
+	// What came in since the last update goes to an update after all of those.
+	findLast(s_PendingLines);
+	return motions;
 }
 
 std::string NetLockstep::AdaptInputDelay() {

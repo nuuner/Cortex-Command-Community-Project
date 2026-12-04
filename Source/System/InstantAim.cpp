@@ -18,6 +18,9 @@
 
 using namespace RTE;
 
+// The same as AHuman::Update's, inside which the aim is left as it was.
+static constexpr float c_AimDeadZone = 0.1F;
+
 int64_t InstantAim::s_KeptUniqueID = 0;
 float InstantAim::s_KeptTurn = 0;
 float InstantAim::s_LargestTurn = 0;
@@ -26,7 +29,7 @@ int InstantAim::s_CameraScreen = -1;
 thread_local std::array<InstantAim::TurnedArm, 2> InstantAim::t_TurnedArms;
 
 float InstantAim::GetTurn(float simAimAngle, const Vector& instantAim, bool hFlipped, float aimRange) {
-	if (!instantAim.MagnitudeIsGreaterThan(0.1F)) {
+	if (!instantAim.MagnitudeIsGreaterThan(c_AimDeadZone)) {
 		return 0;
 	}
 	float flipFactor = hFlipped ? -1.0F : 1.0F;
@@ -35,10 +38,22 @@ float InstantAim::GetTurn(float simAimAngle, const Vector& instantAim, bool hFli
 	if (aim.m_X == 0) {
 		aim.m_X += 0.01F * flipFactor;
 	}
-	// AHuman::Update turns the actor around when the aim is behind it. Drawing can't, so the aim stops at the edge of the range until the simulation does.
-	float aimAngle = NormalizeAngleBetweenNegativePIAndPI((hFlipped ? c_PI : 0) + aim.GetAbsRadAngle() * flipFactor);
+	// AHuman::Update turns the actor around when the aim is behind it. Drawing can't, so an aim behind is drawn as it will be once the simulation has, mirrored to the front. Unlike stopping at an edge of the range, that doesn't flip between the top and the bottom when the aim is straight behind.
+	if (aim.m_X * flipFactor < 0) {
+		aim.m_X = -aim.m_X;
+	}
+	float aimAngle = (hFlipped ? c_PI : 0) + aim.GetAbsRadAngle() * flipFactor;
 	Clamp(aimAngle, aimRange, -aimRange);
 	return (aimAngle - simAimAngle) * flipFactor;
+}
+
+Vector InstantAim::GetHeadedAim(const Vector& simAim, const std::vector<Vector>& pendingAims) {
+	for (auto pendingAim = pendingAims.rbegin(); pendingAim != pendingAims.rend(); ++pendingAim) {
+		if (pendingAim->MagnitudeIsGreaterThan(c_AimDeadZone)) {
+			return *pendingAim;
+		}
+	}
+	return simAim;
 }
 
 bool InstantAim::CheckTurns() {
@@ -53,17 +68,40 @@ bool InstantAim::CheckTurns() {
 	    {'a', false, 0, Vector(1, -1), c_PI / 4},
 	    {'b', true, 0, Vector(-1, -1), -c_PI / 4},
 	    {'c', false, 0.5F, Vector(1, 0), -0.5F},
-	    {'d', false, 0, Vector(-1, 1), -1.4F},
-	    {'e', false, 0, Vector(-1, -1), 1.4F},
-	    {'f', true, 0, Vector(1, 1), 1.4F},
+	    // Behind the actor, the aim is drawn as it will be once the simulation turns the actor around.
+	    {'d', false, 0, Vector(-1, 1), -c_PI / 4},
+	    {'e', false, 0, Vector(-1, -1), c_PI / 4},
+	    {'f', true, 0, Vector(1, 1), c_PI / 4},
 	    {'g', false, 0, Vector(0.05F, 0), 0},
 	    {'h', false, 0, Vector(0, -1), 1.4F},
+	    // A hand shaking about straight behind mustn't flip the drawn gun between the top and the bottom of its range.
+	    {'i', false, 0, Vector(-1, 0.01F), -0.01F},
+	    {'j', false, 0, Vector(-1, -0.01F), 0.01F},
 	};
 	bool allPassed = true;
 	for (const Case& check: cases) {
 		float turn = GetTurn(check.simAimAngle, check.instantAim, check.hFlipped, 1.4F);
 		if (std::abs(turn - check.expected) > 1e-4F) {
 			std::cerr << std::format("Instant aim case {}: expected {:.4f}, got {:.4f}.", check.name, check.expected, turn) << std::endl;
+			allPassed = false;
+		}
+	}
+	struct HeadedCase {
+		char name;
+		std::vector<Vector> pendingAims;
+		Vector expected;
+	};
+	const HeadedCase headedCases[] = {
+	    {'k', {Vector(0, -1), Vector(0, 0)}, Vector(0, -1)},
+	    {'l', {Vector(0, -1), Vector(0.05F, 0)}, Vector(0, -1)},
+	    {'m', {}, Vector(1, 0)},
+	    {'n', {Vector(0, -1), Vector(-1, 0)}, Vector(-1, 0)},
+	    {'o', {Vector(0, 0)}, Vector(1, 0)},
+	};
+	for (const HeadedCase& check: headedCases) {
+		Vector aim = GetHeadedAim(Vector(1, 0), check.pendingAims);
+		if (!(aim - check.expected).MagnitudeIsLessThan(1e-4F)) {
+			std::cerr << std::format("Instant aim case {}: expected {:.2f} {:.2f}, got {:.2f} {:.2f}.", check.name, check.expected.m_X, check.expected.m_Y, aim.m_X, aim.m_Y) << std::endl;
 			allPassed = false;
 		}
 	}

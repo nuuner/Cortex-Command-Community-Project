@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstdint>
+#include <vector>
 
 namespace RTE {
 
@@ -35,7 +36,13 @@ namespace RTE {
 		/// @return The turn in radians on screen, counter-clockwise being positive as with Vector::RadRotate. 0 when the instant aim is inside the dead zone.
 		static float GetTurn(float simAimAngle, const Vector& instantAim, bool hFlipped, float aimRange);
 
-		/// Checks GetTurn against cases worked out by hand, for -check-instant-aim.
+		/// Works out the analog aim the simulation is headed for. Like AHuman::Update, it keeps the last aim outside the dead zone, so that letting go of a stick doesn't take the drawn aim back.
+		/// @param simAim The analog aim the simulation has now.
+		/// @param pendingAims The analog aim after each simulation update that is yet to apply some of this machine's input, in order.
+		/// @return The last of the pending aims outside the dead zone, or the simulation's when there is none.
+		static Vector GetHeadedAim(const Vector& simAim, const std::vector<Vector>& pendingAims);
+
+		/// Checks GetTurn and GetHeadedAim against cases worked out by hand, for -check-instant-aim.
 		/// @return Whether all of them passed. Each failing one is printed to stderr.
 		static bool CheckTurns();
 

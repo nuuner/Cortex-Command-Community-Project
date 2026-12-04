@@ -81,11 +81,12 @@ namespace RTE {
 		/// @return How far the mouse moved, summed up for each simulation update that is yet to apply some, in the order they will.
 		static std::vector<std::pair<float, float>> GetPendingLocalMouseMotion();
 
-		/// Gets the latest position of one of this machine's player's gamepad axes that the simulation hasn't got to yet, because of the input delay. For showing the player where they are aiming without that delay.
+		/// Gets where two of this machine's player's gamepad axes moved to that the simulation hasn't got to yet, because of the input delay. For showing the player where they are aiming without that delay.
 		/// @param joystick The gamepad's joystick ID.
-		/// @param axis The gamepad axis.
-		/// @return The axis' latest value from -32768 to 32767, or nothing when it hasn't moved since what the simulation has, or lockstep isn't on.
-		static std::optional<int> GetLatestPendingLocalAxis(SDL_JoystickID joystick, int axis);
+		/// @param axisX The gamepad axis for x, or -1 for none.
+		/// @param axisY The gamepad axis for y, or -1 for none.
+		/// @return For each simulation update that is yet to apply some, in the order they will, where each axis ends up in it from -32768 to 32767, or nothing for one it doesn't move.
+		static std::vector<std::pair<std::optional<int>, std::optional<int>>> GetPendingLocalStickMotion(SDL_JoystickID joystick, int axisX, int axisY);
 
 		/// Sets the control schemes supplied by the two lobby players. Without these both use mouse and keyboard.
 		/// @param hostScheme The control scheme of the host's player.

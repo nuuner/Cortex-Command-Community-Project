@@ -14,6 +14,7 @@
 #include "System.h"
 #include "InputRecorder.h"
 #include "NetLockstep.h"
+#include "InstantAim.h"
 
 #include <SDL3/SDL.h>
 #include <array>
@@ -422,31 +423,45 @@ Vector UInputMan::GetMouseMovement(int whichPlayer) const {
 }
 
 Vector UInputMan::InstantAnalogAimValues(int whichPlayer) {
-	Vector aim = AnalogAimValues(whichPlayer);
-	if (NetLockstep::IsActive() && whichPlayer == NetLockstep::GetLocalPlayer() && m_ControlScheme.at(whichPlayer).GetDevice() == InputDevice::DEVICE_MOUSE_KEYB) {
-		aim *= m_MouseTrapRadius;
+	Vector simAim = AnalogAimValues(whichPlayer);
+	if (!NetLockstep::IsActive() || whichPlayer != NetLockstep::GetLocalPlayer()) {
+		return simAim;
+	}
+	InputScheme& scheme = m_ControlScheme.at(whichPlayer);
+	InputDevice device = scheme.GetDevice();
+	std::vector<Vector> pendingAims;
+	if (device == InputDevice::DEVICE_MOUSE_KEYB) {
+		Vector aim = simAim * m_MouseTrapRadius;
 		// The same steps as UpdateMouseInput will take with this movement, one update at a time.
 		for (const auto& [x, y]: NetLockstep::GetPendingLocalMouseMotion()) {
 			aim += Vector(x, y) * 3;
 			aim.CapMagnitude(m_MouseTrapRadius);
+			pendingAims.emplace_back(aim / m_MouseTrapRadius);
 		}
-		aim /= m_MouseTrapRadius;
-	} else if (InputDevice device = m_ControlScheme.at(whichPlayer).GetDevice(); NetLockstep::IsActive() && whichPlayer == NetLockstep::GetLocalPlayer() && device >= InputDevice::DEVICE_GAMEPAD_1 && GetJoystickIndex(device) < s_PrevJoystickStates.size()) {
-		// The sticks give where they are, so the latest position this machine has is where the aim is headed.
-		SDL_JoystickID joystick = s_PrevJoystickStates[GetJoystickIndex(device)].m_JoystickID;
-		const std::array<InputMapping, InputElements::INPUT_COUNT>* inputElements = m_ControlScheme.at(whichPlayer).GetInputMappings();
-		if (const InputMapping& mapping = inputElements->at(InputElements::INPUT_R_LEFT); mapping.JoyDirMapped()) {
-			if (std::optional<int> value = NetLockstep::GetLatestPendingLocalAxis(joystick, mapping.GetAxis())) {
-				aim.SetX(static_cast<float>(*value) / 32767.0F);
+	} else if (device >= InputDevice::DEVICE_GAMEPAD_1 && GetJoystickIndex(device) < s_PrevJoystickStates.size()) {
+		const InputMapping& xMapping = scheme.GetInputMappings()->at(InputElements::INPUT_R_LEFT);
+		const InputMapping& yMapping = scheme.GetInputMappings()->at(InputElements::INPUT_R_UP);
+		Vector stick = simAim;
+		// The same steps as UpdateJoystickAxis will take with these positions, dead zone and all, one update at a time.
+		for (const auto& [x, y]: NetLockstep::GetPendingLocalStickMotion(s_PrevJoystickStates[GetJoystickIndex(device)].m_JoystickID, xMapping.JoyDirMapped() ? xMapping.GetAxis() : -1, yMapping.JoyDirMapped() ? yMapping.GetAxis() : -1)) {
+			if (x) {
+				stick.SetX(static_cast<float>(*x) / 32767.0F);
 			}
-		}
-		if (const InputMapping& mapping = inputElements->at(InputElements::INPUT_R_UP); mapping.JoyDirMapped()) {
-			if (std::optional<int> value = NetLockstep::GetLatestPendingLocalAxis(joystick, mapping.GetAxis())) {
-				aim.SetY(static_cast<float>(*value) / 32767.0F);
+			if (y) {
+				stick.SetY(static_cast<float>(*y) / 32767.0F);
 			}
+			if (float deadZone = scheme.GetJoystickDeadzone(); deadZone > 0.0F) {
+				if (scheme.GetJoystickDeadzoneType() == DeadZoneType::CIRCLE && stick.MagnitudeIsLessThan(deadZone)) {
+					stick.Reset();
+				} else if (scheme.GetJoystickDeadzoneType() == DeadZoneType::SQUARE) {
+					stick.SetX(std::abs(stick.GetX()) < deadZone ? 0.0F : stick.GetX());
+					stick.SetY(std::abs(stick.GetY()) < deadZone ? 0.0F : stick.GetY());
+				}
+			}
+			pendingAims.emplace_back(stick);
 		}
 	}
-	return aim;
+	return InstantAim::GetHeadedAim(simAim, pendingAims);
 }
 
 void UInputMan::SetMouseValueMagnitude(float magCap, int whichPlayer) {
