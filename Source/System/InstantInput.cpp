@@ -29,6 +29,7 @@ Activity::ViewState InstantInput::s_SimViewState = Activity::ViewState::Normal;
 PredictedView InstantInput::s_View;
 bool InstantInput::s_HasCursor = false;
 Vector InstantInput::s_Cursor;
+std::optional<Vector> InstantInput::s_GUIMouse;
 bool InstantInput::s_HasLandingZone = false;
 Vector InstantInput::s_LandingZone;
 Vector InstantInput::s_CameraShift;
@@ -476,12 +477,22 @@ PredictedPieMenu InstantInput::PredictPieMenu(const std::vector<PendingInputUpda
 	return pie;
 }
 
+std::optional<Vector> InstantInput::PredictGUIMouse(const std::vector<PendingInputUpdate>& updates, float mouseResMultiplier) {
+	for (auto update = updates.rbegin(); update != updates.rend(); ++update) {
+		if (update->MousePosition) {
+			return Vector(static_cast<float>(static_cast<int>(update->MousePosition->GetX() / mouseResMultiplier)), static_cast<float>(static_cast<int>(update->MousePosition->GetY() / mouseResMultiplier)));
+		}
+	}
+	return std::nullopt;
+}
+
 void InstantInput::Prepare() {
 	s_Player = -1;
 	s_SimViewState = Activity::ViewState::Normal;
 	s_View = PredictedView();
 	s_HasCursor = false;
 	s_Cursor.Reset();
+	s_GUIMouse.reset();
 	s_HasLandingZone = false;
 	s_LandingZone.Reset();
 	s_CameraShift.Reset();
@@ -527,6 +538,7 @@ void InstantInput::Prepare() {
 	std::vector<PendingInputUpdate> updates = PendingInput::ReadLocal();
 	s_View = PredictView(updates, start, msPerUpdate);
 	s_Player = player;
+	s_GUIMouse = PredictGUIMouse(updates, g_UInputMan.GetMouseResMultiplier());
 	s_SimViewState = start.ViewState;
 	using ViewState = Activity::ViewState;
 	const Actor* controlledActor = activity->GetControlledActor(player);
@@ -866,6 +878,14 @@ Vector InstantInput::GetDrawnCursor(int player, const Vector& simCursor) {
 	return NetLockstep::IsActive() && player == s_Player && s_HasCursor ? s_Cursor : simCursor;
 }
 
+bool InstantInput::GetDrawnGUIMouse(int player, Vector& position) {
+	if (!NetLockstep::IsActive() || player != s_Player || !s_GUIMouse) {
+		return false;
+	}
+	position = *s_GUIMouse;
+	return true;
+}
+
 Vector InstantInput::GetDrawnLandingZone(int player, const Vector& simLandingZone) {
 	return NetLockstep::IsActive() && player == s_Player && s_HasLandingZone ? s_LandingZone : simLandingZone;
 }
@@ -1195,6 +1215,16 @@ bool InstantInput::Check() {
 	// Lerp gives 29.99 halfway down, which the simulation's cast truncates too.
 	expectRadius("pie-radius-closing", PieMenu::GetAnimationRadius(25, true, 60), 29, false);
 	expectRadius("pie-radius-closed", PieMenu::GetAnimationRadius(51, true, 60), 0, true);
+
+	updates = updatesOf(3);
+	updates[0].MousePosition = Vector(10, 20);
+	updates[1].MousePosition = Vector(41, 61);
+	std::optional<Vector> guiMouse = PredictGUIMouse(updates, 2.0F);
+	expectCursor("gui-mouse-last", guiMouse.value_or(Vector(-1, -1)), Vector(20, 30));
+	if (PredictGUIMouse(updatesOf(2), 1.0F)) {
+		std::cerr << "Instant input case gui-mouse-unmoved: expected no menu cursor, got one." << std::endl;
+		allPassed = false;
+	}
 
 	return allPassed;
 }

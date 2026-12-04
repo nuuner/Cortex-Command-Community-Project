@@ -298,6 +298,10 @@ void GUIControlManager::DrawMouse(GUIScreen* guiScreen) {
 	int MouseX;
 	int MouseY;
 	m_Input->GetMousePosition(&MouseX, &MouseY);
+	DrawMouse(guiScreen, MouseX, MouseY);
+}
+
+void GUIControlManager::DrawMouse(GUIScreen* guiScreen, int MouseX, int MouseY) {
 	switch (m_CursorType) {
 		// Pointer
 		case Pointer:

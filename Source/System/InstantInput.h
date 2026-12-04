@@ -156,6 +156,12 @@ namespace RTE {
 		/// @return The menu after all of them.
 		static PredictedPieMenu PredictPieMenu(const std::vector<PendingInputUpdate>& updates, const PieMenuStart& start, double msPerUpdate, const std::function<PieDigitalStep(int subMenuOf, int hoveredSlice, Directions pressed)>& digitalStep);
 
+		/// Where the local player's menu cursor will be, as GUIInputWrapper::Update reads the mouse, once the simulation has applied the pending input.
+		/// @param updates The pending updates, oldest first.
+		/// @param mouseResMultiplier UInputMan's mouse resolution multiplier.
+		/// @return The cursor in the menu's pixels, or nothing when the mouse doesn't move.
+		static std::optional<Vector> PredictGUIMouse(const std::vector<PendingInputUpdate>& updates, float mouseResMultiplier);
+
 		/// Works out what to draw ahead for the local player. Can be called more than once a frame, and each call starts over.
 		static void Prepare();
 
@@ -179,6 +185,12 @@ namespace RTE {
 		/// @param simCursor The simulation's cursor.
 		/// @return Where the cursor will be for the local player in a lockstep game, else simCursor.
 		static Vector GetDrawnCursor(int player, const Vector& simCursor);
+
+		/// Gets where to draw a player's menu cursor, in the buy and inventory menus.
+		/// @param player The player whose cursor is drawn.
+		/// @param position Set to where the cursor will be, in the menu's pixels before its mouse offset, when this returns true.
+		/// @return Whether this is the local player in a lockstep game and the pending input moves the mouse.
+		static bool GetDrawnGUIMouse(int player, Vector& position);
 
 		/// Gets where to draw a player's landing zone.
 		/// @param player The player whose landing zone is drawn.
@@ -226,6 +238,7 @@ namespace RTE {
 		static PredictedView s_View; //!< The local player's predicted view.
 		static bool s_HasCursor; //!< Whether there is a drawn scene cursor.
 		static Vector s_Cursor; //!< The drawn scene cursor: the actor cursor, or the observation target while observing.
+		static std::optional<Vector> s_GUIMouse; //!< The drawn menu cursor, when the pending input moves the mouse.
 		static bool s_HasLandingZone; //!< Whether there is a drawn landing zone.
 		static Vector s_LandingZone; //!< The drawn landing zone.
 		static Vector s_CameraShift; //!< How far the local player's camera is shifted.

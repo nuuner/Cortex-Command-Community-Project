@@ -58,6 +58,12 @@ namespace RTE {
 		/// @param pScreen The GUIScreen to draw to, overriding the one passed in on construction.
 		void DrawMouse(GUIScreen* guiScreen = nullptr);
 
+		/// Draws the mouse at a given position.
+		/// @param guiScreen The GUIScreen to draw to, or nullptr for the one passed in on construction.
+		/// @param mouseX Where to draw it, as GUIInput::GetMousePosition gives it.
+		/// @param mouseY Where to draw it, as GUIInput::GetMousePosition gives it.
+		void DrawMouse(GUIScreen* guiScreen, int mouseX, int mouseY);
+
 		/// Enables and disables the mouse completely for this.
 		/// @param enable Enable? (default: true) { m_GUIManager->EnableMouse(enable)
 		void EnableMouse(bool enable = true) { m_GUIManager->EnableMouse(enable); }

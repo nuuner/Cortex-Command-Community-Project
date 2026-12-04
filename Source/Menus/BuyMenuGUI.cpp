@@ -32,6 +32,7 @@
 #include "ACraft.h"
 #include "System.h"
 #include "InputRecorder.h"
+#include "InstantInput.h"
 
 using namespace RTE;
 
@@ -1921,13 +1922,21 @@ void BuyMenuGUI::Draw(BITMAP* drawBitmap) const {
 	AllegroScreen drawScreen(drawBitmap);
 	m_pGUIController->Draw(&drawScreen);
 	if (IsEnabled() && m_pController->IsMouseControlled()) {
+		int mousePosX;
+		int mousePosY;
+		m_pGUIInput->GetMousePosition(&mousePosX, &mousePosY);
+		// The cursor follows the mouse ahead of the simulation; what it hovers and clicks stays the simulation's.
+		if (Vector drawnMouse; InstantInput::GetDrawnGUIMouse(m_pController->GetPlayer(), drawnMouse)) {
+			int mouseOffsetX;
+			int mouseOffsetY;
+			m_pGUIInput->GetMouseOffset(mouseOffsetX, mouseOffsetY);
+			mousePosX = drawnMouse.GetFloorIntX() + mouseOffsetX;
+			mousePosY = drawnMouse.GetFloorIntY() + mouseOffsetY;
+		}
 		if (g_SettingsMan.FactionBuyMenuThemeCursorsDisabled()) {
-			int mousePosX;
-			int mousePosY;
-			m_pGUIInput->GetMousePosition(&mousePosX, &mousePosY);
 			draw_sprite(drawBitmap, s_pCursor, mousePosX, mousePosY);
 		} else {
-			m_pGUIController->DrawMouse(&drawScreen);
+			m_pGUIController->DrawMouse(&drawScreen, mousePosX, mousePosY);
 		}
 	}
 }

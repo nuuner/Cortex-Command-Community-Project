@@ -6,6 +6,7 @@
 #include "MovableMan.h"
 #include "PresetMan.h"
 #include "GLResourceMan.h"
+#include "InstantInput.h"
 
 #include "Controller.h"
 #include "AHuman.h"
@@ -1468,11 +1469,19 @@ void InventoryMenuGUI::DrawFullMode(BITMAP* targetBitmap, const Vector& drawPos)
 	AllegroScreen guiScreen(targetBitmap);
 	m_GUIControlManager->Draw(&guiScreen);
 	if (IsEnabled() && !m_GUIDisplayOnly && m_MenuController->IsMouseControlled()) {
+		Vector cursorPos = m_GUICursorPos;
+		// The cursor follows the mouse ahead of the simulation; what it hovers and clicks stays the simulation's.
+		if (Vector drawnMouse; InstantInput::GetDrawnGUIMouse(m_MenuController->GetPlayer(), drawnMouse)) {
+			int mouseOffsetX;
+			int mouseOffsetY;
+			m_GUIInput->GetMouseOffset(mouseOffsetX, mouseOffsetY);
+			cursorPos = drawnMouse + Vector(static_cast<float>(mouseOffsetX), static_cast<float>(mouseOffsetY));
+		}
 		if (m_GUISelectedItem && m_GUISelectedItem->DragWasHeldForLongEnough()) {
 			BITMAP* selectedObjectIcon = m_GUISelectedItem->Object->GetGraphicalIcon();
-			draw_sprite(targetBitmap, selectedObjectIcon, m_GUICursorPos.GetFloorIntX() - (selectedObjectIcon->w / 2), m_GUICursorPos.GetFloorIntY() - (selectedObjectIcon->h / 2));
+			draw_sprite(targetBitmap, selectedObjectIcon, cursorPos.GetFloorIntX() - (selectedObjectIcon->w / 2), cursorPos.GetFloorIntY() - (selectedObjectIcon->h / 2));
 		} else {
-			draw_sprite(targetBitmap, s_CursorBitmap, m_GUICursorPos.GetFloorIntX(), m_GUICursorPos.GetFloorIntY());
+			draw_sprite(targetBitmap, s_CursorBitmap, cursorPos.GetFloorIntX(), cursorPos.GetFloorIntY());
 		}
 	}
 }
