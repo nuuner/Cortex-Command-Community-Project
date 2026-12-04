@@ -1,13 +1,12 @@
 A test build of two-player LAN games for the Cortex Command Community Project. Only the Duel Activity is supported so far. Expect bugs.
 
-## New in alpha 9
+## New in alpha 10
 
-- Fewer desyncs in matches with gold. In multiplayer, the buy menu doesn't use your saved loadouts or your buy menu settings, so it is the same for both players.
-- You no longer hear the other player's pie menu and inventory sounds.
-- Resyncing over a slow connection is faster, and the joining player sees how much of the host's game has arrived.
-- A resync that fails no longer leaves a save in your saved games.
+- With a mouse or gamepad, your arms, gun and aiming dots follow your aim straight away instead of after the input delay, and the view looks ahead along it. This replaces the yellow aiming cross.
+- Moving and shooting still wait for the delay. A shot goes where your gun pointed when you pressed fire.
+- Gamepad aiming hasn't been tested with a real gamepad yet.
 
-Alpha 9 only plays against alpha 9.
+Alpha 10 also plays against alpha 9.
 
 ## Install
 
@@ -58,6 +57,7 @@ The Controls button switches between mouse and keyboard, keyboard only and gamep
 
 ## Earlier alphas
 
+- Alpha 9: fewer desyncs in matches with gold, you no longer hear the other player's menu sounds, and resyncs over a slow connection are faster.
 - Alpha 8: Esc or Start backs out of the buy menu instead of pausing, you only hear your own game, and the camera stays still while paused. Also fewer stalls over slow connections, fewer desyncs with fog of war and AI, and on macOS and Linux a crash closes the game instead of freezing it.
 - Alpha 6: games over a slow connection no longer freeze or end with "Lost the connection" after a long wait.
 - Alpha 5: each game writes a log for you to send with bug reports.
