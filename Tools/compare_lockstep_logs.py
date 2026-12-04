@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""Compares a host's and a joiner's lockstep log (LogMultiplayerHost.txt and LogMultiplayerJoiner.txt) to tell what made
+their games stop matching. For each game in the pair it prints whether the two machines' input samples matched, then
+for each desync which parts of the state hash differed, and which actors differed in which values at the correction.
+Logs from before alpha 12 have only the objects and the random number, and no actors.
+
+Usage: compare_lockstep_logs.py HOST_LOG JOINER_LOG [--last]
+       compare_lockstep_logs.py --self-check"""
+import argparse
+import re
+import sys
+
+TIME_PREFIX = re.compile(r"^\d\d:\d\d:\d\d ")
+DESYNC = re.compile(r"Lockstep: DESYNC! The machines stopped matching by update (\d+)\. This one has [0-9a-f]+ \((.*)\), the other one has [0-9a-f]+\.")
+PART_NAMES = ["objects", "random number", "master Lua random number", "Lua random numbers", "gold", "activity state"]
+ACTOR_LINE = re.compile(r"(\d+) (\S+ '.*') pos (.*)")
+ACTOR_FIELDS = {"pos", "vel", "rot", "angvel", "flipped", "team", "status", "health", "aim", "ai"}
+
+
+def split_games(text):
+    """Splits a log into the lines of each game, without the time at their start."""
+    games = []
+    for line in text.splitlines():
+        line = TIME_PREFIX.sub("", line, count=1)
+        if line.startswith("=== Lockstep:"):
+            games.append([])
+        elif games:
+            games[-1].append(line)
+    return games
+
+
+def read_parts(text):
+    """Reads the parts of a DESYNC line's state hash, by name."""
+    parts = {}
+    for piece in text.split(", "):
+        name = next((name for name in sorted(PART_NAMES, key=len, reverse=True) if piece.startswith(name + " ")), None)
+        if name:
+            parts[name] = piece[len(name) + 1:]
+    return parts
+
+
+def read_actor(line):
+    """Reads an actor's dump line into its unique ID, its class and preset, and its fields' values by name."""
+    match = ACTOR_LINE.fullmatch(line)
+    if not match:
+        return None
+    fields, name = {}, None
+    for word in ("pos " + match.group(3)).split(" "):
+        if word in ACTOR_FIELDS:
+            name = word
+            fields[name] = []
+        elif name:
+            fields[name].append(word)
+    return int(match.group(1)), match.group(2), {name: " ".join(values) for name, values in fields.items()}
+
+
+def read_game(lines):
+    """Reads a game's input samples, keyed by epoch and update, and its desyncs, each with the actor dump that came after it."""
+    samples, update, epoch = {}, None, 0
+    desyncs, loose_dumps = [], []
+    in_text = False
+    dump = None
+    for line in lines:
+        if in_text:
+            in_text = line != "Lockstep end of text."
+            continue
+        if line.startswith("Lockstep text of "):
+            in_text = True
+        elif match := re.match(r"Lockstep timing: update (\d+)", line):
+            # A rebuilt game counts its updates over from 0.
+            epoch += update is not None and int(match.group(1)) < update
+            update = int(match.group(1))
+        elif (match := re.match(r"Lockstep input: (player \d+) on device \d+, (.*)", line)) and update is not None:
+            samples.setdefault((epoch, update), {})[match.group(1)] = re.sub(r"(, drawn aim ahead.*|\.)$", "", match.group(2))
+        elif match := DESYNC.match(line):
+            desyncs.append({"update": int(match.group(1)), "parts": read_parts(match.group(2)), "dump": None})
+        elif match := re.match(r"Lockstep dump at update (\d+):", line):
+            dump = {"update": int(match.group(1)), "actors": {}}
+            if desyncs and desyncs[-1]["dump"] is None:
+                desyncs[-1]["dump"] = dump
+            else:
+                loose_dumps.append(dump)
+        elif line.startswith("Lockstep actor: ") and dump is not None and (actor := read_actor(line[len("Lockstep actor: "):])):
+            dump["actors"][actor[0]] = actor[1:]
+    return samples, desyncs, loose_dumps
+
+
+def compare_actors(host_dump, joiner_dump):
+    if not host_dump and not joiner_dump:
+        return ["Actors: not logged."]
+    if not host_dump or not joiner_dump:
+        return [f"Actors at update {(host_dump or joiner_dump)['update']}: only the {'host' if host_dump else 'joiner'} logged them."]
+    host, joiner = host_dump["actors"], joiner_dump["actors"]
+    lines = []
+    for unique_id in sorted(set(host) | set(joiner)):
+        if unique_id not in joiner:
+            lines.append(f"  {unique_id} {host[unique_id][0]}: only on the host")
+        elif unique_id not in host:
+            lines.append(f"  {unique_id} {joiner[unique_id][0]}: only on the joiner")
+        elif host[unique_id][1] != joiner[unique_id][1]:
+            host_fields, joiner_fields = host[unique_id][1], joiner[unique_id][1]
+            names = [name for name in {**host_fields, **joiner_fields} if host_fields.get(name) != joiner_fields.get(name)]
+            lines.append(f"  {unique_id} {host[unique_id][0]}: " + "; ".join(f"{name} {host_fields.get(name, 'none')} / {joiner_fields.get(name, 'none')}" for name in names))
+    header = f"Actors at update {host_dump['update']}: " + (f"{len(lines)} differ." if lines else f"all {len(host)} match.")
+    return [header] + lines
+
+
+def compare_game(number, count, host_lines, joiner_lines):
+    (host_samples, host_desyncs, host_loose), (joiner_samples, joiner_desyncs, _) = read_game(host_lines), read_game(joiner_lines)
+    common = sorted(set(host_samples) & set(joiner_samples))
+    differing = [key for key in common if host_samples[key] != joiner_samples[key]]
+    if not common:
+        report = [f"Game {number} of {count}: no input samples in both logs."]
+    elif not differing:
+        report = [f"Game {number} of {count}: input matched at all {len(common)} samples."]
+    else:
+        describe = lambda sample: "; ".join(f"{player}: {summary}" for player, summary in sorted(sample.items()))
+        first = differing[0]
+        report = [f"Game {number} of {count}: input differed at {len(differing)} of {len(common)} samples, first at update {first[1]}: host {describe(host_samples[first])}, joiner {describe(joiner_samples[first])}."]
+
+    for index in range(max(len(host_desyncs), len(joiner_desyncs))):
+        if index >= len(host_desyncs) or index >= len(joiner_desyncs):
+            only, desync = ("host", host_desyncs[index]) if index < len(host_desyncs) else ("joiner", joiner_desyncs[index])
+            report.append(f"  DESYNC by update {desync['update']}: only the {only} logged it.")
+            continue
+        host, joiner = host_desyncs[index], joiner_desyncs[index]
+        states = []
+        for name in PART_NAMES:
+            host_part, joiner_part = host["parts"].get(name), joiner["parts"].get(name)
+            states.append(f"{name} {'not logged' if host_part is None or joiner_part is None else 'same' if host_part == joiner_part else 'DIFFERENT'}")
+        update = host["update"] if host["update"] == joiner["update"] else f"{host['update']} on the host and {joiner['update']} on the joiner"
+        report.append(f"  DESYNC by update {update}: {', '.join(states)}.")
+        report += ["  " + line for line in compare_actors(host["dump"], joiner["dump"])]
+    if not host_desyncs and not joiner_desyncs:
+        report.append("  No desyncs, " + (f"but actor dumps at updates {', '.join(str(dump['update']) for dump in host_loose)}." if host_loose else "no actor dumps."))
+    return report
+
+
+def compare(host_text, joiner_text, last=False):
+    """Compares the games of a host's and a joiner's log, paired from the last one back, and returns the report's lines."""
+    host_games, joiner_games = split_games(host_text), split_games(joiner_text)
+    count = min(len(host_games), len(joiner_games))
+    report = []
+    if len(host_games) != len(joiner_games):
+        report.append(f"The host's log has {len(host_games)} games and the joiner's {len(joiner_games)}, so they are paired from the last one back.")
+    if count == 0:
+        return report + ["No game in both logs."]
+    pairs = list(zip(host_games[-count:], joiner_games[-count:]))
+    for index in range(count - 1 if last else 0, count):
+        report += compare_game(index + 1, count, *pairs[index])
+    return report
+
+
+def self_check():
+    game_start = "10:00:00 === Lockstep: game 7.0.0, built Dec  4 2026 15:58:28, on Windows 64-bit. The times are UTC."
+    timing = "10:00:01 Lockstep timing: update {}, delay 3 (allowance 0), worst ping 0 ms, longest gap between updates 21 ms, waited 0 ms in all and 0 ms at most."
+    own_input = "10:00:01 Lockstep input: player {} on device 1, got 4 key, 0 mouse move and 0 mouse button events, aim 0.00 0.00, drawn aim ahead by up to 3 degrees."
+    other_input = "10:00:01 Lockstep input: player {} on device 1, got 4 key, 0 mouse move and 0 mouse button events, aim 0.00 0.00."
+    desync = ("10:00:03 Lockstep: DESYNC! The machines stopped matching by update 300. This one has {} (objects {}, random number 0000000a, master Lua random number 0000000b, "
+              "Lua random numbers 00000001 00000002, gold {} 0 [00000000] 0 [00000000] 0 [00000000], activity state 2), the other one has {}.")
+    actor = "10:00:04 Lockstep actor: {} {} pos 1 2 [3f800000 40000000] vel 0 0 [00000000 00000000] rot 0 [00000000] angvel 0 [00000000] flipped false team 0 status 0 health {} aim 0.5 [3f000000] ai 1"
+    old_desync = "11:00:03 Lockstep: DESYNC! The machines stopped matching by update 4650. This one has {} (objects {}, random number aed548b4), the other one has {}."
+
+    def log(player, objects, gold, hashes, actors):
+        lines = [game_start]
+        for update in (60, 120):
+            lines += [timing.format(update), (own_input if player == 1 else other_input).format(1), (other_input if player == 1 else own_input).format(2)]
+        lines += [desync.format(hashes[0], objects, gold, hashes[1]), f"10:00:04 Lockstep dump at update 331: {len(actors)} actors."]
+        lines += [actor.format(*fields) for fields in actors]
+        lines += ["10:00:04 Lockstep text of 12:", "10:00:04 AHuman", "10:00:04 \tPresetName = Soldier Light", "10:00:04 Lockstep end of text."]
+        lines += [game_start.replace("10:", "11:"), timing.format(60), other_input.format(1), other_input.format(2)]
+        lines += [old_desync.format(hashes[0], objects, hashes[1])]
+        return "\n".join(lines) + "\n"
+
+    host = log(1, "aaaaaaaaaaaaaaaa", "1000 [447a0000]", ("1111111111111111", "2222222222222222"), [(12, "AHuman 'Soldier Light'", "99 [42c60000]"), (40, "ACrab 'Turret'", "50 [42480000]")])
+    joiner = log(2, "bbbbbbbbbbbbbbbb", "900 [44610000]", ("2222222222222222", "1111111111111111"), [(12, "AHuman 'Soldier Light'", "100 [42c80000]")])
+    report = "\n".join(compare(host, joiner))
+    expected = [
+        "Game 1 of 2: input matched at all 2 samples.",
+        "DESYNC by update 300: objects DIFFERENT, random number same, master Lua random number same, Lua random numbers same, gold DIFFERENT, activity state same.",
+        "Actors at update 331: 2 differ.",
+        "12 AHuman 'Soldier Light': health 99 [42c60000] / 100 [42c80000]",
+        "40 ACrab 'Turret': only on the host",
+        "Game 2 of 2: input matched at all 1 samples.",
+        "DESYNC by update 4650: objects DIFFERENT, random number same, master Lua random number not logged, Lua random numbers not logged, gold not logged, activity state not logged.",
+        "Actors: not logged.",
+    ]
+    for line in expected:
+        assert line in report, f"missing {line!r} from:\n{report}"
+    assert "\n".join(compare(host, joiner, last=True)).startswith("Game 2 of 2"), "--last should compare only the last game"
+    no_desync = game_start + "\n" + timing.format(60) + "\n" + other_input.format(1) + "\n"
+    assert "No desyncs, no actor dumps." in compare(no_desync, no_desync)[1], compare(no_desync, no_desync)
+    print("Self-check passed.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("host", nargs="?", help="the host's log")
+    parser.add_argument("joiner", nargs="?", help="the joiner's log")
+    parser.add_argument("--last", action="store_true", help="compare only the last game of each log")
+    parser.add_argument("--self-check", action="store_true", help="check this script on made up log lines")
+    options = parser.parse_args()
+    if options.self_check:
+        self_check()
+        return 0
+    if not options.host or not options.joiner:
+        parser.error("give the host's and the joiner's log")
+    host, joiner = (open(path, encoding="utf-8", errors="replace").read() for path in (options.host, options.joiner))
+    print("\n".join(compare(host, joiner, options.last)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
