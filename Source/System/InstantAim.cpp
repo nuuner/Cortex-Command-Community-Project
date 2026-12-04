@@ -230,6 +230,10 @@ InstantAim::Scope::Scope(const AHuman& actor, bool active) :
 			t_TurnedParts[1] = {bgArm, bgArm->GetJointPos(), armTurn, fgArm->GetJointPos(), turn};
 		}
 	}
+	// The head looks along part of the aim, as AHuman::Update turns it, only while the actor stands upright.
+	if (const Attachable* head = actor.GetHead(); head && actor.GetStatus() == Actor::STABLE && std::abs(actor.GetRotAngle()) < c_HalfPI + c_QuarterPI) {
+		t_TurnedParts[2] = {head, head->GetJointPos(), turn * actor.GetLookToAimRatio()};
+	}
 }
 
 InstantAim::Scope::Scope(const ACrab& actor, bool active) :

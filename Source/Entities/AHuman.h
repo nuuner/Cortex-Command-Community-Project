@@ -121,6 +121,10 @@ namespace RTE {
 		/// @return A pointer to the head of this AHuman. Ownership is NOT transferred.
 		Attachable* GetHead() const { return m_pHead; }
 
+		/// Gets how much of the aim angle the head turns towards.
+		/// @return The ratio of the aim angle the head looks along.
+		float GetLookToAimRatio() const { return m_LookToAimRatio; }
+
 		/// Sets the head for this AHuman.
 		/// @param newHead The new head to use.
 		void SetHead(Attachable* newHead);
