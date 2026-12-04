@@ -26,6 +26,7 @@
 #include <map>
 #include <sstream>
 #include "InputRecorder.h"
+#include "InstantAim.h"
 #include "System.h"
 
 #include "tracy/Tracy.hpp"
@@ -2069,6 +2070,7 @@ void MovableMan::Update() {
 	// Draw the MO colors ONLY if this is a drawn update! Nothing gets drawn when headless, so the MO colors would never be seen.
 
 	if (g_TimerMan.DrawnSimUpdate() && !System::IsInHeadlessMode()) {
+		InstantAim::Prepare();
 		Draw(g_SceneMan.GetMOColorBitmap());
 	}
 

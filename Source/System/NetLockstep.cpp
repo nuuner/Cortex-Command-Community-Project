@@ -16,6 +16,7 @@
 #include "ConsoleMan.h"
 #include "InputRecorder.h"
 #include "InputScheme.h"
+#include "InstantAim.h"
 #include "NetLobby.h"
 #include "UInputMan.h"
 #include "RTETools.h"
@@ -827,7 +828,8 @@ void NetLockstep::BeginSimUpdate() {
 	if (s_SimUpdate % 60 == 0) {
 		for (int player = 0; player < c_PlayerCount; ++player) {
 			Vector aim = g_UInputMan.AnalogAimValues(player);
-			s_DetailLog << std::format("Lockstep input: player {} on device {}, got {} key, {} mouse move and {} mouse button events, aim {:.2f} {:.2f}.", player + 1, static_cast<int>(g_UInputMan.GetControlScheme(player)->GetDevice()), appliedCounts[player][0], appliedCounts[player][1], appliedCounts[player][2], aim.m_X, aim.m_Y) << std::endl;
+			std::string drawnAhead = player == s_LocalPlayer ? std::format(", drawn aim ahead by up to {:.0f} degrees", RadiansToDegrees(InstantAim::TakeLargestTurn())) : "";
+			s_DetailLog << std::format("Lockstep input: player {} on device {}, got {} key, {} mouse move and {} mouse button events, aim {:.2f} {:.2f}{}.", player + 1, static_cast<int>(g_UInputMan.GetControlScheme(player)->GetDevice()), appliedCounts[player][0], appliedCounts[player][1], appliedCounts[player][2], aim.m_X, aim.m_Y, drawnAhead) << std::endl;
 			std::fill(std::begin(appliedCounts[player]), std::end(appliedCounts[player]), 0);
 		}
 	}

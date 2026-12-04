@@ -1,0 +1,100 @@
+#include "InstantAim.h"
+
+#include "ActivityMan.h"
+#include "AHuman.h"
+#include "Arm.h"
+#include "ThrownDevice.h"
+#include "UInputMan.h"
+
+#include "Constants.h"
+#include "NetLockstep.h"
+#include "RTETools.h"
+
+#include <algorithm>
+#include <cmath>
+#include <format>
+#include <iostream>
+
+using namespace RTE;
+
+int64_t InstantAim::s_KeptUniqueID = 0;
+float InstantAim::s_KeptTurn = 0;
+float InstantAim::s_LargestTurn = 0;
+
+float InstantAim::GetTurn(float simAimAngle, const Vector& instantAim, bool hFlipped, float aimRange) {
+	if (!instantAim.MagnitudeIsGreaterThan(0.1F)) {
+		return 0;
+	}
+	float flipFactor = hFlipped ? -1.0F : 1.0F;
+	Vector aim = instantAim;
+	// The same nudge as AHuman::Update's, which keeps GetAbsRadAngle from mangling an aim straight up or down.
+	if (aim.m_X == 0) {
+		aim.m_X += 0.01F * flipFactor;
+	}
+	// AHuman::Update turns the actor around when the aim is behind it. Drawing can't, so the aim stops at the edge of the range until the simulation does.
+	float aimAngle = NormalizeAngleBetweenNegativePIAndPI((hFlipped ? c_PI : 0) + aim.GetAbsRadAngle() * flipFactor);
+	Clamp(aimAngle, aimRange, -aimRange);
+	return (aimAngle - simAimAngle) * flipFactor;
+}
+
+bool InstantAim::CheckTurns() {
+	struct Case {
+		char name;
+		bool hFlipped;
+		float simAimAngle;
+		Vector instantAim;
+		float expected;
+	};
+	const Case cases[] = {
+	    {'a', false, 0, Vector(1, -1), c_PI / 4},
+	    {'b', true, 0, Vector(-1, -1), -c_PI / 4},
+	    {'c', false, 0.5F, Vector(1, 0), -0.5F},
+	    {'d', false, 0, Vector(-1, 1), -1.4F},
+	    {'e', false, 0, Vector(-1, -1), 1.4F},
+	    {'f', true, 0, Vector(1, 1), 1.4F},
+	    {'g', false, 0, Vector(0.05F, 0), 0},
+	    {'h', false, 0, Vector(0, -1), 1.4F},
+	};
+	bool allPassed = true;
+	for (const Case& check: cases) {
+		float turn = GetTurn(check.simAimAngle, check.instantAim, check.hFlipped, 1.4F);
+		if (std::abs(turn - check.expected) > 1e-4F) {
+			std::cerr << std::format("Instant aim case {}: expected {:.4f}, got {:.4f}.", check.name, check.expected, turn) << std::endl;
+			allPassed = false;
+		}
+	}
+	return allPassed;
+}
+
+void InstantAim::Prepare() {
+	s_KeptUniqueID = 0;
+	s_KeptTurn = 0;
+	if (!NetLockstep::IsActive() || !g_ActivityMan.GetActivity()) {
+		return;
+	}
+	int player = NetLockstep::GetLocalPlayer();
+	AHuman* actor = dynamic_cast<AHuman*>(g_ActivityMan.GetActivity()->GetControlledActor(player));
+	if (!actor) {
+		return;
+	}
+	const Controller* controller = actor->GetController();
+	const HeldDevice* heldDevice = actor->GetFGArm() ? actor->GetFGArm()->GetHeldDevice() : nullptr;
+	// Only an aimed gun is drawn ahead. Throwing, the pie menu and reloading draw the arms in their own ways, which the simulation's aim goes with. Throwing is ruled out with the ThrownDevice, as only those are thrown.
+	if (!controller->IsPlayerControlled() || controller->GetPlayer() != player || !(controller->IsMouseControlled() || controller->IsGamepadControlled()) || controller->IsState(PIE_MENU_ACTIVE) ||
+	    actor->GetStatus() == Actor::INACTIVE || !heldDevice || dynamic_cast<const ThrownDevice*>(heldDevice) || heldDevice->IsReloading()) {
+		return;
+	}
+	s_KeptUniqueID = actor->GetUniqueID();
+	s_KeptTurn = GetTurn(actor->GetAimAngle(false), g_UInputMan.InstantAnalogAimValues(player), actor->IsHFlipped(), actor->GetAimRange());
+	s_LargestTurn = std::max(s_LargestTurn, std::abs(s_KeptTurn));
+}
+
+float InstantAim::GetKeptTurn(int64_t uniqueID) {
+	return NetLockstep::IsActive() && uniqueID == s_KeptUniqueID ? s_KeptTurn : 0;
+}
+
+float InstantAim::TakeLargestTurn() {
+	float largestTurn = s_LargestTurn;
+	s_LargestTurn = 0;
+	return largestTurn;
+}

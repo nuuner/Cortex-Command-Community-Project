@@ -23,6 +23,7 @@ sources += files(
 'InputRecorder.cpp',
 'NetLobby.cpp',
 'NetLockstep.cpp',
+'InstantAim.cpp',
 'InputMapping.cpp',
 'PathFinder.cpp',
 'DataModule.cpp',
