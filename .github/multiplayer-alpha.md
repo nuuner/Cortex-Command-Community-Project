@@ -1,12 +1,16 @@
 A test build of two-player LAN games for the Cortex Command Community Project. Only the Duel Activity is supported so far. Expect bugs.
 
-## New in alpha 10
+## New in alpha 11
 
-- With a mouse or gamepad, your arms, gun and aiming dots follow your aim straight away instead of after the input delay, and the view looks ahead along it. This replaces the yellow aiming cross.
-- Moving and shooting still wait for the delay. A shot goes where your gun pointed when you pressed fire.
-- Gamepad aiming hasn't been tested with a real gamepad yet.
+- The pie menu, its sub-menus and the inventory carousel open, follow your mouse or stick, and close straight away. The slice you pick still acts after the input delay.
+- Switching actors with Q and E moves the view straight away, and so does picking an actor while holding Q or E. The cursors for AI orders and the landing zone, and the view after your actor dies, follow straight away too. Orders and deliveries are still placed after the delay.
+- The buy menu and inventory cursors follow the mouse straight away. What's under the cursor lights up after the delay, but clicks land where you clicked.
+- On turrets, drones and dreadnoughts the guns follow your aim straight away, and so does your actor's head.
+- Aiming over or under your actor to its other side no longer makes the gun jump.
+- Moving, shooting and the sounds for all of these still wait for the delay.
+- None of this has been tried with a real gamepad yet.
 
-Alpha 10 also plays against alpha 9.
+Alpha 11 also plays against alphas 9 and 10.
 
 ## Install
 
@@ -57,6 +61,7 @@ The Controls button switches between mouse and keyboard, keyboard only and gamep
 
 ## Earlier alphas
 
+- Alpha 10: with a mouse or gamepad, your arms, gun and aiming dots follow your aim straight away, and the view looks ahead along it.
 - Alpha 9: fewer desyncs in matches with gold, you no longer hear the other player's menu sounds, and resyncs over a slow connection are faster.
 - Alpha 8: Esc or Start backs out of the buy menu instead of pausing, you only hear your own game, and the camera stays still while paused. Also fewer stalls over slow connections, fewer desyncs with fog of war and AI, and on macOS and Linux a crash closes the game instead of freezing it.
 - Alpha 6: games over a slow connection no longer freeze or end with "Lost the connection" after a long wait.
