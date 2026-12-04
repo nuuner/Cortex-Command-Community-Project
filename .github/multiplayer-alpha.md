@@ -3,6 +3,8 @@ A test build of two-player LAN games for the Cortex Command Community Project. O
 ## New in alpha 12
 
 - Pie sub-menus work, such as the Constructor's and the Grenade Launcher's options.
+- The buy menu responds at once, and your saved loadouts work again.
+- When two games stop matching, the logs now say what differed. Send both logs as before.
 
 Alpha 12 only plays against alpha 12.
 
