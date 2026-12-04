@@ -318,6 +318,10 @@ namespace RTE {
 		/// @param player A list of human players.
 		bool CheckMultiMouseKeyboardEnabled(std::optional<std::reference_wrapper<const std::vector<int>>> players = std::nullopt);
 
+		/// Gets whether multiple mice and keyboards are in use, as last checked.
+		/// @return Whether they are.
+		bool IsMultiMouseKeyboardEnabled() const { return m_EnableMultiMouseKeyboard; }
+
 		bool AllPlayerInputDevicesKnown(const std::vector<int>& humanPlayers) const;
 
 		/// Get the absolute mouse position in window coordinates.

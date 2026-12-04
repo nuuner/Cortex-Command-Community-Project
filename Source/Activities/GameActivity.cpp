@@ -2079,8 +2079,14 @@ void GameActivity::DrawGUI(BITMAP* pTargetBitmap, const Vector& targetPos, int w
 	}
 
 	if (m_ActivityState == ActivityState::Running) {
-		if (m_InventoryMenuGUI[PoS] && m_InventoryMenuGUI[PoS]->IsVisible()) {
-			m_InventoryMenuGUI[PoS]->Draw(pTargetBitmap, targetPos);
+		if (InventoryMenuGUI* inventoryMenu = m_InventoryMenuGUI[PoS]) {
+			// In a lockstep game, the carousel opens and closes with the local player's pie menu drawn ahead.
+			std::optional<float> carouselAhead = inventoryMenu->GetMenuMode() == InventoryMenuGUI::MenuMode::Carousel ? InstantInput::GetCarouselAhead(which, inventoryMenu->IsEnabled() && !inventoryMenu->IsEnablingOrDisabling()) : std::nullopt;
+			if (carouselAhead) {
+				inventoryMenu->DrawCarouselAhead(pTargetBitmap, targetPos, *carouselAhead);
+			} else if (inventoryMenu->IsVisible()) {
+				inventoryMenu->Draw(pTargetBitmap, targetPos);
+			}
 		}
 		if (m_pBuyGUI[PoS] && m_pBuyGUI[PoS]->IsVisible()) {
 			m_pBuyGUI[PoS]->Draw(pTargetBitmap);

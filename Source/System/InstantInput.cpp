@@ -5,6 +5,7 @@
 #include "BuyMenuGUI.h"
 #include "CameraMan.h"
 #include "GameActivity.h"
+#include "InventoryMenuGUI.h"
 #include "MovableMan.h"
 #include "NetLockstep.h"
 #include "PieMenu.h"
@@ -18,6 +19,7 @@
 #include <cmath>
 #include <format>
 #include <iostream>
+#include <optional>
 #include <string>
 
 using namespace RTE;
@@ -40,6 +42,9 @@ std::vector<std::tuple<const PieSlice*, bool, std::string>> InstantInput::s_PieC
 bool InstantInput::s_PieOverride = false;
 const PieMenu* InstantInput::s_PieDrawn = nullptr;
 bool InstantInput::s_PieDrawnOpen = false;
+long long InstantInput::s_CarouselUpdate = -1;
+bool InstantInput::s_CarouselDrawnOpen = false;
+float InstantInput::s_CarouselProgress = 0;
 int64_t InstantInput::s_DrawnMarkedID = 0;
 bool InstantInput::s_HideSimRings = false;
 PieMenu* InstantInput::s_RingCopy = nullptr;
@@ -192,29 +197,73 @@ Vector InstantInput::PredictCursor(const PredictedView& view, int fromUpdate, in
 	return cursor;
 }
 
-PredictedPieMenu InstantInput::PredictPieMenu(const std::vector<PendingInputUpdate>& updates, const PieMenuStart& start, double msPerUpdate, const std::function<PieDigitalStep(int hoveredSlice, Directions pressed)>& digitalStep) {
+PredictedPieMenu InstantInput::PredictPieMenu(const std::vector<PendingInputUpdate>& updates, const PieMenuStart& start, double msPerUpdate, const std::function<PieDigitalStep(int subMenuOf, int hoveredSlice, Directions pressed)>& digitalStep) {
 	PredictedPieMenu pie;
 	pie.Open = start.Open;
 	pie.OpenUpdate = start.OpenUpdate;
 	pie.HoveredSlice = start.HoveredSlice;
 	pie.CursorVisible = start.CursorVisible;
 	pie.CursorAngle = start.CursorAngle;
+	pie.SubMenuOf = start.SubMenuOf;
+	pie.SubHoveredSlice = start.SubHoveredSlice;
+	pie.SubCursorVisible = start.SubCursorVisible;
+	pie.SubCursorAngle = start.SubCursorAngle;
+	pie.CarouselOpen = start.CarouselOpen;
+	pie.CarouselUpdate = start.CarouselUpdate;
 	Vector mouseAim = start.MouseAim;
-	// PieMenu's hover timer, which only real time moves.
+	// PieMenu's timers, which only real time moves.
 	double hoverLimitMS = start.HoveredSlice >= 0 ? (start.MouseControlled ? 50 : 500) : 100;
 	double msSinceHoverInput = 0;
+	double msSinceHoverOpenReset = start.SubMenuHoverOpenElapsedMS;
+	double subHoverLimitMS = start.SubHoverLimitMS;
+	double msSinceSubHoverInput = start.SubHoverElapsedMS;
+	// Whether the menu is still opening. Its end restarts the hover-open timer.
+	auto isOpening = [&pie, msPerUpdate](long long simUpdate) {
+		return pie.Open && !PieMenu::GetAnimationRadius(static_cast<double>(simUpdate - pie.OpenUpdate) * msPerUpdate, false, 1).second;
+	};
+	bool opening = isOpening(start.FirstUpdate - 1);
+	// What GameActivity::Update reads of the last update: the actor's controller, and whether the menu had a sub-menu open.
+	bool wasActive = start.Open;
+	bool wasSubMenuOpen = start.Open && start.SubMenuOf >= 0;
 
-	// PieMenu::SetHoveredPieSlice, without its sounds.
-	auto setHovered = [&pie, &start](int slice, bool moveCursorToSlice) {
+	auto midAngle = [](const std::vector<std::pair<float, int>>& slices, float rotAngle, int slice) {
+		return rotAngle + slices[slice].first + static_cast<float>(slices[slice].second) * PieQuadrant::c_PieSliceSlotSize / 2.0F;
+	};
+	auto subMenuOf = [&start](int slice) {
+		return slice >= 0 && slice < static_cast<int>(start.SubMenus.size()) && start.SubMenus[slice].Exists ? &start.SubMenus[slice] : nullptr;
+	};
+	// The open sub-menu's SetEnabled(false), which also lifts the analog cursor's angle limits.
+	auto closeSubMenu = [&pie]() {
+		pie.SubMenuOf = -1;
+		pie.SubHoveredSlice = -1;
+		pie.SubCursorVisible = false;
+	};
+	// PieMenu::SetHoveredPieSlice, without its sounds. A change closes the sub-menu.
+	auto setHovered = [&](int slice, bool moveCursorToSlice) {
 		if (slice == pie.HoveredSlice) {
 			return;
 		}
+		closeSubMenu();
 		pie.HoveredSlice = slice;
+		msSinceHoverOpenReset = 0;
 		if (slice < 0) {
 			pie.CursorVisible = false;
 		} else if (moveCursorToSlice) {
 			pie.CursorVisible = true;
-			pie.CursorAngle = start.RotAngle + start.Slices[slice].first + static_cast<float>(start.Slices[slice].second) * PieQuadrant::c_PieSliceSlotSize / 2.0F;
+			pie.CursorAngle = midAngle(start.Slices, start.RotAngle, slice);
+		}
+	};
+	// The same for the open sub-menu.
+	auto setSubHovered = [&](int slice, bool moveCursorToSlice) {
+		if (slice == pie.SubHoveredSlice) {
+			return;
+		}
+		pie.SubHoveredSlice = slice;
+		if (slice < 0) {
+			pie.SubCursorVisible = false;
+		} else if (moveCursorToSlice) {
+			pie.SubCursorVisible = true;
+			pie.SubCursorAngle = midAngle(start.SubMenus[pie.SubMenuOf].Slices, start.SubMenus[pie.SubMenuOf].RotAngle, slice);
 		}
 	};
 	// PieMenu::SetEnabled(false) and PrepareAnalogCursorForEnableOrDisable.
@@ -225,6 +274,32 @@ PredictedPieMenu InstantInput::PredictPieMenu(const std::vector<PendingInputUpda
 		hoverLimitMS = 100;
 		msSinceHoverInput = 0;
 		setHovered(-1, false);
+		closeSubMenu();
+	};
+	// UpdateSliceActivation's opening of a sub-menu, whose PrepareAnalogCursorForEnableOrDisable points a moved mouse at it.
+	auto openSubMenu = [&](int slice, bool analogActive) {
+		const PieSubMenuLayout& subMenu = start.SubMenus[slice];
+		if (start.MouseControlled && analogActive && !mouseAim.IsZero()) {
+			float towards = subMenu.RotAngle + c_DirectionsToRadiansMap.at(subMenu.Direction);
+			mouseAim.SetAbsRadAngle(start.MouseAngleInDegrees ? towards * c_PI / 180.0F : towards);
+			mouseAim.SetMagnitude(0.75F * start.MouseTrapRadius);
+		}
+		pie.SubMenuOf = slice;
+		pie.SubHoveredSlice = -1;
+		pie.SubCursorVisible = false;
+		setSubHovered(subMenu.MiddleSlice, true);
+		subHoverLimitMS = 2000;
+		msSinceSubHoverInput = 0;
+	};
+	// Controller::UpdatePlayerAnalogInput's analog cursor, which an open sub-menu keeps within its quadrant.
+	auto analogCursor = [&](int updateIndex) {
+		Vector cursor = start.MouseControlled ? mouseAim / start.MouseTrapRadius : (updateIndex < static_cast<int>(start.StickAims.size()) ? start.StickAims[updateIndex] : Vector());
+		if (const PieSubMenuLayout* subMenu = subMenuOf(pie.SubMenuOf)) {
+			float towards = subMenu->RotAngle + c_DirectionsToRadiansMap.at(subMenu->Direction);
+			float halfRange = c_QuarterPI - PieQuadrant::c_PieSliceSlotSize / 2.0F;
+			cursor.SetAbsRadAngle(ClampAngle(cursor.GetAbsRadAngle(), towards - halfRange, towards + halfRange));
+		}
+		return cursor;
 	};
 	auto isPressed = [](const PendingInputUpdate& update, ControlState controlState) {
 		switch (controlState) {
@@ -240,6 +315,23 @@ PredictedPieMenu InstantInput::PredictPieMenu(const std::vector<PendingInputUpda
 				return false;
 		}
 	};
+	// The first direction pressed, in the order HandleDigitalInput goes through them.
+	auto firstPressed = [&isPressed](const PendingInputUpdate& update) {
+		for (const auto& [controlState, direction]: PieMenu::c_ControlStateDirections) {
+			if (isPressed(update, controlState)) {
+				return std::optional<Directions>(direction);
+			}
+		}
+		return std::optional<Directions>();
+	};
+	auto isDirectionPressed = [&isPressed](const PendingInputUpdate& update, Directions pressed) {
+		for (const auto& [controlState, direction]: PieMenu::c_ControlStateDirections) {
+			if (direction == pressed && isPressed(update, controlState)) {
+				return true;
+			}
+		}
+		return false;
+	};
 
 	for (int updateIndex = 0; updateIndex < static_cast<int>(updates.size()); ++updateIndex) {
 		const PendingInputUpdate& update = updates[updateIndex];
@@ -250,26 +342,85 @@ PredictedPieMenu InstantInput::PredictPieMenu(const std::vector<PendingInputUpda
 			mouseAim.CapMagnitude(start.MouseTrapRadius);
 		}
 		msSinceHoverInput += msPerUpdate;
+		msSinceHoverOpenReset += msPerUpdate;
+		msSinceSubHoverInput += msPerUpdate;
 		bool analogActive = update.Held[InputElements::INPUT_PIEMENU_ANALOG] || update.Released[InputElements::INPUT_PIEMENU_ANALOG];
 		bool digitalActive = update.Held[InputElements::INPUT_PIEMENU_DIGITAL] || update.Released[InputElements::INPUT_PIEMENU_DIGITAL];
+		bool active = analogActive || digitalActive;
+		bool pressPrimary = start.MouseControlled ? update.MousePressed[MouseButtons::MOUSE_LEFT] : update.Pressed[InputElements::INPUT_FIRE];
+
+		// GameActivity::Update runs before the actors. It opens the carousel by the actor's controller and menu as the last update left them, and closes it by the player's controller now.
+		if (wasActive || !active) {
+			bool carouselOpen = wasActive && !wasSubMenuOpen;
+			if (carouselOpen != pie.CarouselOpen) {
+				pie.CarouselOpen = carouselOpen;
+				pie.CarouselUpdate = simUpdate;
+			}
+		}
 
 		// PieMenu::Update's input handling, which only an open menu does.
 		bool reopen = false;
 		if (pie.Open) {
 			bool anyInput = false;
-			if (analogActive) {
-				Vector cursor = start.MouseControlled ? mouseAim / start.MouseTrapRadius : (updateIndex < static_cast<int>(start.StickAims.size()) ? start.StickAims[updateIndex] : Vector());
-				if (cursor.MagnitudeIsGreaterThan(0.5F)) {
-					pie.CursorVisible = true;
-					pie.CursorAngle = NormalizeAngleBetween0And2PI(cursor.GetAbsRadAngle());
-					setHovered(PieMenu::FindSliceIndexAtAngle(start.Slices, start.RotAngle, pie.CursorAngle), false);
-					hoverLimitMS = start.MouseControlled ? 50 : 500;
-					anyInput = true;
+			bool skipInput = false;
+			if (const PieSubMenuLayout* subMenu = subMenuOf(pie.SubMenuOf)) {
+				// The menu holds its hover, with the cursor hidden, while the sub-menu's Update has the input.
+				pie.CursorVisible = false;
+				pie.CursorAngle = midAngle(start.Slices, start.RotAngle, pie.SubMenuOf);
+				msSinceHoverInput = 0;
+				bool subMenuCloses = false;
+				if (analogActive) {
+					Vector cursor = analogCursor(updateIndex);
+					if (cursor.MagnitudeIsGreaterThan(0.5F)) {
+						pie.SubCursorVisible = true;
+						pie.SubCursorAngle = NormalizeAngleBetween0And2PI(cursor.GetAbsRadAngle());
+						setSubHovered(PieMenu::FindSliceIndexAtAngle(subMenu->Slices, subMenu->RotAngle, pie.SubCursorAngle), false);
+						subHoverLimitMS = start.MouseControlled ? 50 : 500;
+						msSinceSubHoverInput = 0;
+					} else if (msSinceSubHoverInput > subHoverLimitMS) {
+						subMenuCloses = true;
+					}
+				} else if (digitalActive) {
+					if (std::optional<Directions> pressed = firstPressed(update)) {
+						PieDigitalStep step = digitalStep(pie.SubMenuOf, pie.SubHoveredSlice, *pressed);
+						if (step.Disable) {
+							subMenuCloses = true;
+						} else if (!step.Ignored) {
+							setSubHovered(step.HoveredSlice, step.MoveCursorToSlice);
+							if (step.CursorToEmptyQuadrant) {
+								pie.SubCursorVisible = true;
+								pie.SubCursorAngle = step.CursorAngle;
+							}
+						}
+						subHoverLimitMS = 2000;
+						msSinceSubHoverInput = 0;
+					}
 				}
-			} else if (digitalActive) {
-				for (const auto& [controlState, direction]: PieMenu::c_ControlStateDirections) {
-					if (isPressed(update, controlState)) {
-						PieDigitalStep step = digitalStep(pie.HoveredSlice, direction);
+				if (subMenuCloses) {
+					Directions direction = subMenu->Direction;
+					closeSubMenu();
+					msSinceHoverOpenReset = 0;
+					hoverLimitMS = 2000;
+					// The analog cursor, or going back out the way it came with the keyboard, leaves the menu's hover too, and the menu skips its input this update.
+					if (analogActive || isDirectionPressed(update, PieMenu::c_OppositeDirections.at(direction))) {
+						setHovered(-1, false);
+						skipInput = true;
+					}
+				}
+			}
+			if (pie.SubMenuOf < 0 && !skipInput) {
+				if (analogActive) {
+					Vector cursor = analogCursor(updateIndex);
+					if (cursor.MagnitudeIsGreaterThan(0.5F)) {
+						pie.CursorVisible = true;
+						pie.CursorAngle = NormalizeAngleBetween0And2PI(cursor.GetAbsRadAngle());
+						setHovered(PieMenu::FindSliceIndexAtAngle(start.Slices, start.RotAngle, pie.CursorAngle), false);
+						hoverLimitMS = start.MouseControlled ? 50 : 500;
+						anyInput = true;
+					}
+				} else if (digitalActive) {
+					if (std::optional<Directions> pressed = firstPressed(update)) {
+						PieDigitalStep step = digitalStep(-1, pie.HoveredSlice, *pressed);
 						if (step.Disable) {
 							// The button is still held, so the end of the update opens it again.
 							close(simUpdate);
@@ -283,28 +434,44 @@ PredictedPieMenu InstantInput::PredictPieMenu(const std::vector<PendingInputUpda
 						}
 						hoverLimitMS = 2000;
 						anyInput = true;
-						break;
 					}
 				}
 			}
 			if (anyInput) {
 				msSinceHoverInput = 0;
 			}
+
+			// PieMenu::UpdateSliceActivation: a press on a slice with a sub-menu opens it, as does hovering it long enough.
+			if (pie.Open && pie.HoveredSlice >= 0 && pie.SubMenuOf < 0) {
+				if (pressPrimary) {
+					msSinceHoverInput = 0;
+				}
+				const PieSubMenuLayout* hoveredSubMenu = subMenuOf(pie.HoveredSlice);
+				if (hoveredSubMenu && ((pressPrimary && hoveredSubMenu->SliceEnabled) || msSinceHoverOpenReset > start.SubMenuHoverOpenDelayMS)) {
+					openSubMenu(pie.HoveredSlice, analogActive);
+				}
+			}
 		}
 
-		// The end of PieMenu::Update: SetEnabled with PIE_MENU_ACTIVE, then the hover timer.
-		bool active = analogActive || digitalActive;
+		// The end of PieMenu::Update: SetEnabled with PIE_MENU_ACTIVE, then the hover timer, then the opening animation.
 		if (active && (!pie.Open || reopen)) {
 			pie.Open = true;
 			pie.OpenUpdate = simUpdate;
 			pie.CloseUpdate = -1;
 			mouseAim.Reset();
+			opening = true;
 		} else if (!active && pie.Open) {
 			close(simUpdate);
 		}
 		if (msSinceHoverInput > hoverLimitMS) {
 			setHovered(-1, false);
 		}
+		if (opening && !isOpening(simUpdate)) {
+			opening = false;
+			msSinceHoverOpenReset = 0;
+		}
+		wasActive = active;
+		wasSubMenuOpen = pie.Open && pie.SubMenuOf >= 0;
 	}
 	return pie;
 }
@@ -323,6 +490,8 @@ void InstantInput::Prepare() {
 	s_PieOverride = false;
 	s_PieDrawn = nullptr;
 	s_PieDrawnOpen = false;
+	s_CarouselDrawnOpen = false;
+	s_CarouselProgress = 0;
 	s_DrawnMarkedID = 0;
 	s_HideSimRings = false;
 	GameActivity* activity = dynamic_cast<GameActivity*>(g_ActivityMan.GetActivity());
@@ -481,7 +650,7 @@ void InstantInput::PreparePieMenus(const GameActivity* activity, int player, con
 
 	// The local player's actor's own menu. GameActivity::Update only prepares it for opening in a normal view, and a switch takes the input elsewhere.
 	PieMenu* menu = controlledActor ? controlledActor->GetPieMenu() : nullptr;
-	if (!menu || s_SimViewState != ViewState::Normal || s_View.ViewState != ViewState::Normal || !s_View.Switches.empty() || !menu->IsInNormalAnimationMode() || menu->GetController()->IsDisabled() || menu->HasSubPieMenuOpen()) {
+	if (!menu || s_SimViewState != ViewState::Normal || s_View.ViewState != ViewState::Normal || !s_View.Switches.empty() || !menu->IsInNormalAnimationMode() || menu->GetController()->IsDisabled()) {
 		ForgetPieMenu();
 		return;
 	}
@@ -514,13 +683,12 @@ void InstantInput::PreparePieMenus(const GameActivity* activity, int player, con
 		s_PieCopy = dynamic_cast<PieMenu*>(menu->Clone());
 		activity->PreparePieMenuForOpening(player, *s_PieCopy);
 		controlledActor->SetPieSlicesForOpenMenu(*s_PieCopy);
+		s_PieCopy->PrepareSubPieMenusForDrawing();
 		s_PieCopySource = std::move(source);
 	}
+	// The menu follows its actor every update, and the copy follows the menu.
+	s_PieCopy->SetPos(menu->GetPos());
 	const std::vector<PieSlice*>& copySlices = s_PieCopy->GetPieSlices();
-	auto indexOf = [&copySlices](const PieSlice* pieSlice) {
-		auto found = std::find(copySlices.begin(), copySlices.end(), pieSlice);
-		return found == copySlices.end() ? -1 : static_cast<int>(found - copySlices.begin());
-	};
 
 	PieMenuStart start;
 	start.Open = menuOpen;
@@ -529,6 +697,7 @@ void InstantInput::PreparePieMenus(const GameActivity* activity, int player, con
 	start.OpenUpdate = menuOpen ? (s_PieOpenUpdate >= 0 ? s_PieOpenUpdate : start.FirstUpdate - 1000) : -1;
 	start.MouseControlled = menu->GetController()->IsMouseControlled();
 	start.MouseTrapRadius = g_UInputMan.GetMouseTrapRadius();
+	start.MouseAngleInDegrees = g_UInputMan.IsMultiMouseKeyboardEnabled();
 	start.MouseAim = g_UInputMan.AnalogAimValues(player) * start.MouseTrapRadius;
 	if (!start.MouseControlled) {
 		start.StickAims = g_UInputMan.PendingAnalogAimValues(player);
@@ -537,6 +706,28 @@ void InstantInput::PreparePieMenus(const GameActivity* activity, int player, con
 		start.Slices.emplace_back(pieSlice->GetStartAngle(), pieSlice->GetSlotCount());
 	}
 	start.RotAngle = s_PieCopy->GetRotAngle();
+	start.SubMenus.resize(copySlices.size());
+	for (size_t sliceIndex = 0; sliceIndex < copySlices.size(); ++sliceIndex) {
+		const PieMenu* subMenu = copySlices[sliceIndex]->GetSubPieMenu();
+		if (!subMenu || subMenu->GetDirectionIfSubPieMenu() == Directions::None) {
+			continue;
+		}
+		PieSubMenuLayout& layout = start.SubMenus[sliceIndex];
+		layout.Exists = true;
+		layout.SliceEnabled = copySlices[sliceIndex]->IsEnabled();
+		const std::vector<PieSlice*>& subSlices = subMenu->GetPieSlices();
+		for (const PieSlice* subSlice: subSlices) {
+			layout.Slices.emplace_back(subSlice->GetStartAngle(), subSlice->GetSlotCount());
+		}
+		layout.RotAngle = subMenu->GetRotAngle();
+		layout.Direction = subMenu->GetDirectionIfSubPieMenu();
+		auto middle = std::find(subSlices.begin(), subSlices.end(), subMenu->GetSubPieMenuMiddleSlice());
+		layout.MiddleSlice = middle == subSlices.end() ? -1 : static_cast<int>(middle - subSlices.begin());
+	}
+	std::tie(start.SubMenuHoverOpenElapsedMS, start.SubMenuHoverOpenDelayMS) = menu->GetSubPieMenuHoverOpenTimes();
+	// The carousel is open with the menu, and closed while a sub-menu is.
+	start.CarouselOpen = menuOpen && !menu->HasSubPieMenuOpen();
+	start.CarouselUpdate = s_CarouselUpdate >= 0 ? s_CarouselUpdate : start.FirstUpdate - 1000;
 	if (menuOpen) {
 		// The copy of an open menu has the same slices in the same order.
 		const std::vector<PieSlice*>& menuSlices = menu->GetPieSlices();
@@ -544,11 +735,27 @@ void InstantInput::PreparePieMenus(const GameActivity* activity, int player, con
 		start.HoveredSlice = hovered != menuSlices.end() && menuSlices.size() == copySlices.size() ? static_cast<int>(hovered - menuSlices.begin()) : -1;
 		start.CursorVisible = menu->IsCursorInVisiblePosition();
 		start.CursorAngle = menu->GetCursorAngle();
+		// The copy's sub-menus are copies of the menu's, or laid out the same way, so their slices are in the same order too.
+		if (const PieMenu* subMenu = menu->GetActiveSubPieMenu(); subMenu && start.HoveredSlice >= 0) {
+			start.SubMenuOf = start.HoveredSlice;
+			const std::vector<PieSlice*>& subSlices = subMenu->GetPieSlices();
+			auto subHovered = std::find(subSlices.begin(), subSlices.end(), subMenu->GetHoveredPieSlice());
+			start.SubHoveredSlice = subHovered == subSlices.end() ? -1 : static_cast<int>(subHovered - subSlices.begin());
+			start.SubCursorVisible = subMenu->IsCursorInVisiblePosition();
+			start.SubCursorAngle = subMenu->GetCursorAngle();
+			std::tie(start.SubHoverElapsedMS, start.SubHoverLimitMS) = subMenu->GetHoverTimes();
+		}
 	}
-	auto digitalStep = [&copySlices, &indexOf](int hoveredSlice, Directions pressed) {
-		PieMenu::DigitalStep step = s_PieCopy->GetDigitalStep(hoveredSlice >= 0 ? copySlices[hoveredSlice] : nullptr, pressed);
+	auto subMenuOf = [&copySlices](int slice) {
+		return slice >= 0 && slice < static_cast<int>(copySlices.size()) ? copySlices[slice]->GetSubPieMenu() : nullptr;
+	};
+	auto digitalStep = [&subMenuOf](int subMenuSlice, int hoveredSlice, Directions pressed) {
+		const PieMenu* stepMenu = subMenuSlice >= 0 ? subMenuOf(subMenuSlice) : s_PieCopy;
+		const std::vector<PieSlice*>& stepSlices = stepMenu->GetPieSlices();
+		PieMenu::DigitalStep step = stepMenu->GetDigitalStep(hoveredSlice >= 0 && hoveredSlice < static_cast<int>(stepSlices.size()) ? stepSlices[hoveredSlice] : nullptr, pressed);
+		auto stepHovered = std::find(stepSlices.begin(), stepSlices.end(), step.HoveredPieSlice);
 		PieDigitalStep byIndex;
-		byIndex.HoveredSlice = step.HoveredPieSlice ? indexOf(step.HoveredPieSlice) : -1;
+		byIndex.HoveredSlice = stepHovered == stepSlices.end() ? -1 : static_cast<int>(stepHovered - stepSlices.begin());
 		byIndex.MoveCursorToSlice = step.MoveCursorToSlice;
 		byIndex.CursorToEmptyQuadrant = step.CursorToEmptyQuadrant;
 		byIndex.CursorAngle = step.CursorAngle;
@@ -560,12 +767,20 @@ void InstantInput::PreparePieMenus(const GameActivity* activity, int player, con
 
 	// The animations count from their updates up to the newest pending one, which is the input being given now.
 	long long now = start.FirstUpdate + static_cast<long long>(updates.size()) - 1;
+	s_CarouselUpdate = pie.CarouselUpdate;
+	s_CarouselDrawnOpen = pie.CarouselOpen;
+	double carouselProgress = std::clamp(static_cast<double>(now - pie.CarouselUpdate) * msPerUpdate / static_cast<double>(InventoryMenuGUI::c_EnableDisableAnimationMS), 0.0, 1.0);
+	s_CarouselProgress = static_cast<float>(pie.CarouselOpen ? carouselProgress : 1.0 - carouselProgress);
 	if (pie.Open) {
 		s_PieOpenUpdate = pie.OpenUpdate;
 		s_PieCloseUpdate = -1;
 		auto [radius, opened] = PieMenu::GetAnimationRadius(static_cast<double>(std::max(0LL, now - s_PieOpenUpdate)) * msPerUpdate, false, s_PieCopy->GetFullInnerRadius());
 		const PieSlice* hovered = pie.HoveredSlice >= 0 && pie.HoveredSlice < static_cast<int>(copySlices.size()) ? copySlices[pie.HoveredSlice] : nullptr;
 		s_PieCopy->PoseForDrawing(radius, opened, hovered, pie.CursorVisible, pie.CursorAngle);
+		const PieMenu* openSubMenu = subMenuOf(pie.SubMenuOf);
+		const std::vector<PieSlice*>* subSlices = openSubMenu ? &openSubMenu->GetPieSlices() : nullptr;
+		const PieSlice* subHovered = subSlices && pie.SubHoveredSlice >= 0 && pie.SubHoveredSlice < static_cast<int>(subSlices->size()) ? (*subSlices)[pie.SubHoveredSlice] : nullptr;
+		s_PieCopy->PoseSubPieMenuForDrawing(openSubMenu ? copySlices[pie.SubMenuOf] : nullptr, subHovered, pie.SubCursorVisible, pie.SubCursorAngle);
 		s_PieOverride = true;
 		s_PieDrawn = s_PieCopy;
 		s_PieDrawnOpen = true;
@@ -580,13 +795,15 @@ void InstantInput::PreparePieMenus(const GameActivity* activity, int player, con
 		s_PieActorID = controlledActor->GetUniqueID();
 		return;
 	}
-	// The predicted closing plays once, and the simulation's own closing isn't drawn after it.
+	// The predicted closing plays once, and the simulation's own closing isn't drawn after it, nor its carousel's.
 	auto [radius, closed] = PieMenu::GetAnimationRadius(static_cast<double>(std::max(0LL, now - s_PieCloseUpdate)) * msPerUpdate, true, s_PieCopy->GetFullInnerRadius());
 	s_PieOverride = true;
+	bool simCarouselClosed = !pie.CarouselOpen && static_cast<double>(start.FirstUpdate - 1 - pie.CarouselUpdate) * msPerUpdate > static_cast<double>(InventoryMenuGUI::c_EnableDisableAnimationMS);
 	if (!closed) {
+		s_PieCopy->PoseSubPieMenuForDrawing(nullptr, nullptr, false, 0);
 		s_PieCopy->PoseForDrawing(radius, false, nullptr, false, 0);
 		s_PieDrawn = s_PieCopy;
-	} else if (!menu->IsVisible()) {
+	} else if (!menu->IsVisible() && simCarouselClosed) {
 		ForgetPieMenu();
 		s_PieActorID = controlledActor->GetUniqueID();
 		s_PieOverride = false;
@@ -603,6 +820,7 @@ void InstantInput::ForgetPieMenu() {
 	s_PieOverride = false;
 	s_PieDrawn = nullptr;
 	s_PieDrawnOpen = false;
+	s_CarouselUpdate = -1;
 }
 
 void InstantInput::ForgetRing() {
@@ -627,6 +845,13 @@ const PieMenu* InstantInput::GetDrawnPieMenu(const Actor* actor, int screen) {
 		return nullptr;
 	}
 	return ownMenu;
+}
+
+std::optional<float> InstantInput::GetCarouselAhead(int screen, bool simCarouselOpen) {
+	if (!NetLockstep::IsActive() || screen != s_Screen || !s_PieOverride || (s_CarouselDrawnOpen && simCarouselOpen)) {
+		return std::nullopt;
+	}
+	return s_CarouselProgress;
 }
 
 bool InstantInput::IsPieMenuDrawnOpen() {
@@ -793,7 +1018,7 @@ bool InstantInput::Check() {
 			allPassed = false;
 		}
 	};
-	auto noDigitalSteps = [](int hoveredSlice, Directions) { PieDigitalStep step; step.HoveredSlice = hoveredSlice; step.Ignored = true; return step; };
+	auto noDigitalSteps = [](int, int hoveredSlice, Directions) { PieDigitalStep step; step.HoveredSlice = hoveredSlice; step.Ignored = true; return step; };
 	auto holdPieButton = [](std::vector<PendingInputUpdate>& updates, InputElements element, int from, int until) {
 		updates[from].Pressed[element] = true;
 		for (int updateIndex = from; updateIndex <= until; ++updateIndex) {
@@ -829,7 +1054,7 @@ bool InstantInput::Check() {
 
 	PieMenuStart keyboardPie = mousePie;
 	keyboardPie.MouseControlled = false;
-	auto rightHoversFirst = [](int hoveredSlice, Directions pressed) {
+	auto rightHoversFirst = [](int, int hoveredSlice, Directions pressed) {
 		PieDigitalStep step;
 		step.HoveredSlice = hoveredSlice;
 		if (hoveredSlice < 0 && pressed == Directions::Right) {
@@ -861,6 +1086,101 @@ bool InstantInput::Check() {
 		update.Held[InputElements::INPUT_PIEMENU_ANALOG] = true;
 	}
 	expectPie("pie-hover-timeout", PredictPieMenu(updates, openPie, msPerUpdate, noDigitalSteps), true, 90, -1, -1, false);
+
+	// Slice 0 has a sub-menu of five one-slot slices opening to the right, unrotated, so its middle slice is centred on 0 and its cursor kept within two slots of 0.
+	const float slot = PieQuadrant::c_PieSliceSlotSize;
+	PieSubMenuLayout rightSubMenu;
+	rightSubMenu.Exists = true;
+	for (int sliceIndex = 0; sliceIndex < 5; ++sliceIndex) {
+		rightSubMenu.Slices.emplace_back(NormalizeAngleBetween0And2PI((static_cast<float>(sliceIndex) - 2.5F) * slot), 1);
+	}
+	rightSubMenu.Direction = Directions::Right;
+	rightSubMenu.MiddleSlice = 2;
+	auto expectSub = [&allPassed](const std::string& name, const PredictedPieMenu& pie, int subMenuOf, int subHoveredSlice, int hoveredSlice, std::optional<float> subCursorAngle = std::nullopt) {
+		bool angleMatches = !subCursorAngle || std::abs(NormalizeAngleBetween0And2PI(pie.SubCursorAngle - *subCursorAngle + c_PI) - c_PI) < 1e-4F;
+		if (pie.SubMenuOf != subMenuOf || pie.SubHoveredSlice != subHoveredSlice || pie.HoveredSlice != hoveredSlice || !angleMatches) {
+			std::cerr << std::format("Instant input case {}: expected sub-menu of {}, sub slice {} at {:.4f}, slice {}; got sub-menu of {}, sub slice {} at {:.4f}, slice {}.", name,
+			    subMenuOf, subHoveredSlice, subCursorAngle.value_or(0), hoveredSlice, pie.SubMenuOf, pie.SubHoveredSlice, pie.SubCursorAngle, pie.HoveredSlice) << std::endl;
+			allPassed = false;
+		}
+	};
+	auto holdAnalog = [](int count) {
+		std::vector<PendingInputUpdate> held(count);
+		for (PendingInputUpdate& update: held) {
+			update.Held[InputElements::INPUT_PIEMENU_ANALOG] = true;
+		}
+		return held;
+	};
+	PieMenuStart subPie = openPie;
+	subPie.HoveredSlice = 0;
+	subPie.CursorAngle = slot / 2.0F;
+	subPie.MouseAim = Vector(300, 0);
+	subPie.SubMenus = {rightSubMenu};
+
+	// The hover-open timer is strict: 990 ms on, an update of 16.7 ms opens it, and 980 ms on doesn't.
+	subPie.SubMenuHoverOpenElapsedMS = 990;
+	expectSub("pie-sub-hover-open", PredictPieMenu(holdAnalog(1), subPie, msPerUpdate, noDigitalSteps), 0, 2, 0, 0.0F);
+	subPie.SubMenuHoverOpenElapsedMS = 980;
+	expectSub("pie-sub-not-yet", PredictPieMenu(holdAnalog(1), subPie, msPerUpdate, noDigitalSteps), -1, -1, 0);
+	updates = holdAnalog(1);
+	updates[0].MousePressed[MouseButtons::MOUSE_LEFT] = true;
+	subPie.SubMenuHoverOpenElapsedMS = 0;
+	expectSub("pie-sub-press", PredictPieMenu(updates, subPie, msPerUpdate, noDigitalSteps), 0, 2, 0);
+
+	// Opening puts the mouse's aim at 0.75 of the trap radius towards the sub-menu, (262.5, 0), so the next update's (0, 30) × 3 leaves it at (262.5, 90): slice 1.
+	subPie.MouseAim = Vector(300, -60);
+	subPie.SubMenuHoverOpenElapsedMS = 990;
+	updates = holdAnalog(2);
+	updates[1].MouseMotion = Vector(0, 30);
+	expectSub("pie-sub-open-aim", PredictPieMenu(updates, subPie, msPerUpdate, noDigitalSteps), 0, 1, 0, std::atan2(-90.0F, 262.5F));
+
+	// With more than one mouse, UInputMan::SetMouseValueAngle takes the angle as degrees: a sub-menu rotated by 0.5 points the mouse at 0.5 degrees, in slice 0, not at 0.5 radians in slice 2.
+	PieMenuStart degreesSubPie = subPie;
+	degreesSubPie.MouseAngleInDegrees = true;
+	degreesSubPie.SubMenus[0].RotAngle = 0.5F;
+	expectSub("pie-sub-open-aim-degrees", PredictPieMenu(holdAnalog(2), degreesSubPie, msPerUpdate, noDigitalSteps), 0, 0, 0, 0.5F * c_PI / 180.0F);
+
+	PieMenuStart openSubPie = subPie;
+	openSubPie.SubMenuOf = 0;
+	openSubPie.SubHoveredSlice = 2;
+	openSubPie.SubCursorVisible = true;
+	openSubPie.SubHoverLimitMS = 50;
+	openSubPie.MouseAim = Vector(300, -120);
+	expectSub("pie-sub-follows", PredictPieMenu(holdAnalog(1), openSubPie, msPerUpdate, noDigitalSteps), 0, 3, 0, std::atan2(120.0F, 300.0F));
+	openSubPie.MouseAim = Vector(0, -300);
+	expectSub("pie-sub-clamped", PredictPieMenu(holdAnalog(1), openSubPie, msPerUpdate, noDigitalSteps), 0, 4, 0, 2.0F * slot);
+
+	// The sub-menu closes once its hover timer runs out with the cursor near the middle, and the analog cursor clears the menu's own hover with it.
+	openSubPie.MouseAim = Vector();
+	openSubPie.SubHoverElapsedMS = 40;
+	expectSub("pie-sub-timeout", PredictPieMenu(holdAnalog(1), openSubPie, msPerUpdate, noDigitalSteps), -1, -1, -1);
+
+	// Pressing back the way it opened closes it with the keyboard, clearing the menu's hover too.
+	PieMenuStart keyboardSubPie = openSubPie;
+	keyboardSubPie.MouseControlled = false;
+	auto leftLeavesSubMenu = [](int subMenuOf, int hoveredSlice, Directions pressed) {
+		PieDigitalStep step;
+		step.HoveredSlice = hoveredSlice;
+		step.Disable = subMenuOf == 0 && pressed == Directions::Left;
+		step.Ignored = !step.Disable;
+		return step;
+	};
+	updates = updatesOf(1);
+	updates[0].Held[InputElements::INPUT_PIEMENU_DIGITAL] = true;
+	updates[0].Pressed[InputElements::INPUT_L_LEFT] = updates[0].Held[InputElements::INPUT_L_LEFT] = true;
+	expectSub("pie-sub-digital-exit", PredictPieMenu(updates, keyboardSubPie, msPerUpdate, leftLeavesSubMenu), -1, -1, -1);
+
+	// GameActivity::Update runs before the actors, so the carousel follows the menu an update late: it opens after the menu, and closes after a sub-menu opens.
+	auto expectCarousel = [&allPassed](const std::string& name, const PredictedPieMenu& pie, bool open, long long update) {
+		if (pie.CarouselOpen != open || pie.CarouselUpdate != update) {
+			std::cerr << std::format("Instant input case {}: expected the carousel open {} from {}, got {} from {}.", name, open, update, pie.CarouselOpen, pie.CarouselUpdate) << std::endl;
+			allPassed = false;
+		}
+	};
+	expectCarousel("pie-carousel-open", PredictPieMenu(holdAnalog(3), mousePie, msPerUpdate, noDigitalSteps), true, 101);
+	subPie.CarouselOpen = true;
+	subPie.CarouselUpdate = 50;
+	expectCarousel("pie-carousel-sub-menu", PredictPieMenu(holdAnalog(3), subPie, msPerUpdate, noDigitalSteps), false, 101);
 
 	auto expectRadius = [&allPassed](const std::string& name, std::pair<int, bool> radius, int expectedRadius, bool expectedDone) {
 		if (radius.first != expectedRadius || radius.second != expectedDone) {

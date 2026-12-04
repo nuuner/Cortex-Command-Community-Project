@@ -290,6 +290,7 @@ namespace RTE {
 
 #pragma region Drawing Ahead
 		static const std::unordered_map<ControlState, Directions> c_ControlStateDirections; //!< A map of ControlStates to Directions, for translating between the two. HandleDigitalInput goes through it in its order.
+		static const std::unordered_map<Directions, Directions> c_OppositeDirections; //!< A map of Directions to their opposite Directions, for zooming between PieQuadrants with the keyboard.
 
 		/// Finds the PieSlice an analog cursor at an angle hovers, the way HandleAnalogInput does.
 		/// @param startAnglesAndSlotCounts Each PieSlice's start angle and slot count, in the order HandleAnalogInput goes through them.
@@ -341,6 +342,36 @@ namespace RTE {
 		/// @param cursorVisible Whether the cursor is shown.
 		/// @param cursorAngle Where the cursor is.
 		void PoseForDrawing(int innerRadius, bool enabled, const PieSlice* hoveredSlice, bool cursorVisible, float cursorAngle);
+
+		/// Gets the open sub-PieMenu.
+		/// @return The open sub-PieMenu, or nullptr for none.
+		const PieMenu* GetActiveSubPieMenu() const { return m_ActiveSubPieMenu; }
+
+		/// Gets the PieQuadrant of its parent a sub-PieMenu opens out of.
+		/// @return The direction, or None for a PieMenu that isn't a sub-PieMenu.
+		Directions GetDirectionIfSubPieMenu() const { return m_DirectionIfSubPieMenu; }
+
+		/// Gets the PieSlice a sub-PieMenu hovers when it opens, the middle one of its PieQuadrant.
+		/// @return The PieSlice, or nullptr for none or for a PieMenu that isn't a sub-PieMenu.
+		const PieSlice* GetSubPieMenuMiddleSlice() const { return IsSubPieMenu() ? m_PieQuadrants.at(m_DirectionIfSubPieMenu).m_MiddlePieSlice.get() : nullptr; }
+
+		/// Gets how long the hovered PieSlice has been hovered towards opening its sub-PieMenu, and how long that takes.
+		/// @return The elapsed and limit real time of the sub-PieMenu hover open timer, in ms.
+		std::pair<double, double> GetSubPieMenuHoverOpenTimes() const { return {m_SubPieMenuHoverOpenTimer.GetElapsedRealTimeMS(), m_SubPieMenuHoverOpenTimer.GetRealTimeLimitMS()}; }
+
+		/// Gets how long the hover has gone without input, and how long it lasts that way.
+		/// @return The elapsed and limit real time of the hover timer, in ms.
+		std::pair<double, double> GetHoverTimes() const { return {m_HoverTimer.GetElapsedRealTimeMS(), m_HoverTimer.GetRealTimeLimitMS()}; }
+
+		/// Lays out a drawing copy's sub-PieMenus the way opening them would, which only changes them the first time, as for the simulation's.
+		void PrepareSubPieMenusForDrawing();
+
+		/// Sets which of a drawing copy's sub-PieMenus is open and how it looks, fully open, the way the simulation's would look with these.
+		/// @param sliceWithSubPieMenu The PieSlice whose sub-PieMenu is open, one of this copy's, or nullptr for none.
+		/// @param hoveredSlice The sub-PieMenu's hovered PieSlice, one of its own, or nullptr for none.
+		/// @param cursorVisible Whether its cursor is shown.
+		/// @param cursorAngle Where its cursor is.
+		void PoseSubPieMenuForDrawing(const PieSlice* sliceWithSubPieMenu, const PieSlice* hoveredSlice, bool cursorVisible, float cursorAngle);
 #pragma endregion
 
 	private:
@@ -378,7 +409,6 @@ namespace RTE {
 		static constexpr int c_PieSliceWithSubPieMenuExtraThickness = 3; //!< The extra thickness to be added to PieSlices with a sub-PieMenu.
 
 		static const std::unordered_map<std::string, IconSeparatorMode> c_IconSeparatorModeMap; //!< A map of strings to IconSeparatorModes to support string parsing for the IconSeparatorMode enum.
-		static const std::unordered_map<Directions, Directions> c_OppositeDirections; //!< A map of Directions to their opposite Directions, for zooming between PieQuadrants with the keyboard.
 		static const std::unordered_map<Directions, Directions> c_CounterClockwiseDirections; //!< A map of Directions to the Direction that is CCW from them, for moving between PieQuadrants with the keyboard.
 
 		static Entity::ClassInfo m_sClass; //!< ClassInfo for this class.

@@ -911,6 +911,29 @@ void PieMenu::PoseForDrawing(int innerRadius, bool enabled, const PieSlice* hove
 	}
 }
 
+void PieMenu::PrepareSubPieMenusForDrawing() {
+	if (!m_IsDrawingCopy) {
+		return;
+	}
+	for (const PieSlice* pieSlice: m_CurrentPieSlices) {
+		if (pieSlice->GetSubPieMenu()) {
+			PreparePieSliceSubPieMenuForUse(pieSlice);
+		}
+	}
+}
+
+void PieMenu::PoseSubPieMenuForDrawing(const PieSlice* sliceWithSubPieMenu, const PieSlice* hoveredSlice, bool cursorVisible, float cursorAngle) {
+	// The simulation's menus keep their own open sub-PieMenu.
+	if (!m_IsDrawingCopy) {
+		return;
+	}
+	m_ActiveSubPieMenu = sliceWithSubPieMenu ? sliceWithSubPieMenu->GetSubPieMenu() : nullptr;
+	if (m_ActiveSubPieMenu) {
+		m_ActiveSubPieMenu->m_CenterPos = m_CenterPos;
+		m_ActiveSubPieMenu->PoseForDrawing(m_ActiveSubPieMenu->m_FullInnerRadius, true, hoveredSlice, cursorVisible, cursorAngle);
+	}
+}
+
 void PieMenu::UpdateSliceActivation() {
 	const Controller* controller = GetController();
 	if (controller && (controller->IsState(ControlState::PRESS_PRIMARY) || (m_HoveredPieSlice != m_AlreadyActivatedPieSlice && controller->IsState(ControlState::RELEASE_SECONDARY)))) {

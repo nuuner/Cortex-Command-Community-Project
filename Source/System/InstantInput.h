@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -58,6 +59,16 @@ namespace RTE {
 		std::vector<PredictedControls> Controls; //!< What Controller makes of each pending update.
 	};
 
+	/// A slice's sub-menu, laid out as PieMenu::PreparePieSliceSubPieMenuForUse leaves it.
+	struct PieSubMenuLayout {
+		bool Exists = false; //!< Whether the slice has a sub-menu.
+		bool SliceEnabled = true; //!< Whether the slice is enabled, which a press needs to open its sub-menu.
+		std::vector<std::pair<float, int>> Slices; //!< Each of the sub-menu's slices' start angle and slot count, in its order.
+		float RotAngle = 0; //!< The sub-menu's rotation.
+		Directions Direction = Directions::None; //!< The quadrant of the parent it opens out of.
+		int MiddleSlice = -1; //!< The slice it hovers on opening, the middle one of that quadrant, or -1 for none.
+	};
+
 	/// How the local player's actor's pie menu is before the pending input.
 	struct PieMenuStart {
 		bool Open = false; //!< Whether the menu is open: enabling or enabled, in its normal animation mode.
@@ -66,12 +77,24 @@ namespace RTE {
 		bool MouseControlled = false; //!< Whether the player aims with a mouse.
 		Vector MouseAim; //!< The mouse's analog aim in pixels, as UInputMan has it before the first pending update.
 		float MouseTrapRadius = 350; //!< UInputMan's mouse trap radius, which caps the mouse's analog aim.
+		bool MouseAngleInDegrees = false; //!< Whether UInputMan::SetMouseValueAngle takes its radians as degrees, as it does with more than one mouse.
 		std::vector<Vector> StickAims; //!< For a gamepad, its aim stick in each pending update.
 		std::vector<std::pair<float, int>> Slices; //!< Each slice's start angle and slot count, in the menu's order.
 		float RotAngle = 0; //!< The menu's rotation.
 		int HoveredSlice = -1; //!< The hovered slice's index, or -1 for none.
 		bool CursorVisible = false; //!< Whether the menu's cursor is shown.
 		float CursorAngle = 0; //!< Where the menu's cursor is.
+		std::vector<PieSubMenuLayout> SubMenus; //!< Each slice's sub-menu, by slice index. Slices past its end have none.
+		double SubMenuHoverOpenDelayMS = 1000; //!< How long a slice with a sub-menu is hovered before it opens.
+		double SubMenuHoverOpenElapsedMS = 0; //!< How long the hovered slice has been hovered towards that.
+		int SubMenuOf = -1; //!< The slice whose sub-menu is open, or -1 for none.
+		int SubHoveredSlice = -1; //!< The open sub-menu's hovered slice, or -1 for none.
+		bool SubCursorVisible = false; //!< Whether the open sub-menu's cursor is shown.
+		float SubCursorAngle = 0; //!< Where the open sub-menu's cursor is.
+		double SubHoverLimitMS = 2000; //!< The open sub-menu's hover timer limit, past which it closes without input.
+		double SubHoverElapsedMS = 0; //!< How long that timer has run.
+		bool CarouselOpen = false; //!< Whether GameActivity has the inventory carousel open for the menu.
+		long long CarouselUpdate = -1; //!< The simulation update the carousel last opened or closed in, or -1 when that isn't known.
 	};
 
 	/// What a press in a direction does to a digitally controlled pie menu, by slice index, as PieMenu::GetDigitalStep has it.
@@ -92,6 +115,12 @@ namespace RTE {
 		int HoveredSlice = -1; //!< The hovered slice's index, or -1 for none.
 		bool CursorVisible = false; //!< Whether its cursor is shown.
 		float CursorAngle = 0; //!< Where its cursor is.
+		int SubMenuOf = -1; //!< The slice whose sub-menu is open, or -1 for none. Its slice is hovered then, and the cursor hidden.
+		int SubHoveredSlice = -1; //!< The open sub-menu's hovered slice, or -1 for none.
+		bool SubCursorVisible = false; //!< Whether the open sub-menu's cursor is shown.
+		float SubCursorAngle = 0; //!< Where the open sub-menu's cursor is.
+		bool CarouselOpen = false; //!< Whether the inventory carousel is open.
+		long long CarouselUpdate = -1; //!< The simulation update the carousel last opened or closed in, or -1 when that isn't known.
 	};
 
 	/// Shows the local player what their input does without the input delay of a lockstep game: switching actors, where cursors are, and what the camera looks at.
@@ -119,13 +148,13 @@ namespace RTE {
 		static Vector PredictCursor(const PredictedView& view, int fromUpdate, int untilUpdate, const Vector& start, double keyAccelSeconds, float moveScale, double msPerUpdate, const std::function<void(Vector&)>& settle);
 
 		/// Works out the local player's actor's pie menu once the pending input has been applied, the way Controller and PieMenu::Update would.
-		/// Only the menu's own input is followed: no sub-menus, and the analog cursor's angle limits only apply to those.
+		/// Also follows its sub-menus, and the inventory carousel GameActivity opens with it.
 		/// @param updates The pending input, one entry per pending update.
 		/// @param start How the menu is before the first of them.
 		/// @param msPerUpdate How much real time passes in a simulation update.
-		/// @param digitalStep What a press in a direction does, given the hovered slice's index.
+		/// @param digitalStep What a press in a direction does, given the slice whose sub-menu it is in (-1 for the menu itself) and the hovered slice's index there.
 		/// @return The menu after all of them.
-		static PredictedPieMenu PredictPieMenu(const std::vector<PendingInputUpdate>& updates, const PieMenuStart& start, double msPerUpdate, const std::function<PieDigitalStep(int hoveredSlice, Directions pressed)>& digitalStep);
+		static PredictedPieMenu PredictPieMenu(const std::vector<PendingInputUpdate>& updates, const PieMenuStart& start, double msPerUpdate, const std::function<PieDigitalStep(int subMenuOf, int hoveredSlice, Directions pressed)>& digitalStep);
 
 		/// Works out what to draw ahead for the local player. Can be called more than once a frame, and each call starts over.
 		static void Prepare();
@@ -173,6 +202,12 @@ namespace RTE {
 		/// @return The menu to draw: the actor's own to draw it as usual, another one in its place, or nullptr to draw none.
 		static const PieMenu* GetDrawnPieMenu(const Actor* actor, int screen);
 
+		/// Gets how to draw a screen's inventory carousel, which opens and closes with the pie menu drawn ahead.
+		/// @param screen The screen being drawn.
+		/// @param simCarouselOpen Whether the simulation's carousel is fully open. It is drawn once both are, for its animations, as its opening would play again.
+		/// @return How far open to draw the carousel ahead instead of the simulation's, or nothing to draw the simulation's as usual.
+		static std::optional<float> GetCarouselAhead(int screen, bool simCarouselOpen);
+
 		/// Gets whether the local player's actor's pie menu is drawn open ahead of the simulation, which then doesn't aim.
 		/// @return Whether it is, in a lockstep game.
 		static bool IsPieMenuDrawnOpen();
@@ -205,6 +240,9 @@ namespace RTE {
 		static bool s_PieOverride; //!< Whether s_PieDrawn is drawn in place of that actor's own menu.
 		static const PieMenu* s_PieDrawn; //!< What is drawn in place of that actor's own menu: the copy, or nullptr once its predicted closing has played.
 		static bool s_PieDrawnOpen; //!< Whether the copy is drawn open.
+		static long long s_CarouselUpdate; //!< The simulation update the carousel opened or closed in, or will, as last predicted, or -1.
+		static bool s_CarouselDrawnOpen; //!< Whether the carousel is predicted open.
+		static float s_CarouselProgress; //!< How far open the carousel is drawn ahead.
 
 		static int64_t s_DrawnMarkedID; //!< The unique ID of the actor the drawn actor select cursor marks, or 0 for none.
 		static bool s_HideSimRings; //!< Whether rings the simulation draws for its own marked actor are hidden.

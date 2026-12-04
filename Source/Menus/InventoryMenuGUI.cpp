@@ -69,7 +69,7 @@ void InventoryMenuGUI::Clear() {
 
 	m_EnabledState = EnabledState::Disabled;
 	m_EnableDisableAnimationTimer.Reset();
-	m_EnableDisableAnimationTimer.SetRealTimeLimitMS(100);
+	m_EnableDisableAnimationTimer.SetRealTimeLimitMS(c_EnableDisableAnimationMS);
 
 	m_InventoryActorIsHuman = false;
 	m_InventoryActorEquippedItems.clear();
@@ -409,45 +409,27 @@ void InventoryMenuGUI::Draw(BITMAP* targetBitmap, const Vector& targetPos) const
 	}
 }
 
+void InventoryMenuGUI::DrawCarouselAhead(BITMAP* targetBitmap, const Vector& targetPos, float openProgress) const {
+	if (openProgress <= 0 || !CarouselModeReadyForUse() || !m_InventoryActor || (m_InventoryActor->IsInventoryEmpty() && m_InventoryActorEquippedItems.empty())) {
+		return;
+	}
+	// Copies of the boxes, filled and laid out as UpdateCarouselMode would, since the menu only keeps its own up to date while it's visible.
+	std::array<std::unique_ptr<CarouselItemBox>, c_ItemsPerRow> carouselItemBoxes;
+	for (size_t boxIndex = 0; boxIndex < carouselItemBoxes.size(); ++boxIndex) {
+		carouselItemBoxes[boxIndex] = std::make_unique<CarouselItemBox>(*m_CarouselItemBoxes[boxIndex]);
+	}
+	FillCarouselItemBoxes(carouselItemBoxes);
+	UpdateCarouselItemBoxSizesAndPositions(carouselItemBoxes, CarouselAnimationDirection::None);
+	Vector drawPos = m_CenterPos - targetPos - Vector(0, c_CarouselMenuVerticalOffset + c_CarouselBoxMaxSize.GetY() * 0.5F);
+	DrawCarouselItemBoxes(targetBitmap, drawPos, carouselItemBoxes, nullptr, openProgress < 1.0F ? std::optional<float>(1.0F - openProgress) : std::nullopt);
+}
+
 void InventoryMenuGUI::UpdateCarouselMode() {
 	if (!CarouselModeReadyForUse()) {
 		SetupCarouselMode();
 	}
 
-	for (const std::unique_ptr<CarouselItemBox>& carouselItemBox: m_CarouselItemBoxes) {
-		carouselItemBox->Item = nullptr;
-	}
-	const std::deque<MovableObject*>* inventory = m_InventoryActor->GetInventory();
-	if (inventory && !inventory->empty()) {
-		int leftSideItemCount = std::min(static_cast<int>(std::floor(static_cast<float>(inventory->size()) / 2)), c_ItemsPerRow / 2);
-		int rightSideItemCount = std::min(static_cast<int>(std::ceil(static_cast<float>(inventory->size()) / 2)), c_ItemsPerRow / 2 + (m_InventoryActorEquippedItems.empty() ? 1 : 0));
-
-		int carouselIndex = 0;
-		std::vector<MovableObject*> temporaryLeftSideItemsForProperOrdering;
-		temporaryLeftSideItemsForProperOrdering.reserve(leftSideItemCount);
-		if (leftSideItemCount > 0) {
-			std::for_each(inventory->crbegin(), inventory->crbegin() + leftSideItemCount, [&temporaryLeftSideItemsForProperOrdering](MovableObject* carouselItem) {
-				temporaryLeftSideItemsForProperOrdering.emplace_back(carouselItem);
-			});
-		}
-		std::for_each(temporaryLeftSideItemsForProperOrdering.crbegin(), temporaryLeftSideItemsForProperOrdering.crend(), [this, &carouselIndex, &leftSideItemCount](MovableObject* carouselItem) {
-			m_CarouselItemBoxes.at(carouselIndex + (c_ItemsPerRow / 2) - leftSideItemCount)->Item = carouselItem;
-			m_CarouselItemBoxes.at(carouselIndex)->IsForEquippedItems = false;
-			carouselIndex++;
-		});
-		carouselIndex = c_ItemsPerRow / 2;
-		if (!m_InventoryActorEquippedItems.empty()) {
-			m_CarouselItemBoxes.at(carouselIndex)->IsForEquippedItems = true;
-			carouselIndex++;
-		}
-		if (rightSideItemCount > 0) {
-			std::for_each(inventory->cbegin(), inventory->cbegin() + rightSideItemCount, [this, &carouselIndex](MovableObject* carouselItem) {
-				m_CarouselItemBoxes.at(carouselIndex)->Item = carouselItem;
-				m_CarouselItemBoxes.at(carouselIndex)->IsForEquippedItems = false;
-				carouselIndex++;
-			});
-		}
-
+	if (FillCarouselItemBoxes(m_CarouselItemBoxes)) {
 		if (m_InventoryActor->GetController()->IsState(ControlState::WEAPON_CHANGE_PREV)) {
 			m_CarouselAnimationDirection = CarouselAnimationDirection::Right;
 			m_CarouselAnimationTimer.Reset();
@@ -463,29 +445,68 @@ void InventoryMenuGUI::UpdateCarouselMode() {
 			m_CarouselExitingItemBox->Item = nullptr;
 		}
 	}
-	UpdateCarouselItemBoxSizesAndPositions();
+	UpdateCarouselItemBoxSizesAndPositions(m_CarouselItemBoxes, m_CarouselAnimationDirection);
 }
 
-void InventoryMenuGUI::UpdateCarouselItemBoxSizesAndPositions() {
+bool InventoryMenuGUI::FillCarouselItemBoxes(const std::array<std::unique_ptr<CarouselItemBox>, c_ItemsPerRow>& carouselItemBoxes) const {
+	for (const std::unique_ptr<CarouselItemBox>& carouselItemBox: carouselItemBoxes) {
+		carouselItemBox->Item = nullptr;
+	}
+	const std::deque<MovableObject*>* inventory = m_InventoryActor->GetInventory();
+	if (!inventory || inventory->empty()) {
+		return false;
+	}
+	int leftSideItemCount = std::min(static_cast<int>(std::floor(static_cast<float>(inventory->size()) / 2)), c_ItemsPerRow / 2);
+	int rightSideItemCount = std::min(static_cast<int>(std::ceil(static_cast<float>(inventory->size()) / 2)), c_ItemsPerRow / 2 + (m_InventoryActorEquippedItems.empty() ? 1 : 0));
+
+	int carouselIndex = 0;
+	std::vector<MovableObject*> temporaryLeftSideItemsForProperOrdering;
+	temporaryLeftSideItemsForProperOrdering.reserve(leftSideItemCount);
+	if (leftSideItemCount > 0) {
+		std::for_each(inventory->crbegin(), inventory->crbegin() + leftSideItemCount, [&temporaryLeftSideItemsForProperOrdering](MovableObject* carouselItem) {
+			temporaryLeftSideItemsForProperOrdering.emplace_back(carouselItem);
+		});
+	}
+	std::for_each(temporaryLeftSideItemsForProperOrdering.crbegin(), temporaryLeftSideItemsForProperOrdering.crend(), [&carouselItemBoxes, &carouselIndex, &leftSideItemCount](MovableObject* carouselItem) {
+		carouselItemBoxes.at(carouselIndex + (c_ItemsPerRow / 2) - leftSideItemCount)->Item = carouselItem;
+		carouselItemBoxes.at(carouselIndex)->IsForEquippedItems = false;
+		carouselIndex++;
+	});
+	carouselIndex = c_ItemsPerRow / 2;
+	if (!m_InventoryActorEquippedItems.empty()) {
+		carouselItemBoxes.at(carouselIndex)->IsForEquippedItems = true;
+		carouselIndex++;
+	}
+	if (rightSideItemCount > 0) {
+		std::for_each(inventory->cbegin(), inventory->cbegin() + rightSideItemCount, [&carouselItemBoxes, &carouselIndex](MovableObject* carouselItem) {
+			carouselItemBoxes.at(carouselIndex)->Item = carouselItem;
+			carouselItemBoxes.at(carouselIndex)->IsForEquippedItems = false;
+			carouselIndex++;
+		});
+	}
+	return true;
+}
+
+void InventoryMenuGUI::UpdateCarouselItemBoxSizesAndPositions(const std::array<std::unique_ptr<CarouselItemBox>, c_ItemsPerRow>& carouselItemBoxes, CarouselAnimationDirection animationDirection) const {
 	float halfMassFontHeight = static_cast<float>(m_SmallFont->GetFontHeight() / 2);
 	int carouselIndex = 0;
 	float carouselAnimationProgress = static_cast<float>(m_CarouselAnimationTimer.GetRealTimeLimitProgress());
-	float directionalAnimationProgress = carouselAnimationProgress * static_cast<float>(m_CarouselAnimationDirection);
+	float directionalAnimationProgress = carouselAnimationProgress * static_cast<float>(animationDirection);
 	float currentBoxHorizontalOffset = (directionalAnimationProgress <= 0 ? directionalAnimationProgress : -(1.0F - directionalAnimationProgress)) * m_CarouselExitingItemBox->FullSize.GetX();
 
 	/// <summary>
 	/// Lambda to do all the repetitive boilerplate of setting up a carousel item box.
 	/// </summary>
-	auto SetupCarouselItemBox = [this, &halfMassFontHeight, &carouselIndex, &carouselAnimationProgress, &currentBoxHorizontalOffset](const std::unique_ptr<CarouselItemBox>& carouselItemBox, bool leftSideRoundedAndBordered, bool rightSideRoundedAndBordered) {
+	auto SetupCarouselItemBox = [&carouselItemBoxes, &animationDirection, &halfMassFontHeight, &carouselIndex, &carouselAnimationProgress, &currentBoxHorizontalOffset](const std::unique_ptr<CarouselItemBox>& carouselItemBox, bool leftSideRoundedAndBordered, bool rightSideRoundedAndBordered) {
 		carouselItemBox->CurrentSize = carouselItemBox->FullSize;
 		if (carouselIndex == -1) {
 			carouselItemBox->CurrentSize += c_CarouselBoxSizeStep * (1.0F - carouselAnimationProgress);
-		} else if (m_CarouselAnimationDirection != CarouselAnimationDirection::None) {
-			int animationStartSizeIndex = carouselIndex - static_cast<int>(m_CarouselAnimationDirection);
-			if (animationStartSizeIndex < 0 || animationStartSizeIndex >= m_CarouselItemBoxes.size()) {
+		} else if (animationDirection != CarouselAnimationDirection::None) {
+			int animationStartSizeIndex = carouselIndex - static_cast<int>(animationDirection);
+			if (animationStartSizeIndex < 0 || animationStartSizeIndex >= carouselItemBoxes.size()) {
 				carouselItemBox->CurrentSize -= c_CarouselBoxSizeStep * (1.0F - carouselAnimationProgress);
 			} else {
-				carouselItemBox->CurrentSize += (m_CarouselItemBoxes.at(animationStartSizeIndex)->FullSize - carouselItemBox->CurrentSize) * (1.0F - carouselAnimationProgress);
+				carouselItemBox->CurrentSize += (carouselItemBoxes.at(animationStartSizeIndex)->FullSize - carouselItemBox->CurrentSize) * (1.0F - carouselAnimationProgress);
 			}
 		}
 		carouselItemBox->Pos.SetXY(currentBoxHorizontalOffset, halfMassFontHeight + (c_CarouselBoxMaxSize.GetY() - carouselItemBox->CurrentSize.GetY()) / 2);
@@ -495,28 +516,28 @@ void InventoryMenuGUI::UpdateCarouselItemBoxSizesAndPositions() {
 		currentBoxHorizontalOffset += carouselItemBox->CurrentSize.GetX();
 	};
 
-	if (m_CarouselAnimationDirection == CarouselAnimationDirection::Left) {
+	if (animationDirection == CarouselAnimationDirection::Left) {
 		carouselIndex = -1;
 		SetupCarouselItemBox(m_CarouselExitingItemBox, true, false);
 	}
 
-	for (const std::unique_ptr<CarouselItemBox>& carouselItemBox: m_CarouselItemBoxes) {
-		if (carouselIndex == 0 && m_CarouselAnimationDirection == CarouselAnimationDirection::Right && directionalAnimationProgress == 0.0F) {
+	for (const std::unique_ptr<CarouselItemBox>& carouselItemBox: carouselItemBoxes) {
+		if (carouselIndex == 0 && animationDirection == CarouselAnimationDirection::Right && directionalAnimationProgress == 0.0F) {
 			carouselIndex++;
 			continue;
 		}
 		std::pair<bool, bool> roundedAndBorderedSides;
 		if (carouselIndex < c_ItemsPerRow / 2) {
-			roundedAndBorderedSides = {true, m_CarouselAnimationDirection == CarouselAnimationDirection::Left && carouselIndex == (c_ItemsPerRow / 2) - 1 && directionalAnimationProgress > -0.5F};
+			roundedAndBorderedSides = {true, animationDirection == CarouselAnimationDirection::Left && carouselIndex == (c_ItemsPerRow / 2) - 1 && directionalAnimationProgress > -0.5F};
 		} else if (carouselIndex == c_ItemsPerRow / 2) {
 			roundedAndBorderedSides = {directionalAnimationProgress >= 0 || directionalAnimationProgress <= -0.5F, directionalAnimationProgress <= 0 || directionalAnimationProgress >= 0.5F};
 		} else {
-			roundedAndBorderedSides = {m_CarouselAnimationDirection == CarouselAnimationDirection::Right && carouselIndex == (c_ItemsPerRow / 2) + 1 && directionalAnimationProgress < 0.5F, true};
+			roundedAndBorderedSides = {animationDirection == CarouselAnimationDirection::Right && carouselIndex == (c_ItemsPerRow / 2) + 1 && directionalAnimationProgress < 0.5F, true};
 		}
 		SetupCarouselItemBox(carouselItemBox, roundedAndBorderedSides.first, roundedAndBorderedSides.second);
 	}
 
-	if (m_CarouselAnimationDirection == CarouselAnimationDirection::Right) {
+	if (animationDirection == CarouselAnimationDirection::Right) {
 		carouselIndex = -1;
 		SetupCarouselItemBox(m_CarouselExitingItemBox, false, true);
 	}
@@ -1313,12 +1334,20 @@ void InventoryMenuGUI::DropSelectedItem(const Vector* dropDirection) {
 }
 
 void InventoryMenuGUI::DrawCarouselMode(BITMAP* targetBitmap, const Vector& drawPos) const {
+	std::optional<float> hiddenFraction;
+	if (IsEnablingOrDisabling()) {
+		float enableDisableProgress = static_cast<float>(m_EnableDisableAnimationTimer.GetRealTimeLimitProgress());
+		hiddenFraction = m_EnabledState == EnabledState::Enabling ? 1.0F - enableDisableProgress : enableDisableProgress;
+	}
+	DrawCarouselItemBoxes(targetBitmap, drawPos, m_CarouselItemBoxes, m_CarouselAnimationDirection != CarouselAnimationDirection::None ? m_CarouselExitingItemBox.get() : nullptr, hiddenFraction);
+}
+
+void InventoryMenuGUI::DrawCarouselItemBoxes(BITMAP* targetBitmap, const Vector& drawPos, const std::array<std::unique_ptr<CarouselItemBox>, c_ItemsPerRow>& carouselItemBoxes, const CarouselItemBox* exitingItemBox, std::optional<float> hiddenFraction) const {
 	clear_to_color(m_CarouselBitmap.get(), g_MaskColor);
 	clear_to_color(m_CarouselBGBitmap.get(), g_MaskColor);
 	AllegroBitmap carouselAllegroBitmap(m_CarouselBitmap.get());
-	float enableDisableProgress = static_cast<float>(m_EnableDisableAnimationTimer.GetRealTimeLimitProgress());
 
-	for (const std::unique_ptr<CarouselItemBox>& carouselItemBox: m_CarouselItemBoxes) {
+	for (const std::unique_ptr<CarouselItemBox>& carouselItemBox: carouselItemBoxes) {
 		if ((carouselItemBox->Item && carouselItemBox->Item->GetUniqueID() != 0) || (carouselItemBox->IsForEquippedItems && !m_InventoryActorEquippedItems.empty())) {
 			DrawCarouselItemBoxBackground(*carouselItemBox);
 			DrawCarouselItemBoxForeground(*carouselItemBox, &carouselAllegroBitmap);
@@ -1327,19 +1356,19 @@ void InventoryMenuGUI::DrawCarouselMode(BITMAP* targetBitmap, const Vector& draw
 			m_SmallFont->DrawAligned(&carouselAllegroBitmap, carouselItemBox->IconCenterPosition.GetFloorIntX(), carouselItemBox->IconCenterPosition.GetFloorIntY() - (m_SmallFont->GetFontHeight() / 2), "Empty", GUIFont::Centre);
 		}
 	}
-	if (m_CarouselAnimationDirection != CarouselAnimationDirection::None && (m_CarouselExitingItemBox->Item || m_CarouselDrawEmptyBoxes)) {
-		if (m_CarouselExitingItemBox->Item) {
-			DrawCarouselItemBoxBackground(*m_CarouselExitingItemBox);
-			if (m_CarouselExitingItemBox->Item->GetUniqueID() != 0) {
-				DrawCarouselItemBoxForeground(*m_CarouselExitingItemBox, &carouselAllegroBitmap);
+	if (exitingItemBox && (exitingItemBox->Item || m_CarouselDrawEmptyBoxes)) {
+		if (exitingItemBox->Item) {
+			DrawCarouselItemBoxBackground(*exitingItemBox);
+			if (exitingItemBox->Item->GetUniqueID() != 0) {
+				DrawCarouselItemBoxForeground(*exitingItemBox, &carouselAllegroBitmap);
 			}
 		} else if (m_CarouselDrawEmptyBoxes) {
-			DrawCarouselItemBoxBackground(*m_CarouselExitingItemBox);
-			m_SmallFont->DrawAligned(&carouselAllegroBitmap, m_CarouselExitingItemBox->IconCenterPosition.GetFloorIntX(), m_CarouselExitingItemBox->IconCenterPosition.GetFloorIntY() - (m_SmallFont->GetFontHeight() / 2), "Empty", GUIFont::Centre);
+			DrawCarouselItemBoxBackground(*exitingItemBox);
+			m_SmallFont->DrawAligned(&carouselAllegroBitmap, exitingItemBox->IconCenterPosition.GetFloorIntX(), exitingItemBox->IconCenterPosition.GetFloorIntY() - (m_SmallFont->GetFontHeight() / 2), "Empty", GUIFont::Centre);
 		}
 	}
-	if (IsEnablingOrDisabling()) {
-		int hiddenAreaHalfWidth = static_cast<int>((m_EnabledState == EnabledState::Enabling ? 1.0F - enableDisableProgress : enableDisableProgress) * static_cast<float>(m_CarouselBitmap->w / 2));
+	if (hiddenFraction) {
+		int hiddenAreaHalfWidth = static_cast<int>(*hiddenFraction * static_cast<float>(m_CarouselBitmap->w / 2));
 		rectfill(m_CarouselBitmap.get(), 0, 0, hiddenAreaHalfWidth, m_CarouselBitmap->h, g_MaskColor);
 		rectfill(m_CarouselBitmap.get(), m_CarouselBitmap->w - hiddenAreaHalfWidth, 0, m_CarouselBitmap->w, m_CarouselBitmap->h, g_MaskColor);
 		rectfill(m_CarouselBGBitmap.get(), 0, 0, hiddenAreaHalfWidth, m_CarouselBGBitmap->h, g_MaskColor);

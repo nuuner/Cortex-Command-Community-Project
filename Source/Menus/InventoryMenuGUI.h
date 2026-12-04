@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include "Timer.h"
 #include "Vector.h"
 
@@ -31,6 +32,8 @@ namespace RTE {
 	class InventoryMenuGUI {
 
 	public:
+		static constexpr int c_EnableDisableAnimationMS = 100; //!< How long opening or closing the menu takes, in real time.
+
 		/// Enumeration for the modes an InventoryMenuGUI can have.
 		enum class MenuMode {
 			Carousel,
@@ -126,6 +129,12 @@ namespace RTE {
 		/// @param targetBitmap A pointer to a BITMAP to draw on. Generally a screen BITMAP.
 		/// @param targetPos The absolute position of the target bitmap's upper left corner in the scene.
 		void Draw(BITMAP* targetBitmap, const Vector& targetPos = Vector()) const;
+
+		/// Draws the carousel for the inventory actor as if it were enabled, without changing the menu. For drawing it ahead of the simulation.
+		/// @param targetBitmap A pointer to a BITMAP to draw on. Generally a screen BITMAP.
+		/// @param targetPos The absolute position of the target bitmap's upper left corner in the scene.
+		/// @param openProgress How far open it is drawn, from 0 to 1.
+		void DrawCarouselAhead(BITMAP* targetBitmap, const Vector& targetPos, float openProgress) const;
 #pragma endregion
 
 	private:
@@ -278,8 +287,15 @@ namespace RTE {
 		/// Handles MenuMode specific updating for when the InventoryMenuGUI is in Carousel MenuMode.
 		void UpdateCarouselMode();
 
+		/// Puts the inventory actor's items in CarouselItemBoxes.
+		/// @param carouselItemBoxes The CarouselItemBoxes to fill, the menu's own or copies of them.
+		/// @return Whether the inventory actor has any inventory items.
+		bool FillCarouselItemBoxes(const std::array<std::unique_ptr<CarouselItemBox>, c_ItemsPerRow>& carouselItemBoxes) const;
+
 		/// Handles sorting out positions and sizes of CarouselItemBoxes when in Carousel MenuMode.
-		void UpdateCarouselItemBoxSizesAndPositions();
+		/// @param carouselItemBoxes The CarouselItemBoxes to lay out, the menu's own or copies of them.
+		/// @param animationDirection Which way the carousel is animating.
+		void UpdateCarouselItemBoxSizesAndPositions(const std::array<std::unique_ptr<CarouselItemBox>, c_ItemsPerRow>& carouselItemBoxes, CarouselAnimationDirection animationDirection) const;
 
 		/// Handles MenuMode specific updating for when the InventoryMenuGUI is in Full MenuMode.
 		void UpdateFullMode();
@@ -370,6 +386,14 @@ namespace RTE {
 		/// @param targetBitmap A pointer to a BITMAP to draw on. Generally a screen BITMAP.
 		/// @param drawPos The position at which to draw the carousel.
 		void DrawCarouselMode(BITMAP* targetBitmap, const Vector& drawPos) const;
+
+		/// Draws carousel CarouselItemBoxes.
+		/// @param targetBitmap A pointer to a BITMAP to draw on. Generally a screen BITMAP.
+		/// @param drawPos The position at which to draw the carousel.
+		/// @param carouselItemBoxes The CarouselItemBoxes, laid out.
+		/// @param exitingItemBox The CarouselItemBox animating out of the carousel, or nullptr for none.
+		/// @param hiddenFraction How much of the carousel is hidden from the sides while it opens or closes, or nothing when it isn't.
+		void DrawCarouselItemBoxes(BITMAP* targetBitmap, const Vector& drawPos, const std::array<std::unique_ptr<CarouselItemBox>, c_ItemsPerRow>& carouselItemBoxes, const CarouselItemBox* exitingItemBox, std::optional<float> hiddenFraction) const;
 
 		/// Draws the InventoryMenuGUI when it's in Full MenuMode.
 		/// @param targetBitmap A pointer to a BITMAP to draw on. Generally a screen BITMAP.
