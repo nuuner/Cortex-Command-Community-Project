@@ -69,6 +69,9 @@ namespace RTE {
 		/// @return Whether faction BuyMenu theme support is disabled.
 		bool FactionBuyMenuThemesDisabled() const;
 
+		/// Gets this machine's own choice of whether faction BuyMenu themes are disabled, even in a lockstep game or input replay, for a menu that only this machine sees.
+		bool OwnFactionBuyMenuThemesDisabled() const { return m_DisableFactionBuyMenuThemes; }
+
 		/// Sets whether faction BuyMenu theme support is disabled.
 		/// @param disable Whether faction BuyMenu theme support is disabled or not.
 		void SetFactionBuyMenuThemesDisabled(bool disable) { m_DisableFactionBuyMenuThemes = disable; }
@@ -160,6 +163,9 @@ namespace RTE {
 		/// @return True if we need to show foreign items.
 		bool ShowForeignItems() const;
 
+		/// Gets this machine's own choice of whether the buy menu shows items from other factions, even in a lockstep game or input replay, for a menu that only this machine sees.
+		bool OwnShowForeignItems() const { return m_ShowForeignItems; }
+
 		/// Set whether we need to show items from other factions in buy menu GUI.
 		/// @param newValue If we need to show foreign items.
 		void SetShowForeignItems(bool newValue) { m_ShowForeignItems = newValue; }
@@ -191,6 +197,9 @@ namespace RTE {
 		/// Gets whether smart BuyMenu navigation is enabled, meaning swapping to equipment mode and back will change active tabs in the BuyMenu.
 		/// @return Whether smart BuyMenu navigation is enabled or not.
 		bool SmartBuyMenuNavigationEnabled() const;
+
+		/// Gets this machine's own choice of whether smart BuyMenu navigation is enabled, even in a lockstep game or input replay, for a menu that only this machine sees.
+		bool OwnSmartBuyMenuNavigationEnabled() const { return m_EnableSmartBuyMenuNavigation; }
 
 		/// Sets whether smart BuyMenu navigation is enabled, meaning swapping to equipment mode and back will change active tabs in the BuyMenu.
 		/// @param enable Whether to enable smart BuyMenu navigation or not.

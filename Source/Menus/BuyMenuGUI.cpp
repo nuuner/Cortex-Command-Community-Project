@@ -112,6 +112,8 @@ void BuyMenuGUI::Clear() {
 	m_CouldNotBuy = false;
 	m_LiveMouseX = 0;
 	m_LiveMouseY = 0;
+	m_BannerImagePath.clear();
+	m_LogoImagePath.clear();
 
 	m_EnforceMaxPassengersConstraint = true;
 	m_EnforceMaxMassConstraint = true;
@@ -163,10 +165,10 @@ int BuyMenuGUI::Create(Controller* pController) {
 		m_pParentBox->SetDrawType(GUICollectionBox::Color);
 
 		m_Banner = dynamic_cast<GUICollectionBox*>(m_pGUIController->GetControl("CatalogHeader"));
-		SetBannerImage(c_DefaultBannerImagePath);
+		ShowBannerImage(c_DefaultBannerImagePath);
 
 		m_Logo = dynamic_cast<GUICollectionBox*>(m_pGUIController->GetControl("CatalogLogo"));
-		SetLogoImage(c_DefaultLogoImagePath);
+		ShowLogoImage(c_DefaultLogoImagePath);
 	}
 	m_pParentBox->SetPositionAbs(-m_pParentBox->GetWidth(), 0);
 	m_pParentBox->SetEnabled(false);
@@ -276,12 +278,22 @@ void BuyMenuGUI::Destroy() {
 }
 
 void BuyMenuGUI::SetBannerImage(const std::string& imagePath) {
+	m_BannerImagePath = imagePath;
+	ShowBannerImage(imagePath);
+}
+
+void BuyMenuGUI::SetLogoImage(const std::string& imagePath) {
+	m_LogoImagePath = imagePath;
+	ShowLogoImage(imagePath);
+}
+
+void BuyMenuGUI::ShowBannerImage(const std::string& imagePath) {
 	ContentFile bannerFile((imagePath.empty() ? c_DefaultBannerImagePath : imagePath).c_str());
 	m_Banner->SetDrawImage(new AllegroBitmap(bannerFile.GetAsBitmap()));
 	m_Banner->SetDrawType(GUICollectionBox::Image);
 }
 
-void BuyMenuGUI::SetLogoImage(const std::string& imagePath) {
+void BuyMenuGUI::ShowLogoImage(const std::string& imagePath) {
 	ContentFile logoFile((imagePath.empty() ? c_DefaultLogoImagePath : imagePath).c_str());
 	m_Logo->SetDrawImage(new AllegroBitmap(logoFile.GetAsBitmap()));
 	m_Logo->SetDrawType(GUICollectionBox::Image);
@@ -336,6 +348,23 @@ void BuyMenuGUI::DuplicateCartItem(const int itemIndex) {
 
 	// Reselect the item, so our selection doesn't move.
 	m_pCartList->SetSelectedIndex(itemIndex);
+}
+
+bool BuyMenuGUI::UsesOwnPresets() const {
+	// The person at the machine is player one in single player. A played back game leaves the files alone, since the tests' two copies of the game share them.
+	return m_LockstepRole == LockstepRole::Local && !InputRecorder::IsReplaying();
+}
+
+bool BuyMenuGUI::FactionThemesDisabled() const {
+	return m_LockstepRole == LockstepRole::Local ? g_SettingsMan.OwnFactionBuyMenuThemesDisabled() : g_SettingsMan.FactionBuyMenuThemesDisabled();
+}
+
+bool BuyMenuGUI::ShowForeignItems() const {
+	return m_LockstepRole == LockstepRole::Local ? g_SettingsMan.OwnShowForeignItems() : g_SettingsMan.ShowForeignItems();
+}
+
+bool BuyMenuGUI::SmartNavigationEnabled() const {
+	return m_LockstepRole == LockstepRole::Local ? g_SettingsMan.OwnSmartBuyMenuNavigationEnabled() : g_SettingsMan.SmartBuyMenuNavigationEnabled();
 }
 
 void BuyMenuGUI::PlayMenuSound(SoundContainer* sound) const {
@@ -405,6 +434,13 @@ void BuyMenuGUI::TakeSettingsFrom(const BuyMenuGUI& agreed) {
 	m_ForeignCostMult = agreed.m_ForeignCostMult;
 	m_EnforceMaxPassengersConstraint = agreed.m_EnforceMaxPassengersConstraint;
 	m_EnforceMaxMassConstraint = agreed.m_EnforceMaxMassConstraint;
+	// Images that Lua chose, where this machine's faction theme setting would otherwise decide.
+	if (!agreed.m_BannerImagePath.empty() && agreed.m_BannerImagePath != m_BannerImagePath) {
+		SetBannerImage(agreed.m_BannerImagePath);
+	}
+	if (!agreed.m_LogoImagePath.empty() && agreed.m_LogoImagePath != m_LogoImagePath) {
+		SetLogoImage(agreed.m_LogoImagePath);
+	}
 	SetCartFromLine(agreed.GetCartLine());
 }
 
@@ -425,13 +461,13 @@ bool BuyMenuGUI::LoadAllLoadoutsFromFile() {
 			loadoutPath[0] = 0;
 		}
 	}
-	// Each machine keeps its own presets, and the first one goes in the cart. A game shared with another machine, or played back, has to start every run with the same cart, so it goes by the factions' presets alone.
-	else if (InputRecorder::IsActive()) {
+	// Each machine keeps its own presets, and the first one goes in the cart. A game shared with another machine, or played back, has to start every run with the same cart, so the simulation's menus go by the factions' presets alone.
+	else if (InputRecorder::IsActive() && !UsesOwnPresets()) {
 		loadoutPath[0] = 0;
 	}
 	// Not a metagame player, just a regular scenario player
 	else {
-		std::snprintf(loadoutPath, sizeof(loadoutPath), "%sLoadoutsP%d.ini", System::GetUserdataDirectory().c_str(), m_pController->GetPlayer() + 1);
+		std::snprintf(loadoutPath, sizeof(loadoutPath), "%sLoadoutsP%d.ini", System::GetUserdataDirectory().c_str(), UsesOwnPresets() ? 1 : m_pController->GetPlayer() + 1);
 	}
 
 	// Open the file
@@ -509,7 +545,7 @@ bool BuyMenuGUI::LoadAllLoadoutsFromFile() {
 
 bool BuyMenuGUI::SaveAllLoadoutsToFile() {
 	// Nothing to save. A shared or played back game didn't load this machine's presets, and the other player's would overwrite them.
-	if (m_Loadouts.empty() || InputRecorder::IsActive())
+	if (m_Loadouts.empty() || (InputRecorder::IsActive() && !UsesOwnPresets()))
 		return true;
 
 	char loadoutPath[256];
@@ -523,7 +559,7 @@ bool BuyMenuGUI::SaveAllLoadoutsToFile() {
 		else
 			std::snprintf(loadoutPath, sizeof(loadoutPath), "%s%s - LoadoutsMP%d.ini", (System::GetUserdataDirectory() + c_UserConquestSavesModuleName + "/").c_str(), g_MetaMan.GetGameName().c_str(), m_MetaPlayer + 1);
 	} else
-		std::snprintf(loadoutPath, sizeof(loadoutPath), "%sLoadoutsP%d.ini", System::GetUserdataDirectory().c_str(), m_pController->GetPlayer() + 1);
+		std::snprintf(loadoutPath, sizeof(loadoutPath), "%sLoadoutsP%d.ini", System::GetUserdataDirectory().c_str(), UsesOwnPresets() ? 1 : m_pController->GetPlayer() + 1);
 
 	// Open the file
 	Writer loadoutFile(loadoutPath, false);
@@ -613,7 +649,7 @@ void BuyMenuGUI::SetNativeTechModule(int whichModule) {
 		SetModuleExpanded(m_NativeTechModule);
 		DeployLoadout(0);
 
-		if (!g_SettingsMan.FactionBuyMenuThemesDisabled() && m_NativeTechModule > 0) {
+		if (!FactionThemesDisabled() && m_NativeTechModule > 0) {
 			if (const DataModule* techModule = g_PresetMan.GetDataModule(whichModule); techModule->IsFaction()) {
 				const DataModule::BuyMenuTheme& techBuyMenuTheme = techModule->GetFactionBuyMenuTheme();
 
@@ -629,8 +665,8 @@ void BuyMenuGUI::SetNativeTechModule(int whichModule) {
 				if (techBuyMenuTheme.BackgroundColorIndex >= 0) {
 					m_pParentBox->SetDrawColor(std::clamp(techBuyMenuTheme.BackgroundColorIndex, 0, 255));
 				}
-				SetBannerImage(techBuyMenuTheme.BannerImagePath);
-				SetLogoImage(techBuyMenuTheme.LogoImagePath);
+				ShowBannerImage(techBuyMenuTheme.BannerImagePath);
+				ShowLogoImage(techBuyMenuTheme.LogoImagePath);
 			}
 		}
 	}
@@ -766,7 +802,7 @@ int BuyMenuGUI::GetTotalOrderPassengers() const {
 }
 
 void BuyMenuGUI::EnableEquipmentSelection(bool enabled) {
-	if (enabled != m_SelectingEquipment && g_SettingsMan.SmartBuyMenuNavigationEnabled()) {
+	if (enabled != m_SelectingEquipment && SmartNavigationEnabled()) {
 		m_SelectingEquipment = enabled;
 		RefreshTabDisabledStates();
 
@@ -807,7 +843,7 @@ void BuyMenuGUI::UpdateItemNestingLevels() {
 }
 
 void BuyMenuGUI::RefreshTabDisabledStates() {
-	bool smartBuyMenuNavigationDisabled = !g_SettingsMan.SmartBuyMenuNavigationEnabled();
+	bool smartBuyMenuNavigationDisabled = !SmartNavigationEnabled();
 	m_pCategoryTabs[CRAFT]->SetEnabled(smartBuyMenuNavigationDisabled || !m_SelectingEquipment);
 	m_pCategoryTabs[BODIES]->SetEnabled(smartBuyMenuNavigationDisabled || !m_SelectingEquipment);
 	m_pCategoryTabs[MECHA]->SetEnabled(smartBuyMenuNavigationDisabled || !m_SelectingEquipment);
@@ -1068,7 +1104,7 @@ void BuyMenuGUI::Update() {
 	// Change Category directly
 
 	if (pressNextActor || pressPrevActor) {
-		bool smartBuyMenuNavigationEnabled = g_SettingsMan.SmartBuyMenuNavigationEnabled();
+		bool smartBuyMenuNavigationEnabled = SmartNavigationEnabled();
 		if (pressNextActor) {
 			m_MenuCategory++;
 			if (!smartBuyMenuNavigationEnabled) {
@@ -1578,7 +1614,7 @@ void BuyMenuGUI::Update() {
 				pItem = nullptr;
 			} else {
 				itemsChanged = true;
-				if (pItem && pItem->m_pEntity && pItem->m_pEntity->GetClassName() == "AHuman" && g_SettingsMan.SmartBuyMenuNavigationEnabled()) {
+				if (pItem && pItem->m_pEntity && pItem->m_pEntity->GetClassName() == "AHuman" && SmartNavigationEnabled()) {
 					int lastItemToDelete = m_pCartList->GetItemList()->size() - 1;
 					for (int i = m_ListItemIndex + 1; i != m_pCartList->GetItemList()->size(); i++) {
 						GUIListPanel::Item* cartItem = m_pCartList->GetItem(i);
@@ -1908,7 +1944,7 @@ void BuyMenuGUI::Update() {
 								pItem = nullptr;
 							}
 
-							if (pItem && pItem->m_pEntity && pItem->m_pEntity->GetClassName() == "AHuman" && g_SettingsMan.SmartBuyMenuNavigationEnabled()) {
+							if (pItem && pItem->m_pEntity && pItem->m_pEntity->GetClassName() == "AHuman" && SmartNavigationEnabled()) {
 								int lastItemToDelete = m_pCartList->GetItemList()->size() - 1;
 								for (int i = m_ListItemIndex + 1; i != m_pCartList->GetItemList()->size(); i++) {
 									GUIListPanel::Item* cartItem = m_pCartList->GetItem(i);
@@ -2297,7 +2333,7 @@ void BuyMenuGUI::AddObjectsToItemList(std::vector<std::list<Entity*>>& moduleLis
 		moduleList.emplace_back();
 	}
 	for (int moduleID = 0; moduleID < g_PresetMan.GetTotalModuleCount(); ++moduleID) {
-		if ((g_SettingsMan.ShowForeignItems() || m_NativeTechModule <= 0) || (moduleID == 0 || moduleID == m_NativeTechModule || g_PresetMan.GetDataModule(moduleID)->IsMerchant())) {
+		if ((ShowForeignItems() || m_NativeTechModule <= 0) || (moduleID == 0 || moduleID == m_NativeTechModule || g_PresetMan.GetDataModule(moduleID)->IsMerchant())) {
 			if (groups.empty() || std::find(groups.begin(), groups.end(), "All") != groups.end()) {
 				g_PresetMan.GetAllOfType(moduleList[moduleID], type, moduleID);
 			} else {

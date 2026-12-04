@@ -555,8 +555,23 @@ namespace RTE {
 		int m_LiveMouseX; //!< Where the local copy's Update last read the live mouse, for Draw, which runs on the simulation's input.
 		int m_LiveMouseY;
 
+		std::string m_BannerImagePath; //!< The banner image that Lua set, for the local copy to take. Empty if Lua didn't.
+		std::string m_LogoImagePath; //!< The logo image that Lua set, for the local copy to take. Empty if Lua didn't.
+
 		/// Plays one of the menu's sounds, unless this is the agreed copy, whose player hears the local copy's.
 		void PlayMenuSound(SoundContainer* sound) const;
+
+		/// Whether this is the local copy, which loads and saves this machine's player's presets as player one's.
+		bool UsesOwnPresets() const;
+
+		/// The buy menu settings this copy goes by: this machine's own for the local copy, which only this machine sees, and the ones shared by both machines otherwise.
+		bool FactionThemesDisabled() const;
+		bool ShowForeignItems() const;
+		bool SmartNavigationEnabled() const;
+
+		/// Shows a banner or logo image, or the default for an empty path, without remembering it as Lua's choice.
+		void ShowBannerImage(const std::string& imagePath);
+		void ShowLogoImage(const std::string& imagePath);
 
 		/// Refresh tab disabled states, so tabs get properly enabled/disabled based on whether or not equipment selection mode is enabled.
 		void RefreshTabDisabledStates();
