@@ -79,7 +79,6 @@ namespace RTE {
 		bool MouseControlled = false; //!< Whether the player aims with a mouse.
 		Vector MouseAim; //!< The mouse's analog aim in pixels, as UInputMan has it before the first pending update.
 		float MouseTrapRadius = 350; //!< UInputMan's mouse trap radius, which caps the mouse's analog aim.
-		bool MouseAngleInDegrees = false; //!< Whether UInputMan::SetMouseValueAngle takes its radians as degrees, as it does with more than one mouse.
 		std::vector<Vector> StickAims; //!< For a gamepad, its aim stick in each pending update.
 		std::vector<std::pair<float, int>> Slices; //!< Each slice's start angle and slot count, in the menu's order.
 		float RotAngle = 0; //!< The menu's rotation.

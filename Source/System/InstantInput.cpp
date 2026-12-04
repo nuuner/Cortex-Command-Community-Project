@@ -283,7 +283,7 @@ PredictedPieMenu InstantInput::PredictPieMenu(const std::vector<PendingInputUpda
 		const PieSubMenuLayout& subMenu = start.SubMenus[slice];
 		if (start.MouseControlled && analogActive && !mouseAim.IsZero()) {
 			float towards = subMenu.RotAngle + c_DirectionsToRadiansMap.at(subMenu.Direction);
-			mouseAim.SetAbsRadAngle(start.MouseAngleInDegrees ? towards * c_PI / 180.0F : towards);
+			mouseAim.SetAbsRadAngle(towards);
 			mouseAim.SetMagnitude(0.75F * start.MouseTrapRadius);
 		}
 		pie.SubMenuOf = slice;
@@ -715,7 +715,6 @@ void InstantInput::PreparePieMenus(const GameActivity* activity, int player, con
 	start.OpenUpdate = menuOpen ? (s_PieOpenUpdate >= 0 ? s_PieOpenUpdate : start.FirstUpdate - 1000) : -1;
 	start.MouseControlled = menu->GetController()->IsMouseControlled();
 	start.MouseTrapRadius = g_UInputMan.GetMouseTrapRadius();
-	start.MouseAngleInDegrees = g_UInputMan.IsMultiMouseKeyboardEnabled();
 	start.MouseAim = g_UInputMan.AnalogAimValues(player) * start.MouseTrapRadius;
 	if (!start.MouseControlled) {
 		start.StickAims = g_UInputMan.PendingAnalogAimValues(player);
@@ -1177,11 +1176,10 @@ bool InstantInput::Check() {
 	updates[1].MouseMotion = Vector(0, 30);
 	expectSub("pie-sub-open-aim", PredictPieMenu(updates, subPie, msPerUpdate, noDigitalSteps), 0, 1, 0, std::atan2(-90.0F, 262.5F));
 
-	// With more than one mouse, UInputMan::SetMouseValueAngle takes the angle as degrees: a sub-menu rotated by 0.5 points the mouse at 0.5 degrees, in slice 0, not at 0.5 radians in slice 2.
-	PieMenuStart degreesSubPie = subPie;
-	degreesSubPie.MouseAngleInDegrees = true;
-	degreesSubPie.SubMenus[0].RotAngle = 0.5F;
-	expectSub("pie-sub-open-aim-degrees", PredictPieMenu(holdAnalog(2), degreesSubPie, msPerUpdate, noDigitalSteps), 0, 0, 0, 0.5F * c_PI / 180.0F);
+	// With more than one mouse, as in lockstep, a sub-menu rotated by 0.5 points the mouse at 0.5 radians, in slice 2.
+	PieMenuStart rotatedSubPie = subPie;
+	rotatedSubPie.SubMenus[0].RotAngle = 0.5F;
+	expectSub("pie-sub-open-aim-rotated", PredictPieMenu(holdAnalog(2), rotatedSubPie, msPerUpdate, noDigitalSteps), 0, 2, 0, 0.5F);
 
 	PieMenuStart openSubPie = subPie;
 	openSubPie.SubMenuOf = 0;
