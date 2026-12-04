@@ -178,6 +178,13 @@ namespace RTE {
 		/// @return A pointer to a BuyMenuGUI. Ownership is NOT transferred!
 		BuyMenuGUI* GetBuyGUI(unsigned int which = 0) const { return m_pBuyGUI[which]; }
 
+		/// In a lockstep game, runs this machine's player's local buy menu on the live input: it opens and closes with the simulation's, and sends what the player does in it as lines. Called after events are polled and after each simulation update begins.
+		void UpdateLocalBuyMenu();
+
+		/// In a lockstep game, has Esc or Start back out of the local buy menu, or do nothing in the gap between the local buy menu closing and the simulation's closing.
+		/// @return Whether the key was used up, and so doesn't pause the game.
+		bool UseLocalBuyMenuPauseKey();
+
 		/// Checks if the in-game GUI Object is visible for a specific player.
 		/// @param which Which player to check the GUI for. -1 will check all players.
 		/// @return Whether or not the BuyMenuGUI is visible for input player(s).
@@ -668,6 +675,17 @@ namespace RTE {
 
 		/// Private member variable and method declarations
 	private:
+		static constexpr size_t c_MaxCartLineSize = 2048; //!< How long a line with the local buy menu's cart can get, in bytes, to keep it well inside a message next to the rest of a round trip's input.
+
+		BuyMenuGUI* m_LocalBuyGUI; //!< In a lockstep game, this machine's player's buy menu on the live input, which the simulation never reads.
+		Controller m_LocalBuyController; //!< The local buy menu's controller, on the live input.
+		bool m_AgreedBuyGUIWasOpen; //!< Whether the simulation's buy menu for this machine's player was open when the local one last updated.
+		bool m_LocalBuyLineSent; //!< Whether the local buy menu sent Buy or Close since it opened.
+		std::string m_SentCartLine; //!< The last cart the local buy menu sent, or took from the simulation's.
+
+		/// Sends the local buy menu's cart if it changed, unless an item is being dragged. A cart whose line would be too long is put back to the last one sent.
+		void SendLocalCart();
+
 		/// Clears all the member variables of this Activity, effectively
 		/// resetting the members of this abstraction level only.
 		void Clear();

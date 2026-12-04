@@ -472,10 +472,11 @@ namespace {
 			s_ConfirmEnd = true;
 		} else if (!s_Paused) {
 			// Pausing and resuming go to both machines as input does, so that both do it at the same simulation update.
-			// An open buy menu is backed out of instead, as in single player. That goes as a line of its own, since the buy menu would take a plain Esc or Start as both players'.
-			const GameActivity* gameActivity = dynamic_cast<const GameActivity*>(g_ActivityMan.GetActivity());
-			const BuyMenuGUI* buyMenu = gameActivity ? gameActivity->GetBuyGUI(NetLockstep::GetLocalPlayer()) : nullptr;
-			s_PendingLines.emplace_back(buyMenu && buyMenu->IsEnabled() ? "M" : "Z 1");
+			// The local buy menu takes it first, as in single player.
+			GameActivity* gameActivity = dynamic_cast<GameActivity*>(g_ActivityMan.GetActivity());
+			if (!gameActivity || !gameActivity->UseLocalBuyMenuPauseKey()) {
+				s_PendingLines.emplace_back("Z 1");
+			}
 		} else if (s_ResumeAtUpdate == 0) {
 			s_PendingLines.emplace_back("Z 0");
 		}

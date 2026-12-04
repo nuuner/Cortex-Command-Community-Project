@@ -50,6 +50,7 @@
 #include "GLResourceMan.h"
 #include "CameraMan.h"
 #include "ActivityMan.h"
+#include "GameActivity.h"
 #include "PrimitiveMan.h"
 #include "ThreadMan.h"
 #include "LuaMan.h"
@@ -547,11 +548,19 @@ void RunGameLoop() {
 	long long drawStartTime = 0;
 	long long drawTotalTime = 0;
 
+	// In a lockstep game this machine's player's buy menu goes by the input as it comes in, ahead of the simulation.
+	auto updateLocalBuyMenu = []() {
+		if (GameActivity* gameActivity = NetLockstep::IsActive() ? dynamic_cast<GameActivity*>(g_ActivityMan.GetActivity()) : nullptr) {
+			gameActivity->UpdateLocalBuyMenu();
+		}
+	};
+
 	while (!System::IsSetToQuit()) {
 		bool serverUpdated = false;
 		updateStartTime = g_TimerMan.GetAbsoluteTime();
 
 		PollSDLEvents();
+		updateLocalBuyMenu();
 		g_WindowMan.Update();
 		// Nothing gets drawn to the backbuffer when headless, so there's nothing to clear from it either.
 		if (!System::IsInHeadlessMode()) {
@@ -582,6 +591,7 @@ void RunGameLoop() {
 
 			InputRecorder::BeginSimUpdate();
 			NetLockstep::BeginSimUpdate();
+			updateLocalBuyMenu();
 			if (!lockstepWasPaused && !NetLockstep::IsPaused()) {
 				g_UInputMan.Update();
 

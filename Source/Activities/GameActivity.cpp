@@ -36,6 +36,8 @@
 #include "GUIBanner.h"
 #include "NetLockstep.h"
 
+#include <format>
+
 #define BRAINLZWIDTHDEFAULT 640
 
 using namespace RTE;
@@ -80,6 +82,12 @@ void GameActivity::Clear() {
 	m_StartingGold = 0;
 	m_FogOfWarEnabled = false;
 	m_RequireClearPathToOrbit = false;
+
+	m_LocalBuyGUI = nullptr;
+	m_LocalBuyController.Reset();
+	m_AgreedBuyGUIWasOpen = false;
+	m_LocalBuyLineSent = false;
+	m_SentCartLine.clear();
 
 	m_DefaultFogOfWar = -1;
 	m_DefaultRequireClearPathToOrbit = -1;
@@ -273,6 +281,7 @@ void GameActivity::Destroy(bool notInherited) {
 		delete m_pBannerRed[player];
 		delete m_pBannerYellow[player];
 	}
+	delete m_LocalBuyGUI;
 
 	for (int team = Teams::TeamOne; team < Teams::MaxTeamCount; ++team) {
 		for (std::deque<Delivery>::iterator itr = m_Deliveries[team].begin(); itr != m_Deliveries[team].end(); ++itr) {
@@ -777,6 +786,31 @@ int GameActivity::Start() {
 			m_pEditorGUI[player]->SetNativeTechModule(techModuleID);
 		}
 
+		// In a lockstep game the simulation's buy menu goes by its player's lines, and this machine's player uses a local one that sends them.
+		if (NetLockstep::IsActive()) {
+			m_pBuyGUI[player]->SetLockstepRole(BuyMenuGUI::LockstepRole::Agreed);
+			if (player == NetLockstep::GetLocalPlayer()) {
+				// The live input starts out as this machine's devices are, for a game started from the command line, which has no epoch start before this.
+				g_UInputMan.ResetLiveInput();
+				delete m_LocalBuyGUI;
+				m_LocalBuyController.Reset();
+				m_LocalBuyController.Create(Controller::CIM_PLAYER, player);
+				m_LocalBuyController.SetTeam(GetTeamOfPlayer(player));
+				m_LocalBuyGUI = new BuyMenuGUI;
+				m_LocalBuyGUI->SetLockstepRole(BuyMenuGUI::LockstepRole::Local);
+				m_LocalBuyGUI->Create(&m_LocalBuyController);
+				if (m_pBuyGUI[player]->GetMetaPlayer() == Players::NoPlayer) {
+					m_LocalBuyGUI->SetNativeTechModule(g_PresetMan.GetModuleID(GetTeamTech(GetTeamOfPlayer(player))));
+					m_LocalBuyGUI->SetForeignCostMultiplier(1.0);
+					m_LocalBuyGUI->LoadAllLoadoutsFromFile();
+				}
+				m_AgreedBuyGUIWasOpen = false;
+				m_LocalBuyLineSent = false;
+				// The simulation's cart stays as it is until the player opens the menu, which hands it to the local one.
+				m_SentCartLine = m_LocalBuyGUI->GetCartLine();
+			}
+		}
+
 		////////////////////////////////////
 		// GUI split screen setup
 		// If there are split screens, set up the GUIs to draw and their mouses to point correctly
@@ -1070,6 +1104,73 @@ void GameActivity::UpdateEditing() {
 			// g_AudioMan.QueueMusicStream("Base.rte/Music/dBSoundworks/cc2g.ogg");
 		}
 	}
+}
+
+void GameActivity::UpdateLocalBuyMenu() {
+	if (!m_LocalBuyGUI) {
+		return;
+	}
+	BuyMenuGUI* agreedBuyGUI = m_pBuyGUI[NetLockstep::GetLocalPlayer()];
+	bool agreedOpen = agreedBuyGUI->IsEnabled();
+	UInputMan::LiveInputScope liveInput;
+	if (agreedOpen && !m_AgreedBuyGUIWasOpen) {
+		m_LocalBuyGUI->TakeSettingsFrom(*agreedBuyGUI);
+		m_SentCartLine = agreedBuyGUI->GetCartLine();
+		m_LocalBuyGUI->SetEnabled(true);
+		m_LocalBuyLineSent = false;
+	} else if (!agreedOpen && m_AgreedBuyGUIWasOpen) {
+		m_LocalBuyGUI->SetEnabled(false);
+		m_LocalBuyLineSent = false;
+	}
+	m_AgreedBuyGUIWasOpen = agreedOpen;
+
+	bool wasOpen = m_LocalBuyGUI->IsEnabled();
+	m_LocalBuyController.Update();
+	m_LocalBuyGUI->Update();
+	SendLocalCart();
+	// The local menu takes no more input once it's done with, so that nothing it does lands after the simulation's buys or closes.
+	if (wasOpen && m_LocalBuyGUI->PurchaseMade()) {
+		NetLockstep::SendBuyMenuLine("Buy");
+		m_LocalBuyGUI->SetEnabled(false);
+		m_LocalBuyLineSent = true;
+	} else if (wasOpen && !m_LocalBuyGUI->IsEnabled()) {
+		NetLockstep::SendBuyMenuLine("Close");
+		m_LocalBuyLineSent = true;
+	}
+}
+
+bool GameActivity::UseLocalBuyMenuPauseKey() {
+	if (!m_LocalBuyGUI) {
+		return false;
+	}
+	if (m_LocalBuyGUI->IsEnabled()) {
+		m_LocalBuyGUI->Back();
+		if (!m_LocalBuyGUI->IsEnabled()) {
+			SendLocalCart();
+			NetLockstep::SendBuyMenuLine("Close");
+			m_LocalBuyLineSent = true;
+		}
+		return true;
+	}
+	// Until the simulation's menu closes too, the key would pause both games instead of doing what the player meant it for.
+	return m_LocalBuyLineSent && m_pBuyGUI[NetLockstep::GetLocalPlayer()]->IsEnabled();
+}
+
+void GameActivity::SendLocalCart() {
+	if (m_LocalBuyGUI->IsDragging()) {
+		return;
+	}
+	std::string cartLine = m_LocalBuyGUI->GetCartLine();
+	if (cartLine == m_SentCartLine) {
+		return;
+	}
+	if (cartLine.size() > c_MaxCartLineSize) {
+		m_LocalBuyGUI->SetCartFromLine(m_SentCartLine);
+		g_GUISound.UserErrorSound()->Play(NetLockstep::GetLocalPlayer());
+		return;
+	}
+	NetLockstep::SendBuyMenuLine(cartLine);
+	m_SentCartLine = std::move(cartLine);
 }
 
 void GameActivity::Update() {
@@ -1702,8 +1803,25 @@ void GameActivity::Update() {
 		// Trap the mouse if we're in gameplay and not in menus
 		g_UInputMan.TrapMousePos(!m_pBuyGUI[player]->IsEnabled() && !m_InventoryMenuGUI[player]->IsEnabledAndNotCarousel() && !m_LuaLockActor[player], player);
 
+		if (NetLockstep::IsActive() && m_pBuyGUI[player]->CouldNotBuy()) {
+			NetLockstep::Log(std::format("player {} couldn't buy at update {}.", player + 1, NetLockstep::GetSimUpdate()));
+		}
 		// Start LZ picking mode if a purchase was made
 		if (m_pBuyGUI[player]->PurchaseMade()) {
+			if (NetLockstep::IsActive()) {
+				const SceneObject* craft = m_pBuyGUI[player]->GetDeliveryCraftPreset();
+				std::string order = craft ? craft->GetPresetName() : "no craft";
+				std::list<const SceneObject*> items;
+				m_pBuyGUI[player]->GetOrderList(items);
+				for (auto runStart = items.begin(), runEnd = items.begin(); runStart != items.end(); runStart = runEnd) {
+					int count = 0;
+					for (; runEnd != items.end() && *runEnd == *runStart; ++runEnd) {
+						++count;
+					}
+					order += std::format(", {} {}", count, (*runStart)->GetPresetName());
+				}
+				NetLockstep::Log(std::format("player {} bought at update {}: {}.", player + 1, NetLockstep::GetSimUpdate(), order));
+			}
 			m_LZCursorWidth[player] = std::min(m_pBuyGUI[player]->GetDeliveryWidth(), g_FrameMan.GetPlayerScreenWidth() - 24);
 			m_pBuyGUI[player]->SetEnabled(false);
 			//            SwitchToPrevActor(player, team, m_Brain[player]);
@@ -2088,7 +2206,12 @@ void GameActivity::DrawGUI(BITMAP* pTargetBitmap, const Vector& targetPos, int w
 				inventoryMenu->Draw(pTargetBitmap, targetPos);
 			}
 		}
-		if (m_pBuyGUI[PoS] && m_pBuyGUI[PoS]->IsVisible()) {
+		// In a lockstep game this machine's player sees their local buy menu, and not the simulation's, which lags behind it.
+		if (m_LocalBuyGUI && PoS == NetLockstep::GetLocalPlayer()) {
+			if (m_LocalBuyGUI->IsVisible()) {
+				m_LocalBuyGUI->Draw(pTargetBitmap);
+			}
+		} else if (m_pBuyGUI[PoS] && m_pBuyGUI[PoS]->IsVisible()) {
 			m_pBuyGUI[PoS]->Draw(pTargetBitmap);
 		}
 	}
