@@ -24,6 +24,7 @@
 
 #include <cstring>
 #include <map>
+#include <set>
 #include <sstream>
 #include "InputRecorder.h"
 #include "InstantAim.h"
@@ -754,31 +755,39 @@ void MovableMan::HashState(StateHasher& hasher) const {
 }
 
 void MovableMan::DumpState(std::ostream& output) const {
-	// Floats are written as their bits too, since two that differ can still look the same as text.
-	auto bits = [](float value) { uint32_t result; std::memcpy(&result, &value, sizeof(result)); return result; };
-	auto dump = [&](const MovableObject* movableObject, bool inFull) {
-		output << std::format("{} {} '{}' pos {} {} [{:08x} {:08x}] vel {} {} [{:08x} {:08x}] rot {} [{:08x}] angvel {} [{:08x}] flipped {}",
-		                      movableObject->GetUniqueID(), movableObject->GetClassName(), movableObject->GetPresetName(),
-		                      movableObject->GetPos().m_X, movableObject->GetPos().m_Y, bits(movableObject->GetPos().m_X), bits(movableObject->GetPos().m_Y),
-		                      movableObject->GetVel().m_X, movableObject->GetVel().m_Y, bits(movableObject->GetVel().m_X), bits(movableObject->GetVel().m_Y),
-		                      movableObject->GetRotAngle(), bits(movableObject->GetRotAngle()), movableObject->GetAngularVel(), bits(movableObject->GetAngularVel()), movableObject->IsHFlipped());
-		if (const Actor* actor = dynamic_cast<const Actor*>(movableObject)) {
-			output << std::format(" team {} status {} health {} [{:08x}]", actor->GetTeam(), static_cast<int>(actor->GetStatus()), actor->GetHealth(), bits(actor->GetHealth()));
-		}
-		output << "\n";
-		if (inFull) {
-			output << GetSyncText(movableObject) << "\n";
-		}
-	};
 	for (const std::deque<Actor*>* actors: {&m_Actors, &m_AddedActors}) {
 		for (const Actor* actor: *actors) {
-			dump(actor, true);
+			output << GetDumpLine(actor) << "\n" << GetSyncText(actor) << "\n";
 		}
 	}
 	for (const std::deque<MovableObject*>* movableObjects: {&m_Items, &m_AddedItems, &m_Particles, &m_AddedParticles}) {
 		for (const MovableObject* movableObject: *movableObjects) {
-			dump(movableObject, false);
+			output << GetDumpLine(movableObject) << "\n";
 		}
+	}
+}
+
+std::string MovableMan::GetDumpLine(const MovableObject* movableObject) const {
+	// Floats are written as their bits too, since two that differ can still look the same as text.
+	auto bits = [](float value) { uint32_t result; std::memcpy(&result, &value, sizeof(result)); return result; };
+	std::string line = std::format("{} {} '{}' pos {} {} [{:08x} {:08x}] vel {} {} [{:08x} {:08x}] rot {} [{:08x}] angvel {} [{:08x}] flipped {}",
+	                               movableObject->GetUniqueID(), movableObject->GetClassName(), movableObject->GetPresetName(),
+	                               movableObject->GetPos().m_X, movableObject->GetPos().m_Y, bits(movableObject->GetPos().m_X), bits(movableObject->GetPos().m_Y),
+	                               movableObject->GetVel().m_X, movableObject->GetVel().m_Y, bits(movableObject->GetVel().m_X), bits(movableObject->GetVel().m_Y),
+	                               movableObject->GetRotAngle(), bits(movableObject->GetRotAngle()), movableObject->GetAngularVel(), bits(movableObject->GetAngularVel()), movableObject->IsHFlipped());
+	if (const Actor* actor = dynamic_cast<const Actor*>(movableObject)) {
+		line += std::format(" team {} status {} health {} [{:08x}] aim {} [{:08x}] ai {}", actor->GetTeam(), static_cast<int>(actor->GetStatus()), actor->GetHealth(), bits(actor->GetHealth()),
+		                    actor->GetAimAngle(false), bits(actor->GetAimAngle(false)), actor->GetAIMode());
+	}
+	return line;
+}
+
+void MovableMan::DumpActors(std::ostream& output, std::string_view linePrefix) const {
+	std::vector<const Actor*> actors(m_Actors.begin(), m_Actors.end());
+	actors.insert(actors.end(), m_AddedActors.begin(), m_AddedActors.end());
+	std::sort(actors.begin(), actors.end(), [](const Actor* first, const Actor* second) { return first->GetUniqueID() < second->GetUniqueID(); });
+	for (const Actor* actor: actors) {
+		output << linePrefix << GetDumpLine(actor) << "\n";
 	}
 }
 
@@ -849,6 +858,52 @@ bool MovableMan::FindSyncDifferences(std::string_view otherDigest, std::vector<b
 		}
 	}
 	return actorIndex == ownActors.size();
+}
+
+std::vector<int64_t> MovableMan::GetWantedUniqueIDs(std::string_view digest, const std::vector<bool>& wanted) {
+	std::vector<int64_t> uniqueIDs;
+	std::vector<SyncDigestEntry> entries = ReadSyncDigest(digest);
+	for (size_t i = 0; i < entries.size() && i < wanted.size(); ++i) {
+		if (wanted[i]) {
+			uniqueIDs.push_back(entries[i].uniqueID);
+		}
+	}
+	return uniqueIDs;
+}
+
+std::vector<int64_t> MovableMan::GetActorsNotIn(std::string_view otherDigest) const {
+	std::set<int64_t> otherActors;
+	for (const SyncDigestEntry& entry: ReadSyncDigest(otherDigest)) {
+		if (entry.list < c_FirstNonActorSyncList) {
+			otherActors.insert(entry.uniqueID);
+		}
+	}
+	std::vector<int64_t> uniqueIDs;
+	for (const std::deque<Actor*>* actors: {&m_Actors, &m_AddedActors}) {
+		for (const Actor* actor: *actors) {
+			if (!otherActors.contains(actor->GetUniqueID())) {
+				uniqueIDs.push_back(actor->GetUniqueID());
+			}
+		}
+	}
+	return uniqueIDs;
+}
+
+std::vector<const MovableObject*> MovableMan::FindObjects(const std::vector<int64_t>& uniqueIDs, size_t maxCount) const {
+	std::set<int64_t> wanted(uniqueIDs.begin(), uniqueIDs.end());
+	std::vector<const MovableObject*> found;
+	auto take = [&](const MovableObject* movableObject) {
+		if (found.size() < maxCount && wanted.contains(movableObject->GetUniqueID())) {
+			found.push_back(movableObject);
+		}
+	};
+	// The Actors' lists come first, so Actors are taken first.
+	std::for_each(m_Actors.begin(), m_Actors.end(), take);
+	std::for_each(m_AddedActors.begin(), m_AddedActors.end(), take);
+	for (const std::deque<MovableObject*>* movableObjects: {&m_Items, &m_AddedItems, &m_Particles, &m_AddedParticles}) {
+		std::for_each(movableObjects->begin(), movableObjects->end(), take);
+	}
+	return found;
 }
 
 void MovableMan::WriteSyncObjects(const std::vector<bool>& wanted, std::string& objects) const {

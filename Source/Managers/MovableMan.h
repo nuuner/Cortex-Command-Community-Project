@@ -269,6 +269,38 @@ namespace RTE {
 		/// @param output Where to write it to.
 		void DumpState(std::ostream& output) const;
 
+		/// Gets the line that DumpState writes for an MO, without its line break. For an Actor that has its aim angle and AI mode as well.
+		/// @param movableObject The MO to describe.
+		/// @return The line.
+		std::string GetDumpLine(const MovableObject* movableObject) const;
+
+		/// Writes the dump line of every Actor, in the order of their unique IDs, so that two machines' dumps line up.
+		/// @param output Where to write them to.
+		/// @param linePrefix What to start each line with.
+		void DumpActors(std::ostream& output, std::string_view linePrefix) const;
+
+		/// Gets the unique IDs of the MOs of a digest that are wanted.
+		/// @param digest What a machine wrote with WriteSyncDigest.
+		/// @param wanted Which of the digest's MOs, in its order.
+		/// @return Their unique IDs.
+		static std::vector<int64_t> GetWantedUniqueIDs(std::string_view digest, const std::vector<bool>& wanted);
+
+		/// Gets the Actors that this machine has and another machine's digest doesn't.
+		/// @param otherDigest What the other machine wrote with WriteSyncDigest.
+		/// @return Their unique IDs.
+		std::vector<int64_t> GetActorsNotIn(std::string_view otherDigest) const;
+
+		/// Finds MOs by their unique IDs, Actors first.
+		/// @param uniqueIDs The unique IDs to look for.
+		/// @param maxCount The most MOs to return.
+		/// @return The MOs of those that this machine has, up to maxCount of them.
+		std::vector<const MovableObject*> FindObjects(const std::vector<int64_t>& uniqueIDs, size_t maxCount) const;
+
+		/// Gets all that is known about an MO as text, which it can be recreated from.
+		/// @param movableObject The MO.
+		/// @return The text.
+		std::string GetSyncText(const MovableObject* movableObject) const;
+
 		/// Writes out what each MO is compared by between machines: its unique ID, and a hash of all that is known about it.
 		/// @param digest What to add it to the end of.
 		void WriteSyncDigest(std::string& digest) const;
@@ -677,11 +709,6 @@ namespace RTE {
 
 		// Global map which stores all objects so they could be foud by their unique ID
 		std::map<int64_t, MovableObject*> m_KnownObjects;
-
-		/// Gets all that is known about an MO as text, which it can be recreated from.
-		/// @param movableObject The MO.
-		/// @return The text.
-		std::string GetSyncText(const MovableObject* movableObject) const;
 
 		/// Private member variable and method declarations
 	private:

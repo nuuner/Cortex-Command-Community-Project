@@ -23,6 +23,7 @@
 #include "RTETools.h"
 #include "System.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <chrono>
@@ -114,6 +115,7 @@ namespace {
 	std::string s_Wanted; //!< Which of the host's objects the other machine wants copies of, as hexadecimal digits of four objects each, in the order of the host's digest.
 	std::string s_SyncDigest; //!< The host's digest that this machine is getting the objects for.
 	long long s_LastObjectCorrectionUpdate = -c_ObjectCorrectionHoldUpdates; //!< The simulation update that the other machine last had objects recreated at.
+	long long s_DumpedAtUpdate = -1; //!< The simulation update that this machine last wrote its Actors to the log at, for a correction.
 
 	int s_Socket = -1; //!< The UDP socket that is connected to the other machine.
 	int s_PendingSocket = -1; //!< The socket of a connection that was made in the menus, for the game that is about to start.
@@ -144,7 +146,16 @@ namespace {
 	std::map<long long, std::vector<std::string>> s_InputLines[c_PlayerCount]; //!< The input of each player that is yet to be applied, by the simulation update it gets applied in.
 
 	std::map<long long, uint64_t> s_StateHashes[c_PlayerCount]; //!< The state hashes of each machine that haven't been compared yet, by simulation update.
-	std::map<long long, std::pair<uint64_t, uint32_t>> s_StateHashParts; //!< What this machine's state hashes that haven't been compared yet were made from: the objects' hash and the next random number. The two machines' logs tell which of those stopped matching.
+	/// What a state hash is made from, the objects' hash and the next random number, with more of the state beside it that a desync's log line tells.
+	struct StateHashParts {
+		uint64_t Objects = 0;
+		uint32_t RandomNumber = 0;
+		uint32_t MasterLuaRandomNumber = 0;
+		std::vector<uint32_t> LuaRandomNumbers;
+		std::array<float, Activity::MaxTeamCount> Gold{};
+		int ActivityState = 0;
+	};
+	std::map<long long, StateHashParts> s_StateHashParts; //!< What this machine's state hashes that haven't been compared yet were made from, and more of the state at the time. The two machines' logs tell which of those stopped matching.
 	std::deque<std::pair<long long, uint64_t>> s_LatestStateHashes; //!< The latest state hashes of this machine, which each message repeats.
 	long long s_LastComparedHashUpdate = 0; //!< The latest simulation update that state hashes have been compared for.
 	long long s_MatchedHashCount = 0; //!< How many state hashes have been compared and matched.
@@ -229,18 +240,48 @@ namespace {
 	}
 
 	/// Gets the hash of the simulation state that the machines compare.
-	/// @param parts Where to put what the hash is made from, the objects' hash and the next random number, if anywhere.
-	uint64_t GetStateHash(std::pair<uint64_t, uint32_t>* parts = nullptr) {
+	/// @param parts Where to put what the hash is made from, and more of the state that a desync's log line tells, if anywhere.
+	uint64_t GetStateHash(StateHashParts* parts = nullptr) {
 		StateHasher hasher;
 		g_MovableMan.HashState(hasher);
 		// The objects can stay the same for a good while after the random numbers have stopped matching, so those are compared too.
 		uint32_t nextRandomNumber = g_RandomGenerator.PeekNext();
 		if (parts) {
-			*parts = {hasher.GetHash(), nextRandomNumber};
+			parts->Objects = hasher.GetHash();
+			parts->RandomNumber = nextRandomNumber;
+			// The rest isn't compared, only logged, to tell which part of the state stopped matching first.
+			parts->MasterLuaRandomNumber = g_LuaMan.GetMasterScriptState().GetRandomGenerator().PeekNext();
+			parts->LuaRandomNumbers.clear();
+			for (const LuaStateWrapper& luaState: g_LuaMan.GetThreadedScriptStates()) {
+				parts->LuaRandomNumbers.push_back(luaState.GetRandomGenerator().PeekNext());
+			}
+			if (const Activity* activity = g_ActivityMan.GetActivity()) {
+				for (int team = Activity::TeamOne; team < Activity::MaxTeamCount; ++team) {
+					parts->Gold[team] = activity->GetTeamFunds(team);
+				}
+				parts->ActivityState = activity->GetActivityState();
+			}
 		}
 		hasher.Add(nextRandomNumber);
 		return hasher.GetHash();
 	}
+
+	/// Describes what a state hash was made from, and the rest of the state kept beside it, for the log.
+	/// @param parts What GetStateHash put there.
+	/// @return The description, as "objects …, random number …, master Lua random number …, Lua random numbers …, gold …, activity state …".
+	std::string DescribeStateHashParts(const StateHashParts& parts) {
+		auto bits = [](float value) { uint32_t result; std::memcpy(&result, &value, sizeof(result)); return result; };
+		std::string luaRandomNumbers;
+		for (uint32_t luaRandomNumber: parts.LuaRandomNumbers) {
+			luaRandomNumbers += std::format("{}{:08x}", luaRandomNumbers.empty() ? "" : " ", luaRandomNumber);
+		}
+		std::string gold;
+		for (float teamGold: parts.Gold) {
+			gold += std::format("{}{} [{:08x}]", gold.empty() ? "" : " ", teamGold, bits(teamGold));
+		}
+		return std::format("objects {:016x}, random number {:08x}, master Lua random number {:08x}, Lua random numbers {}, gold {}, activity state {}", parts.Objects, parts.RandomNumber, parts.MasterLuaRandomNumber, luaRandomNumbers, gold, parts.ActivityState);
+	}
+
 
 	/// Starts all the random number generators that the simulation uses over from a seed. Doing this with the same seed on both machines gets their random numbers matching, whatever they were up to.
 	void SeedSimRandomGenerators(uint64_t seed) {
@@ -305,6 +346,29 @@ namespace {
 	LogBuffer s_DetailLogBuffer(std::getenv("CCCP_NET_LOG") != nullptr);
 	std::ostream s_Log(&s_LogBuffer); //!< Where what happens in a game is told: stderr, and the log file.
 	std::ostream s_DetailLog(&s_DetailLogBuffer); //!< Where the details of a game go, like its timings once a second: the log file, and stderr too with CCCP_NET_LOG.
+
+	/// Writes this machine's Actors to the log, once per simulation update that a correction happens at. Both machines do it at the same update, so their logs can be compared to tell which Actors differed and how.
+	void DumpActorsForCorrection() {
+		if (s_DumpedAtUpdate == s_SimUpdate) {
+			return;
+		}
+		s_DumpedAtUpdate = s_SimUpdate;
+		std::ostringstream actors;
+		g_MovableMan.DumpActors(actors, "Lockstep actor: ");
+		std::string lines = actors.str();
+		s_DetailLog << std::format("Lockstep dump at update {}: {} actors.\n", s_SimUpdate, std::count(lines.begin(), lines.end(), '\n')) << lines;
+		s_DetailLog.flush();
+	}
+
+	/// Writes the saved-game text of some of the objects that differ to the log, Actors first.
+	/// @param uniqueIDs The objects that differ.
+	void DumpSyncTexts(const std::vector<int64_t>& uniqueIDs) {
+		// A big desync could differ in thousands of objects, which would swell the log.
+		for (const MovableObject* movableObject: g_MovableMan.FindObjects(uniqueIDs, 10)) {
+			s_DetailLog << "Lockstep text of " << movableObject->GetUniqueID() << ":\n" << g_MovableMan.GetSyncText(movableObject) << "\nLockstep end of text.\n";
+		}
+		s_DetailLog.flush();
+	}
 
 	/// Starts this machine's log of a game, after those of the games before it, so that a game that crashed is still there once the next one is played.
 	/// @param isHost Whether this machine is the host. Two games on one machine each write their own log.
@@ -1338,6 +1402,7 @@ void NetLockstep::StartEpoch(int epoch) {
 	ForgetStateHashes();
 
 	s_LastObjectCorrectionUpdate = -c_ObjectCorrectionHoldUpdates;
+	s_DumpedAtUpdate = -1;
 	s_LeaveInputUpdateOpen = false;
 	s_LastInputDelayChange = 0;
 	s_LastStallAllowanceChange = 0;
@@ -1361,6 +1426,7 @@ bool NetLockstep::CorrectOtherMachine() {
 		NetSocket::WaitToReceive(s_Socket, c_ResendIntervalMS);
 		Receive();
 	}
+	DumpActorsForCorrection();
 
 	// The other machine answers each thing it is sent, with which objects it wants or with how it went.
 	auto waitForAnswer = [&correctionStart]() {
@@ -1406,8 +1472,11 @@ bool NetLockstep::CorrectOtherMachine() {
 			}
 			// The terrain tiles come before the objects in what the other machine wants. Those are the same bytes on both ends, so this machine's own stay as they are.
 			wanted.resize(std::max(wanted.size(), tileHashes.size()), false);
+			std::vector<bool> wantedObjects(wanted.begin() + static_cast<std::ptrdiff_t>(tileHashes.size()), wanted.end());
+			// Before they get recreated, which changes them.
+			DumpSyncTexts(MovableMan::GetWantedUniqueIDs(digest, wantedObjects));
 			std::string objects;
-			g_MovableMan.WriteSyncObjects(std::vector<bool>(wanted.begin() + static_cast<std::ptrdiff_t>(tileHashes.size()), wanted.end()), objects);
+			g_MovableMan.WriteSyncObjects(wantedObjects, objects);
 			std::string tiles;
 			uint32_t lastTile = UINT32_MAX;
 			ForEachTerrainTile([&](uint32_t tile, unsigned char* row, size_t size) {
@@ -1498,6 +1567,7 @@ bool NetLockstep::UseReceivedBlob() {
 	}
 
 	if (kind == c_ReloadBlob) {
+		DumpActorsForCorrection();
 		{
 			std::ofstream saveFile(GetReloadSavePath(), std::ios::binary | std::ios::trunc);
 			saveFile.write(blob.data(), static_cast<std::streamsize>(blob.size()));
@@ -1514,12 +1584,18 @@ bool NetLockstep::UseReceivedBlob() {
 
 	if (kind == c_DigestBlob) {
 		// The host is told which of its objects this machine doesn't have the way it does, or that there is no matching it by recreating objects.
+		DumpActorsForCorrection();
 		uint32_t digestSize = 0;
 		bool readable = TakeValue(blob, digestSize) && digestSize <= blob.size();
 		s_SyncDigest = readable ? std::string(blob.substr(0, digestSize)) : "";
 		std::vector<bool> wanted;
 		std::vector<bool> wantedObjects;
-		readable = readable && g_MovableMan.FindSyncDifferences(s_SyncDigest, wantedObjects);
+		if (readable) {
+			bool matchable = g_MovableMan.FindSyncDifferences(s_SyncDigest, wantedObjects);
+			// Too far apart to match, the Actors that only this machine has are what is known to differ.
+			DumpSyncTexts(matchable ? MovableMan::GetWantedUniqueIDs(s_SyncDigest, wantedObjects) : g_MovableMan.GetActorsNotIn(s_SyncDigest));
+			readable = matchable;
+		}
 		if (readable) {
 			// The tiles go first, since the host knows how many of those there are, and so where the objects start.
 			blob.remove_prefix(digestSize);
@@ -1756,8 +1832,7 @@ void NetLockstep::CompareStateHashes(long long simUpdate) {
 	if (localHash->second == remoteHash->second) {
 		++s_MatchedHashCount;
 	} else if (!s_Desynced && !s_CorrectionIsWanted) {
-		const std::pair<uint64_t, uint32_t>& parts = s_StateHashParts[simUpdate];
-		s_Log << std::format("Lockstep: DESYNC! The machines stopped matching by update {}. This one has {:016x} (objects {:016x}, random number {:08x}), the other one has {:016x}.", simUpdate, localHash->second, parts.first, parts.second, remoteHash->second) << std::endl;
+		s_Log << std::format("Lockstep: DESYNC! The machines stopped matching by update {}. This one has {:016x} ({}), the other one has {:016x}.", simUpdate, localHash->second, DescribeStateHashParts(s_StateHashParts[simUpdate]), remoteHash->second) << std::endl;
 		s_CorrectionIsWanted = true;
 	}
 	// Hashes get repeated, and ones from before this update could still turn up, so those are done with as well.
