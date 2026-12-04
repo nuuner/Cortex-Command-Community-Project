@@ -544,7 +544,9 @@ bool GameActivity::CreateDelivery(int player, int mode, Vector& waypoint, Actor*
 	// Otherwise, use what's set in the buy GUI as usual
 	else {
 		m_pBuyGUI[player]->GetOrderList(purchaseList);
-		pDeliveryCraft = dynamic_cast<ACraft*>(m_pBuyGUI[player]->GetDeliveryCraftPreset()->Clone());
+		// In lockstep, a cart line from the other machine can take the craft away after the purchase.
+		const SceneObject* craftPreset = m_pBuyGUI[player]->GetDeliveryCraftPreset();
+		pDeliveryCraft = craftPreset ? dynamic_cast<ACraft*>(craftPreset->Clone()) : nullptr;
 		// If we don't have any loadout presets in the menu, save the current config for later
 		if (m_pBuyGUI[player]->GetLoadoutPresets().empty())
 			m_pBuyGUI[player]->SaveCurrentLoadout();

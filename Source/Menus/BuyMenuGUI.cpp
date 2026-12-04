@@ -33,6 +33,7 @@
 #include "System.h"
 #include "InputRecorder.h"
 
+#include <charconv>
 #include <format>
 
 using namespace RTE;
@@ -394,7 +395,8 @@ void BuyMenuGUI::SetCartFromLine(std::string_view line) {
 		return;
 	}
 
-	m_pSelectedCraft = fields[3].empty() ? nullptr : dynamic_cast<const SceneObject*>(g_PresetMan.GetEntityPreset(fields[1], fields[3], fields[2]));
+	// The line comes from the other machine, so only what this menu could hold is taken: a craft, and sprites in the cart, which the totals and the delivery count on.
+	m_pSelectedCraft = fields[3].empty() ? nullptr : dynamic_cast<const ACraft*>(g_PresetMan.GetEntityPreset(fields[1], fields[3], fields[2]));
 	std::string craftName = m_pSelectedCraft ? m_pSelectedCraft->GetPresetName() : "";
 	std::string craftPrice = m_pSelectedCraft ? m_pSelectedCraft->GetGoldValueString(m_NativeTechModule, m_ForeignCostMult) : "";
 	m_pCraftBox->SetText(craftName);
@@ -407,13 +409,15 @@ void BuyMenuGUI::SetCartFromLine(std::string_view line) {
 	constexpr int maxItems = 1000;
 	int itemCount = 0;
 	for (size_t field = 4; field + 3 < fields.size(); field += 4) {
-		const SceneObject* item = dynamic_cast<const SceneObject*>(g_PresetMan.GetEntityPreset(fields[field + 1], fields[field + 3], fields[field + 2]));
+		const MOSprite* item = dynamic_cast<const MOSprite*>(g_PresetMan.GetEntityPreset(fields[field + 1], fields[field + 3], fields[field + 2]));
 		if (!item) {
 			continue;
 		}
 		std::string rightText = m_OnlyShowOwnedItems && GetOwnedItemsAmount(item->GetModuleAndPresetName()) > 0 ? "1 pc" : item->GetGoldValueString(m_NativeTechModule, m_ForeignCostMult);
-		for (int count = std::atoi(fields[field].c_str()); count > 0 && itemCount < maxItems; --count, ++itemCount) {
-			AddCartItem(item->GetPresetName(), rightText, new AllegroBitmap(const_cast<SceneObject*>(item)->GetGraphicalIcon()), item);
+		int count = 0;
+		std::from_chars(fields[field].data(), fields[field].data() + fields[field].size(), count);
+		for (; count > 0 && itemCount < maxItems; --count, ++itemCount) {
+			AddCartItem(item->GetPresetName(), rightText, new AllegroBitmap(const_cast<MOSprite*>(item)->GetGraphicalIcon()), item);
 		}
 	}
 
