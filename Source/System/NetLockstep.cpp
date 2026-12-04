@@ -868,9 +868,26 @@ void NetLockstep::BeginSimUpdate() {
 				} else if (line == "X") {
 					endedBy = s_Paused ? player : endedBy;
 					continue;
-				} else if (line == "M") {
-					if (GameActivity* gameActivity = dynamic_cast<GameActivity*>(g_ActivityMan.GetActivity()); gameActivity && gameActivity->GetBuyGUI(player)) {
-						gameActivity->GetBuyGUI(player)->Back();
+				} else if (line.starts_with("Cart\t") || line == "Buy" || line == "Close") {
+					// What the player did in their local buy menu, for their buy menu in the simulation.
+					GameActivity* gameActivity = dynamic_cast<GameActivity*>(g_ActivityMan.GetActivity());
+					if (BuyMenuGUI* buyMenu = gameActivity ? gameActivity->GetBuyGUI(player) : nullptr) {
+						std::string what;
+						if (line == "Buy") {
+							buyMenu->BuyWhenUpdated();
+							what = "buy";
+						} else if (line == "Close") {
+							if (buyMenu->IsEnabled()) {
+								buyMenu->SetEnabled(false);
+							}
+							what = "close";
+						} else {
+							buyMenu->SetCartFromLine(line);
+							std::list<const SceneObject*> items;
+							buyMenu->GetOrderList(items);
+							what = std::format("cart of {} items", items.size());
+						}
+						s_DetailLog << std::format("Lockstep buy menu: player {} {} at update {}.", player + 1, what, s_SimUpdate) << std::endl;
 					}
 					continue;
 				}
@@ -900,6 +917,18 @@ void NetLockstep::BeginSimUpdate() {
 			std::fill(std::begin(appliedCounts[player]), std::end(appliedCounts[player]), 0);
 		}
 	}
+}
+
+void NetLockstep::SendBuyMenuLine(std::string line) {
+	if (line.starts_with("Cart\t") && !s_PendingLines.empty() && s_PendingLines.back().starts_with("Cart\t")) {
+		s_PendingLines.back() = std::move(line);
+	} else {
+		s_PendingLines.emplace_back(std::move(line));
+	}
+}
+
+void NetLockstep::Log(std::string_view message) {
+	s_Log << "Lockstep: " << message << std::endl;
 }
 
 std::vector<std::vector<std::string>> NetLockstep::GetPendingLocalLines() {
@@ -1367,7 +1396,7 @@ void NetLockstep::HandleMessage(const std::string& text) {
 				s_LastStallAllowanceChange = s_SimUpdate;
 				s_StallNoticesReceived.clear();
 			}
-		} else if (updateIsNear && std::string_view("kmbwjZX").find(content[0]) != std::string_view::npos && messageInput.size() < 200 && messageInput[simUpdate].size() < 1000) {
+		} else if (updateIsNear && std::string_view("kmbwjZXCB").find(content[0]) != std::string_view::npos && messageInput.size() < 200 && messageInput[simUpdate].size() < 1000) {
 			messageInput[simUpdate].emplace_back(std::move(content));
 		}
 	}

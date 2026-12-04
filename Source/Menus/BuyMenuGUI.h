@@ -11,6 +11,7 @@
 #include "Loadout.h"
 
 #include <map>
+#include <string_view>
 
 struct BITMAP;
 
@@ -29,6 +30,7 @@ namespace RTE {
 	class SceneObject;
 	class MovableObject;
 	class ACraft;
+	class SoundContainer;
 
 	/// A full menu system that represents a purchasing GUI for Cortex Command
 	class BuyMenuGUI {
@@ -85,6 +87,30 @@ namespace RTE {
 				SetEnabled(false);
 			}
 		}
+
+		/// Which copy of a player's buy menu this is in a lockstep game. The agreed copy is the simulation's, which takes no input and changes only through the simulation and its player's lines. The local copy is this machine's player's, which runs on the live input and sends those lines.
+		enum class LockstepRole { None, Agreed, Local };
+
+		/// Sets which copy of its player's buy menu this is in a lockstep game.
+		void SetLockstepRole(LockstepRole role) { m_LockstepRole = role; }
+
+		/// Gets the selected craft and the cart as a line for the other machine: Cart, then tab-separated the craft's class, module and preset, then for each run of equal items their count, class, module and preset.
+		std::string GetCartLine() const;
+
+		/// Replaces the selected craft and the cart with those of a line from GetCartLine. A preset that isn't found is left out.
+		void SetCartFromLine(std::string_view line);
+
+		/// Has the next Update try to buy the cart as the Buy button does, if the menu is open. If that fails, the menu closes and CouldNotBuy is true for that update.
+		void BuyWhenUpdated() { m_BuyWanted = IsEnabled(); }
+
+		/// Whether the buy that BuyWhenUpdated asked for failed in the last Update.
+		bool CouldNotBuy() const { return m_CouldNotBuy; }
+
+		/// Whether an item is being dragged around the cart.
+		bool IsDragging() const { return m_IsDragging; }
+
+		/// Takes the settings that the activity or Lua gave the agreed copy, and its craft and cart.
+		void TakeSettingsFrom(const BuyMenuGUI& agreed);
 
 		/// Reports whether the menu is enabled or not.
 		bool IsEnabled() const { return m_MenuEnabled == ENABLED || m_MenuEnabled == ENABLING; }
@@ -522,6 +548,15 @@ namespace RTE {
 	private:
 		static const std::string c_DefaultBannerImagePath; //!< Path to the default banner image.
 		static const std::string c_DefaultLogoImagePath; //!< Path to the default logo image.
+
+		LockstepRole m_LockstepRole; //!< Which copy of its player's buy menu this is in a lockstep game.
+		bool m_BuyWanted; //!< Whether the next Update tries to buy, for BuyWhenUpdated.
+		bool m_CouldNotBuy; //!< Whether the buy that BuyWhenUpdated asked for failed in the last Update.
+		int m_LiveMouseX; //!< Where the local copy's Update last read the live mouse, for Draw, which runs on the simulation's input.
+		int m_LiveMouseY;
+
+		/// Plays one of the menu's sounds, unless this is the agreed copy, whose player hears the local copy's.
+		void PlayMenuSound(SoundContainer* sound) const;
 
 		/// Refresh tab disabled states, so tabs get properly enabled/disabled based on whether or not equipment selection mode is enabled.
 		void RefreshTabDisabledStates();

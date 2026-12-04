@@ -7,6 +7,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -127,6 +128,12 @@ namespace RTE {
 		/// @param inputEvent The input event.
 		/// @return Whether the event was taken, and so shouldn't be handled now.
 		static bool CaptureLocalInput(const SDL_Event& inputEvent);
+
+		/// Sends a line from this machine's local buy menu, for its player's buy menu in the simulation: the cart, Buy or Close. A cart replaces one that hasn't been sent yet.
+		static void SendBuyMenuLine(std::string line);
+
+		/// Writes a line about the game to the log.
+		static void Log(std::string_view message);
 
 		/// Has to be called at the start of each simulation update, before UInputMan updates.
 		/// Sends this machine's input, waits for the other machine's input for this update, and applies the input of both.

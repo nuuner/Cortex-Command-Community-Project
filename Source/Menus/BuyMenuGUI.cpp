@@ -32,7 +32,8 @@
 #include "ACraft.h"
 #include "System.h"
 #include "InputRecorder.h"
-#include "InstantInput.h"
+
+#include <format>
 
 using namespace RTE;
 
@@ -106,6 +107,11 @@ void BuyMenuGUI::Clear() {
 	m_Loadouts.clear();
 	m_SelectedLoadoutIndex = -1;
 	m_PurchaseMade = false;
+	m_LockstepRole = LockstepRole::None;
+	m_BuyWanted = false;
+	m_CouldNotBuy = false;
+	m_LiveMouseX = 0;
+	m_LiveMouseY = 0;
 
 	m_EnforceMaxPassengersConstraint = true;
 	m_EnforceMaxMassConstraint = true;
@@ -332,6 +338,76 @@ void BuyMenuGUI::DuplicateCartItem(const int itemIndex) {
 	m_pCartList->SetSelectedIndex(itemIndex);
 }
 
+void BuyMenuGUI::PlayMenuSound(SoundContainer* sound) const {
+	if (m_LockstepRole != LockstepRole::Agreed) {
+		sound->Play(m_pController->GetPlayer());
+	}
+}
+
+std::string BuyMenuGUI::GetCartLine() const {
+	auto describe = [](const Entity* entity) { return std::format("{}\t{}\t{}", entity->GetClassName(), g_PresetMan.GetDataModuleName(entity->GetModuleID()), entity->GetPresetName()); };
+	std::string line = "Cart\t" + (m_pSelectedCraft ? describe(m_pSelectedCraft) : std::string("\t\t"));
+	const std::vector<GUIListPanel::Item*>& items = *m_pCartList->GetItemList();
+	for (size_t runStart = 0, runEnd = 0; runStart < items.size(); runStart = runEnd) {
+		for (runEnd = runStart + 1; runEnd < items.size() && items[runEnd]->m_pEntity == items[runStart]->m_pEntity; ++runEnd) {}
+		line += std::format("\t{}\t{}", runEnd - runStart, describe(items[runStart]->m_pEntity));
+	}
+	return line;
+}
+
+void BuyMenuGUI::SetCartFromLine(std::string_view line) {
+	std::vector<std::string> fields;
+	for (size_t start = 0, end = 0; end != std::string_view::npos; start = end + 1) {
+		end = line.find('\t', start);
+		fields.emplace_back(line.substr(start, end == std::string_view::npos ? std::string_view::npos : end - start));
+	}
+	if (fields.size() < 4 || fields[0] != "Cart") {
+		return;
+	}
+
+	m_pSelectedCraft = fields[3].empty() ? nullptr : dynamic_cast<const SceneObject*>(g_PresetMan.GetEntityPreset(fields[1], fields[3], fields[2]));
+	std::string craftName = m_pSelectedCraft ? m_pSelectedCraft->GetPresetName() : "";
+	std::string craftPrice = m_pSelectedCraft ? m_pSelectedCraft->GetGoldValueString(m_NativeTechModule, m_ForeignCostMult) : "";
+	m_pCraftBox->SetText(craftName);
+	m_pCraftBox->SetRightText(craftPrice);
+	m_pCraftNameLabel->SetText(craftName);
+	m_pCraftPriceLabel->SetText(craftPrice);
+
+	ClearCartList();
+	// shortcut: the other machine's line is held to this many items, which no cart that fits in a line of about 2 KB needs unless it has long runs; raise it if one ever does.
+	constexpr int maxItems = 1000;
+	int itemCount = 0;
+	for (size_t field = 4; field + 3 < fields.size(); field += 4) {
+		const SceneObject* item = dynamic_cast<const SceneObject*>(g_PresetMan.GetEntityPreset(fields[field + 1], fields[field + 3], fields[field + 2]));
+		if (!item) {
+			continue;
+		}
+		std::string rightText = m_OnlyShowOwnedItems && GetOwnedItemsAmount(item->GetModuleAndPresetName()) > 0 ? "1 pc" : item->GetGoldValueString(m_NativeTechModule, m_ForeignCostMult);
+		for (int count = std::atoi(fields[field].c_str()); count > 0 && itemCount < maxItems; --count, ++itemCount) {
+			AddCartItem(item->GetPresetName(), rightText, new AllegroBitmap(const_cast<SceneObject*>(item)->GetGraphicalIcon()), item);
+		}
+	}
+
+	UpdateTotalCostLabel(m_pController->GetTeam());
+	UpdateTotalPassengersLabel(dynamic_cast<const ACraft*>(m_pSelectedCraft), m_pCraftPassengersLabel);
+	UpdateTotalMassLabel(dynamic_cast<const ACraft*>(m_pSelectedCraft), m_pCraftMassLabel);
+}
+
+void BuyMenuGUI::TakeSettingsFrom(const BuyMenuGUI& agreed) {
+	m_AllowedItems = agreed.m_AllowedItems;
+	m_AlwaysAllowedItems = agreed.m_AlwaysAllowedItems;
+	m_ProhibitedItems = agreed.m_ProhibitedItems;
+	m_OwnedItems = agreed.m_OwnedItems;
+	m_OnlyShowOwnedItems = agreed.m_OnlyShowOwnedItems;
+	if (m_NativeTechModule != agreed.m_NativeTechModule) {
+		SetNativeTechModule(agreed.m_NativeTechModule);
+	}
+	m_ForeignCostMult = agreed.m_ForeignCostMult;
+	m_EnforceMaxPassengersConstraint = agreed.m_EnforceMaxPassengersConstraint;
+	m_EnforceMaxMassConstraint = agreed.m_EnforceMaxMassConstraint;
+	SetCartFromLine(agreed.GetCartLine());
+}
+
 bool BuyMenuGUI::LoadAllLoadoutsFromFile() {
 	// First clear out all loadouts
 	m_Loadouts.clear();
@@ -481,11 +557,14 @@ void BuyMenuGUI::SetEnabled(bool enable) {
 		}
 
 		m_MenuEnabled = ENABLING;
+		m_BuyWanted = false;
 		// Reset repeat timers
 		m_RepeatStartTimer.Reset();
 		m_RepeatTimer.Reset();
-		// Set the mouse cursor free
-		g_UInputMan.TrapMousePos(false, m_pController->GetPlayer());
+		// Set the mouse cursor free. The mouse trap is the simulation's, which the local copy leaves to the agreed one.
+		if (m_LockstepRole != LockstepRole::Local) {
+			g_UInputMan.TrapMousePos(false, m_pController->GetPlayer());
+		}
 		// Move the mouse cursor to the middle of the player's screen
 		int mouseOffX, mouseOffY;
 		m_pGUIInput->GetMouseOffset(mouseOffX, mouseOffY);
@@ -501,15 +580,18 @@ void BuyMenuGUI::SetEnabled(bool enable) {
 		UpdateTotalPassengersLabel(dynamic_cast<const ACraft*>(m_pSelectedCraft), m_pCraftPassengersLabel);
 		UpdateTotalMassLabel(dynamic_cast<const ACraft*>(m_pSelectedCraft), m_pCraftMassLabel);
 
-		g_GUISound.EnterMenuSound()->Play(m_pController->GetPlayer());
+		PlayMenuSound(g_GUISound.EnterMenuSound());
 	} else if (!enable && m_MenuEnabled != DISABLED && m_MenuEnabled != DISABLING) {
 		EnableEquipmentSelection(false);
 		m_MenuEnabled = DISABLING;
+		m_BuyWanted = false;
 		// Trap the mouse cursor again
-		g_UInputMan.TrapMousePos(true, m_pController->GetPlayer());
+		if (m_LockstepRole != LockstepRole::Local) {
+			g_UInputMan.TrapMousePos(true, m_pController->GetPlayer());
+		}
 		// Only play switching away sound
 		//        if (!m_PurchaseMade)
-		g_GUISound.ExitMenuSound()->Play(m_pController->GetPlayer());
+		PlayMenuSound(g_GUISound.ExitMenuSound());
 	}
 }
 
@@ -703,7 +785,7 @@ void BuyMenuGUI::EnableEquipmentSelection(bool enabled) {
 
 		m_MenuFocus = ITEMS;
 		m_FocusChange = 1;
-		g_GUISound.SelectionChangeSound()->Play(m_pController->GetPlayer());
+		PlayMenuSound(g_GUISound.SelectionChangeSound());
 	}
 }
 
@@ -742,6 +824,7 @@ void BuyMenuGUI::Update() {
 
 	// Reset the purchasing indicator
 	m_PurchaseMade = false;
+	m_CouldNotBuy = false;
 
 	// Popup box is hidden by default
 	m_pPopupBox->SetVisible(false);
@@ -775,7 +858,9 @@ void BuyMenuGUI::Update() {
 		}
 
 		m_pParentBox->SetPositionAbs(position.m_X, position.m_Y);
-		g_CameraMan.SetScreenOcclusion(occlusion, g_ActivityMan.GetActivity()->ScreenOfPlayer(m_pController->GetPlayer()));
+		if (m_LockstepRole != LockstepRole::Agreed) {
+			g_CameraMan.SetScreenOcclusion(occlusion, g_ActivityMan.GetActivity()->ScreenOfPlayer(m_pController->GetPlayer()));
+		}
 
 		if (m_pParentBox->GetXPos() >= 0) {
 			m_MenuEnabled = ENABLED;
@@ -789,7 +874,9 @@ void BuyMenuGUI::Update() {
 		if (goProgress > 1.0)
 			goProgress = 1.0;
 		m_pParentBox->SetPositionAbs(m_pParentBox->GetXPos() + std::floor(toGo * goProgress), 0);
-		g_CameraMan.SetScreenOcclusion(Vector(m_pParentBox->GetWidth() + m_pParentBox->GetXPos(), 0), g_ActivityMan.GetActivity()->ScreenOfPlayer(m_pController->GetPlayer()));
+		if (m_LockstepRole != LockstepRole::Agreed) {
+			g_CameraMan.SetScreenOcclusion(Vector(m_pParentBox->GetWidth() + m_pParentBox->GetXPos(), 0), g_ActivityMan.GetActivity()->ScreenOfPlayer(m_pController->GetPlayer()));
+		}
 		m_pPopupBox->SetVisible(false);
 
 		if (m_pParentBox->GetXPos() <= -m_pParentBox->GetWidth()) {
@@ -814,6 +901,19 @@ void BuyMenuGUI::Update() {
 	if (m_MenuEnabled != ENABLED && m_MenuEnabled != ENABLING)
 		return;
 
+	// The agreed copy goes by its player's lines alone, which the local copy sends.
+	if (m_LockstepRole == LockstepRole::Agreed) {
+		if (m_BuyWanted) {
+			m_BuyWanted = false;
+			TryPurchase();
+			if (!m_PurchaseMade) {
+				m_CouldNotBuy = true;
+				SetEnabled(false);
+			}
+		}
+		return;
+	}
+
 	// Update the user controller
 	//    m_pController->Update();
 
@@ -829,6 +929,8 @@ void BuyMenuGUI::Update() {
 	int mousePosX;
 	int mousePosY;
 	m_pGUIInput->GetMousePosition(&mousePosX, &mousePosY);
+	m_LiveMouseX = mousePosX;
+	m_LiveMouseY = mousePosY;
 
 	////////////////////////////////////////////
 	// Notification blinking logic
@@ -1925,13 +2027,10 @@ void BuyMenuGUI::Draw(BITMAP* drawBitmap) const {
 		int mousePosX;
 		int mousePosY;
 		m_pGUIInput->GetMousePosition(&mousePosX, &mousePosY);
-		// The cursor follows the mouse ahead of the simulation; what it hovers and clicks stays the simulation's.
-		if (Vector drawnMouse; InstantInput::GetDrawnGUIMouse(m_pController->GetPlayer(), drawnMouse)) {
-			int mouseOffsetX;
-			int mouseOffsetY;
-			m_pGUIInput->GetMouseOffset(mouseOffsetX, mouseOffsetY);
-			mousePosX = drawnMouse.GetFloorIntX() + mouseOffsetX;
-			mousePosY = drawnMouse.GetFloorIntY() + mouseOffsetY;
+		// The local copy goes by the live mouse, which only its Update reads.
+		if (m_LockstepRole == LockstepRole::Local) {
+			mousePosX = m_LiveMouseX;
+			mousePosY = m_LiveMouseY;
 		}
 		if (g_SettingsMan.FactionBuyMenuThemeCursorsDisabled()) {
 			draw_sprite(drawBitmap, s_pCursor, mousePosX, mousePosY);
@@ -2415,14 +2514,13 @@ void BuyMenuGUI::UpdateTotalPassengersLabel(const ACraft* pCraft, GUILabel* pLab
 }
 
 void BuyMenuGUI::TryPurchase() {
-	int player = m_pController->GetPlayer();
 	// Switch to the Craft category to give the user a hint
 	if (!m_pSelectedCraft) {
 		m_MenuCategory = CRAFT;
 		CategoryChange();
 		m_FocusChange = -2;
 		m_MenuFocus = ITEMS;
-		g_GUISound.UserErrorSound()->Play(player);
+		PlayMenuSound(g_GUISound.UserErrorSound());
 		// Set the notification blinker
 		m_BlinkMode = NOCRAFT;
 		m_BlinkTimer.Reset();
@@ -2430,7 +2528,7 @@ void BuyMenuGUI::TryPurchase() {
 	}
 	// Can't afford it :(
 	else if (GetTotalOrderCost() > g_ActivityMan.GetActivity()->GetTeamFunds(m_pController->GetTeam())) {
-		g_GUISound.UserErrorSound()->Play(player);
+		PlayMenuSound(g_GUISound.UserErrorSound());
 		// Set the notification blinker
 		m_BlinkMode = NOFUNDS;
 		m_BlinkTimer.Reset();
@@ -2443,7 +2541,7 @@ void BuyMenuGUI::TryPurchase() {
 		if (pCraft) {
 			// Enforce max mass
 			if (m_EnforceMaxMassConstraint && pCraft->GetMaxInventoryMass() >= 0 && GetTotalOrderMass() > pCraft->GetMaxInventoryMass()) {
-				g_GUISound.UserErrorSound()->Play(player);
+				PlayMenuSound(g_GUISound.UserErrorSound());
 				// Set the notification blinker
 				m_BlinkMode = MAXMASS;
 				m_BlinkTimer.Reset();
@@ -2452,7 +2550,7 @@ void BuyMenuGUI::TryPurchase() {
 
 			// Enforce max passengers
 			if (pCraft->GetMaxPassengers() >= 0 && GetTotalOrderPassengers() > pCraft->GetMaxPassengers() && m_EnforceMaxPassengersConstraint) {
-				g_GUISound.UserErrorSound()->Play(player);
+				PlayMenuSound(g_GUISound.UserErrorSound());
 				// Set the notification blinker
 				m_BlinkMode = MAXPASSENGERS;
 				m_BlinkTimer.Reset();
@@ -2466,6 +2564,6 @@ void BuyMenuGUI::TryPurchase() {
 		m_PurchaseMade = true;
 		m_DeliveryWidth = static_cast<const MOSprite*>(m_pSelectedCraft)->GetSpriteWidth();
 
-		g_GUISound.PurchaseMadeSound()->Play(player);
+		PlayMenuSound(g_GUISound.PurchaseMadeSound());
 	}
 }
