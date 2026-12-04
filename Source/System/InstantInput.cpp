@@ -487,6 +487,10 @@ std::optional<Vector> InstantInput::PredictGUIMouse(const std::vector<PendingInp
 	return std::nullopt;
 }
 
+bool InstantInput::PieMenuTakesInput(Controller::InputMode inputMode, bool disabled) {
+	return inputMode == Controller::CIM_PLAYER && !disabled;
+}
+
 void InstantInput::Prepare() {
 	s_Player = -1;
 	s_SimViewState = Activity::ViewState::Normal;
@@ -661,9 +665,10 @@ void InstantInput::PreparePieMenus(const GameActivity* activity, int player, con
 		ForgetRing();
 	}
 
-	// The local player's actor's own menu. GameActivity::Update only prepares it for opening in a normal view, and a switch takes the input elsewhere.
+	// The local player's actor's own menu. GameActivity::Update only prepares it for opening in a normal view, a switch takes the input elsewhere, and so do a Lua lock and the buy menu.
+	// shortcut: the input mode is taken as it is now for all of the pending input; when the buy menu closes within it, the menu opens at the delay.
 	PieMenu* menu = controlledActor ? controlledActor->GetPieMenu() : nullptr;
-	if (!menu || s_SimViewState != ViewState::Normal || s_View.ViewState != ViewState::Normal || !s_View.Switches.empty() || !menu->IsInNormalAnimationMode() || menu->GetController()->IsDisabled()) {
+	if (!menu || s_SimViewState != ViewState::Normal || s_View.ViewState != ViewState::Normal || !s_View.Switches.empty() || !menu->IsInNormalAnimationMode() || !PieMenuTakesInput(menu->GetController()->GetInputMode(), menu->GetController()->IsDisabled())) {
 		ForgetPieMenu();
 		return;
 	}
@@ -1228,6 +1233,18 @@ bool InstantInput::Check() {
 	// Lerp gives 29.99 halfway down, which the simulation's cast truncates too.
 	expectRadius("pie-radius-closing", PieMenu::GetAnimationRadius(25, true, 60), 29, false);
 	expectRadius("pie-radius-closed", PieMenu::GetAnimationRadius(51, true, 60), 0, true);
+
+	// A Controller can't be made this early, as its timers need TimerMan, so the gate takes what it reads from one.
+	auto expectTakesInput = [&allPassed](const std::string& name, Controller::InputMode inputMode, bool disabled, bool expected) {
+		if (PieMenuTakesInput(inputMode, disabled) != expected) {
+			std::cerr << std::format("Instant input case {}: expected the pie menu {}to take the input.", name, expected ? "" : "not ") << std::endl;
+			allPassed = false;
+		}
+	};
+	expectTakesInput("pie-player", Controller::CIM_PLAYER, false, true);
+	// A Lua lock or the buy menu hands the actor to the AI, which opens no menu from the player's input.
+	expectTakesInput("pie-ai", Controller::CIM_AI, false, false);
+	expectTakesInput("pie-disabled", Controller::CIM_PLAYER, true, false);
 
 	updates = updatesOf(3);
 	updates[0].MousePosition = Vector(10, 20);

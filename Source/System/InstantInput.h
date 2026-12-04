@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Activity.h"
+#include "Controller.h"
 #include "PendingInput.h"
 #include "Vector.h"
 
@@ -162,6 +163,12 @@ namespace RTE {
 		/// @param mouseResMultiplier UInputMan's mouse resolution multiplier.
 		/// @return The cursor in the menu's pixels, or nothing when the mouse doesn't move.
 		static std::optional<Vector> PredictGUIMouse(const std::vector<PendingInputUpdate>& updates, float mouseResMultiplier);
+
+		/// Gets whether a pie menu follows the local player's pending input. It doesn't while its actor's controller is disabled or the AI has it, as with a Lua lock or the buy menu open.
+		/// @param inputMode The input mode of the menu's actor's controller.
+		/// @param disabled Whether that controller is disabled.
+		/// @return Whether the pending input opens and works the menu.
+		static bool PieMenuTakesInput(Controller::InputMode inputMode, bool disabled);
 
 		/// Works out what to draw ahead for the local player. Can be called more than once a frame, and each call starts over.
 		static void Prepare();
