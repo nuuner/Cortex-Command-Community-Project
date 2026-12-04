@@ -234,6 +234,30 @@ namespace RTE {
 		/// @return Whether the vector was altered or not.
 		bool RelativeCursorMovement(Vector& cursorPos, float moveScale = 1.0F) const;
 
+		/// The input that moves a scene cursor in one update.
+		struct CursorInput {
+			Vector MouseMovement; //!< The mouse's motion.
+			Vector AnalogCursor; //!< The analog cursor, which is only filled while the analog pie menu is open.
+			bool MouseControlled = false; //!< Whether the player uses a mouse, which keeps the analog cursor from moving it.
+			bool HoldLeft = false; //!< HOLD_LEFT.
+			bool HoldRight = false; //!< HOLD_RIGHT.
+			bool HoldUp = false; //!< HOLD_UP.
+			bool HoldDown = false; //!< HOLD_DOWN.
+			double JoyAccelSeconds = 0; //!< How long the joystick acceleration timer has run.
+			double KeyAccelSeconds = 0; //!< How long the key acceleration timer has run.
+		};
+
+		/// Moves a scene cursor the way RelativeCursorMovement does, from input that needn't be this Controller's.
+		/// @param input The input.
+		/// @param moveScale The scale of the input. 1.0 is 'normal'.
+		/// @param cursorPos The cursor to move. It is moved in place so the sums come out the same as they always have.
+		/// @return Whether the cursor was moved.
+		static bool CursorMovement(const CursorInput& input, float moveScale, Vector& cursorPos);
+
+		/// Gets how long the key acceleration timer has run, which speeds up a cursor moved by keys.
+		/// @return The time in real seconds.
+		double GetKeyAccelSeconds() const { return m_KeyAccelTimer.GetElapsedRealTimeS(); }
+
 		/// Indicates whether this is listening to mouse input at all.
 		/// @return Whether this is using mouse input at all.
 		bool IsMouseControlled() const;

@@ -1,5 +1,7 @@
 #include "GameActivity.h"
 
+#include "InstantInput.h"
+
 #include "CameraMan.h"
 #include "PresetMan.h"
 #include "MovableMan.h"
@@ -343,6 +345,21 @@ bool GameActivity::LockControlledActor(Players player, bool lock, Controller::In
 		return true;
 	}
 	return false;
+}
+
+const char* GameActivity::GetViewStateScreenText(ViewState viewState) {
+	switch (viewState) {
+		case ViewState::ActorSelect:
+			return "Select a body to switch control to...";
+		case ViewState::AIGoToPoint:
+			return "Set waypoints for the AI to go to...";
+		case ViewState::UnitSelectCircle:
+			return "Select units to group...";
+		case ViewState::LandingZoneSelect:
+			return "Choose your landing zone... Hold UP or DOWN to place multiple orders";
+		default:
+			return nullptr;
+	}
 }
 
 bool GameActivity::SwitchToActor(Actor* pActor, int player, int team) {
@@ -1203,7 +1220,7 @@ void GameActivity::Update() {
 
 		else if (m_ViewState[player] == ViewState::ActorSelect) {
 			// Continuously display message
-			g_FrameMan.SetScreenText("Select a body to switch control to...", ScreenOfPlayer(player));
+			g_FrameMan.SetScreenText(GetViewStateScreenText(ViewState::ActorSelect), ScreenOfPlayer(player));
 			// Get cursor input
 			m_PlayerController[player].RelativeCursorMovement(m_ActorCursor[player]);
 
@@ -1280,7 +1297,7 @@ void GameActivity::Update() {
 
 		else if (m_ViewState[player] == ViewState::AIGoToPoint) {
 			// Continuously display message
-			g_FrameMan.SetScreenText("Set waypoints for the AI to go to...", ScreenOfPlayer(player));
+			g_FrameMan.SetScreenText(GetViewStateScreenText(ViewState::AIGoToPoint), ScreenOfPlayer(player));
 			// Get cursor input
 			m_PlayerController[player].RelativeCursorMovement(m_ActorCursor[player]);
 
@@ -1337,7 +1354,7 @@ void GameActivity::Update() {
 			}
 		} else if (m_ViewState[player] == ViewState::UnitSelectCircle) {
 			// Continuously display message
-			g_FrameMan.SetScreenText("Select units to group...", ScreenOfPlayer(player));
+			g_FrameMan.SetScreenText(GetViewStateScreenText(ViewState::UnitSelectCircle), ScreenOfPlayer(player));
 
 			m_PlayerController[player].RelativeCursorMovement(m_ActorCursor[player]);
 
@@ -1430,7 +1447,7 @@ void GameActivity::Update() {
 		// Selecting LZ, a place for the craft to land
 
 		else if (m_ViewState[player] == ViewState::LandingZoneSelect) {
-			g_FrameMan.SetScreenText("Choose your landing zone... Hold UP or DOWN to place multiple orders", ScreenOfPlayer(player));
+			g_FrameMan.SetScreenText(GetViewStateScreenText(ViewState::LandingZoneSelect), ScreenOfPlayer(player));
 
 			// Save the x pos so we can see which direction the user is moving it
 			float prevLZX = m_LandingZone[player].m_X;
@@ -1868,13 +1885,13 @@ void GameActivity::DrawGUI(BITMAP* pTargetBitmap, const Vector& targetPos, int w
 		if (!(m_IsActive[player] && m_IsHuman[player]))
 			continue;
 
-		if (m_ViewState[player] == ViewState::LandingZoneSelect) {
+		if (InstantInput::GetDrawnViewState(player, m_ViewState[player]) == ViewState::LandingZoneSelect) {
 			int halfWidth = std::max(m_LZCursorWidth[player] / 2, 36);
 			team = m_Team[player];
 			if (team == Teams::NoTeam)
 				continue;
 			cursor = team;
-			landZone = m_LandingZone[player] - targetPos;
+			landZone = InstantInput::GetDrawnLandingZone(player, m_LandingZone[player]) - targetPos;
 			// Cursor
 			draw_sprite(pTargetBitmap, m_aLZCursor[cursor][frame], landZone.m_X - halfWidth, landZone.m_Y - 48);
 			draw_sprite_h_flip(pTargetBitmap, m_aLZCursor[cursor][frame], landZone.m_X + halfWidth - m_aLZCursor[cursor][frame]->w, landZone.m_Y - 48);
@@ -1908,7 +1925,7 @@ void GameActivity::DrawGUI(BITMAP* pTargetBitmap, const Vector& targetPos, int w
 			landZone = itr->landingZone - targetPos;
 			bool anyPlayerOnTeamIsInLandingZoneSelectViewState = false;
 			for (int player = Players::PlayerOne; player < Players::MaxPlayerCount; ++player) {
-				if (GetTeamOfPlayer(player) == team && m_ViewState[player] == ViewState::LandingZoneSelect) {
+				if (GetTeamOfPlayer(player) == team && InstantInput::GetDrawnViewState(player, m_ViewState[player]) == ViewState::LandingZoneSelect) {
 					anyPlayerOnTeamIsInLandingZoneSelectViewState = true;
 					break;
 				}
@@ -2063,12 +2080,16 @@ void GameActivity::DrawGUI(BITMAP* pTargetBitmap, const Vector& targetPos, int w
 		}
 	}
 
+	// In a lockstep game the local player's cursor views and cursor are drawn as the pending input will have them.
+	ViewState drawnViewState = InstantInput::GetDrawnViewState(PoS, m_ViewState[PoS]);
+	Vector actorCursor = InstantInput::GetDrawnCursor(PoS, m_ActorCursor[PoS]);
+
 	// Draw actor picking crosshairs if applicable
-	if (m_ViewState[PoS] == ViewState::ActorSelect && m_IsActive[PoS] && m_IsHuman[PoS]) {
-		Vector center = m_ActorCursor[PoS] - targetPos;
+	if (drawnViewState == ViewState::ActorSelect && m_IsActive[PoS] && m_IsHuman[PoS]) {
+		Vector center = actorCursor - targetPos;
 		circle(pTargetBitmap, center.m_X, center.m_Y, m_CursorTimer.AlternateReal(150) ? 6 : 8, g_YellowGlowColor);
 		// Add pixel glow area around it, in scene coordinates
-		g_PostProcessMan.RegisterGlowArea(m_ActorCursor[PoS], 10);
+		g_PostProcessMan.RegisterGlowArea(actorCursor, 10);
 		/* Crosshairs
 		        putpixel(pTargetBitmap, center.m_X, center.m_Y, g_YellowGlowColor);
 		        hline(pTargetBitmap, center.m_X - 5, center.m_Y, center.m_X - 2, g_YellowGlowColor);
@@ -2078,22 +2099,22 @@ void GameActivity::DrawGUI(BITMAP* pTargetBitmap, const Vector& targetPos, int w
 		*/
 	}
 	// AI point commands cursor
-	else if (m_ViewState[PoS] == ViewState::AIGoToPoint) {
-		Vector center = m_ActorCursor[PoS] - targetPos;
+	else if (drawnViewState == ViewState::AIGoToPoint) {
+		Vector center = actorCursor - targetPos;
 		circle(pTargetBitmap, center.m_X, center.m_Y, m_CursorTimer.AlternateReal(150) ? 6 : 8, g_YellowGlowColor);
 		circlefill(pTargetBitmap, center.m_X, center.m_Y, 2, g_YellowGlowColor);
 		//            putpixel(pTargetBitmap, center.m_X, center.m_Y, g_YellowGlowColor);
 		// Add pixel glow area around it, in scene coordinates
-		g_PostProcessMan.RegisterGlowArea(m_ActorCursor[PoS], 10);
+		g_PostProcessMan.RegisterGlowArea(actorCursor, 10);
 
 		// Draw a line from the last set waypoint to the cursor
 		if (m_ControlledActor[PoS] && g_MovableMan.IsActor(m_ControlledActor[PoS]))
-			g_FrameMan.DrawLine(pTargetBitmap, m_ControlledActor[PoS]->GetLastAIWaypoint() - targetPos, m_ActorCursor[PoS] - targetPos, g_YellowGlowColor, 0, AILINEDOTSPACING, 0, true);
+			g_FrameMan.DrawLine(pTargetBitmap, m_ControlledActor[PoS]->GetLastAIWaypoint() - targetPos, actorCursor - targetPos, g_YellowGlowColor, 0, AILINEDOTSPACING, 0, true);
 	}
 	// Group selection circle
-	else if (m_ViewState[PoS] == ViewState::UnitSelectCircle) {
+	else if (drawnViewState == ViewState::UnitSelectCircle) {
 		if (m_ControlledActor[PoS] && g_MovableMan.IsActor(m_ControlledActor[PoS])) {
-			Vector cursorDrawPos = m_ActorCursor[PoS] - targetPos;
+			Vector cursorDrawPos = actorCursor - targetPos;
 			Vector actorPos = m_ControlledActor[PoS]->GetPos();
 			Vector drawPos = actorPos - targetPos;
 
@@ -2102,17 +2123,17 @@ void GameActivity::DrawGUI(BITMAP* pTargetBitmap, const Vector& targetPos, int w
 				// Spans vertical scene seam
 				int sceneWidth = g_SceneMan.GetSceneWidth();
 				if (g_SceneMan.SceneWrapsX() && pTargetBitmap->w < sceneWidth) {
-					if ((targetPos.m_X < 0) && (m_ActorCursor[PoS].m_X > (sceneWidth - pTargetBitmap->w)))
+					if ((targetPos.m_X < 0) && (actorCursor.m_X > (sceneWidth - pTargetBitmap->w)))
 						cursorDrawPos.m_X -= sceneWidth;
-					else if (((targetPos.m_X + pTargetBitmap->w) > sceneWidth) && (m_ActorCursor[PoS].m_X < pTargetBitmap->w))
+					else if (((targetPos.m_X + pTargetBitmap->w) > sceneWidth) && (actorCursor.m_X < pTargetBitmap->w))
 						cursorDrawPos.m_X += sceneWidth;
 				}
 				// Spans horizontal scene seam
 				int sceneHeight = g_SceneMan.GetSceneHeight();
 				if (g_SceneMan.SceneWrapsY() && pTargetBitmap->h < sceneHeight) {
-					if ((targetPos.m_Y < 0) && (m_ActorCursor[PoS].m_Y > (sceneHeight - pTargetBitmap->h)))
+					if ((targetPos.m_Y < 0) && (actorCursor.m_Y > (sceneHeight - pTargetBitmap->h)))
 						cursorDrawPos.m_Y -= sceneHeight;
-					else if (((targetPos.m_Y + pTargetBitmap->h) > sceneHeight) && (m_ActorCursor[PoS].m_Y < pTargetBitmap->h))
+					else if (((targetPos.m_Y + pTargetBitmap->h) > sceneHeight) && (actorCursor.m_Y < pTargetBitmap->h))
 						cursorDrawPos.m_Y += sceneHeight;
 				}
 			}
@@ -2137,7 +2158,7 @@ void GameActivity::DrawGUI(BITMAP* pTargetBitmap, const Vector& targetPos, int w
 				}
 			}
 
-			float radius = g_SceneMan.ShortestDistance(m_ActorCursor[PoS], m_ControlledActor[PoS]->GetPos(), true).GetMagnitude();
+			float radius = g_SceneMan.ShortestDistance(actorCursor, m_ControlledActor[PoS]->GetPos(), true).GetMagnitude();
 
 			circle(pTargetBitmap, cursorDrawPos.m_X, cursorDrawPos.m_Y, m_CursorTimer.AlternateReal(150) ? 6 : 8, g_YellowGlowColor);
 			circlefill(pTargetBitmap, cursorDrawPos.m_X, cursorDrawPos.m_Y, 2, g_YellowGlowColor);
@@ -2147,21 +2168,21 @@ void GameActivity::DrawGUI(BITMAP* pTargetBitmap, const Vector& targetPos, int w
 			// Check if we crossed the seam
 			if (g_SceneMan.GetScene()->WrapsX()) {
 				// Calculate unwrapped cursor position, or it won't glow
-				unwrappedPos = m_ActorCursor[PoS] - m_ControlledActor[PoS]->GetPos();
+				unwrappedPos = actorCursor - m_ControlledActor[PoS]->GetPos();
 				float halfSceneWidth = sceneWidth * 0.5F;
 				float seamMinimum = 350.0F;
 
 				if (unwrappedPos.MagnitudeIsGreaterThan(std::max(halfSceneWidth, seamMinimum))) {
-					if (m_ActorCursor->m_X < halfSceneWidth)
-						unwrappedPos = m_ActorCursor[PoS] + Vector(sceneWidth, 0);
+					if (actorCursor.m_X < halfSceneWidth)
+						unwrappedPos = actorCursor + Vector(sceneWidth, 0);
 					else
-						unwrappedPos = m_ActorCursor[PoS] - Vector(sceneWidth, 0);
+						unwrappedPos = actorCursor - Vector(sceneWidth, 0);
 					g_PostProcessMan.RegisterGlowArea(unwrappedPos, 10);
 				}
 			} else
-				unwrappedPos = m_ActorCursor[PoS];
+				unwrappedPos = actorCursor;
 
-			g_PostProcessMan.RegisterGlowArea(m_ActorCursor[PoS], 10);
+			g_PostProcessMan.RegisterGlowArea(actorCursor, 10);
 
 			// Glowing dotted circle version
 			int dots = 2 * c_PI * radius / 25; // 5 + (int)(radius / 10);
@@ -2220,12 +2241,12 @@ void GameActivity::Draw(BITMAP* pTargetBitmap, const Vector& targetPos) {
 		if (!(m_IsActive[player] && m_IsHuman[player]))
 			continue;
 
-		if (m_ViewState[player] == ViewState::LandingZoneSelect) {
+		if (InstantInput::GetDrawnViewState(player, m_ViewState[player]) == ViewState::LandingZoneSelect) {
 			int halfWidth = std::max(m_LZCursorWidth[player] / 2, 36);
 			int team = m_Team[player];
 			if (team == Teams::NoTeam)
 				continue;
-			landZone = m_LandingZone[player] - targetPos;
+			landZone = InstantInput::GetDrawnLandingZone(player, m_LandingZone[player]) - targetPos;
 			// Cursor
 			draw_sprite(pTargetBitmap, m_aLZCursor[cursor][frame], landZone.m_X - halfWidth, landZone.m_Y - 48);
 			draw_sprite_h_flip(pTargetBitmap, m_aLZCursor[cursor][frame], landZone.m_X + halfWidth - m_aLZCursor[cursor][frame]->w, landZone.m_Y - 48);

@@ -155,6 +155,16 @@ namespace RTE {
 		/// @return Whether it has.
 		bool IsActorLuaLocked(int player) const { return player >= Players::PlayerOne && player < Players::MaxPlayerCount && m_LuaLockActor[player]; }
 
+		/// Gets where a player's view is while observing.
+		/// @param player Which player to get it for.
+		/// @return The observation target.
+		Vector GetObservationTarget(int player) const { return (player >= Players::PlayerOne && player < Players::MaxPlayerCount) ? m_ObservationTarget[player] : Vector(); }
+
+		/// Gets the text a view state shows on its player's screen for as long as it lasts.
+		/// @param viewState The view state.
+		/// @return The text, or nullptr for none.
+		static const char* GetViewStateScreenText(ViewState viewState);
+
 		/// Sets the actor selection cursor position.
 		/// @param newPos The new absolute position to put the cursor at.
 		/// @param player Which player to set it for. (default: 0)

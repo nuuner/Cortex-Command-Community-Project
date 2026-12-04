@@ -71,38 +71,52 @@ int Controller::Create(const Controller& reference) {
 }
 
 bool Controller::RelativeCursorMovement(Vector& cursorPos, float moveScale) const {
+	CursorInput input;
+	input.MouseMovement = GetMouseMovement();
+	input.AnalogCursor = GetAnalogCursor();
+	input.MouseControlled = IsMouseControlled();
+	input.HoldLeft = IsState(ControlState::HOLD_LEFT);
+	input.HoldRight = IsState(ControlState::HOLD_RIGHT);
+	input.HoldUp = IsState(ControlState::HOLD_UP);
+	input.HoldDown = IsState(ControlState::HOLD_DOWN);
+	input.JoyAccelSeconds = m_JoyAccelTimer.GetElapsedRealTimeS();
+	input.KeyAccelSeconds = m_KeyAccelTimer.GetElapsedRealTimeS();
+	return CursorMovement(input, moveScale, cursorPos);
+}
+
+bool Controller::CursorMovement(const CursorInput& input, float moveScale, Vector& cursorPos) {
 	bool altered = false;
 
 	// Try the mouse first for analog input
-	if (!GetMouseMovement().IsZero()) {
-		cursorPos += GetMouseMovement() * moveScale;
+	if (!input.MouseMovement.IsZero()) {
+		cursorPos += input.MouseMovement * moveScale;
 		altered = true;
 
 		// See if there's other analog input, only if the mouse isn't active (or the cursor will float if mouse is used!)
-	} else if (GetAnalogCursor().GetLargest() > 0.1F && !IsMouseControlled()) {
+	} else if (input.AnalogCursor.GetLargest() > 0.1F && !input.MouseControlled) {
 		// See how much to accelerate the joystick input based on how long the stick has been pushed around
-		float acceleration = static_cast<float>(0.5 + std::min(m_JoyAccelTimer.GetElapsedRealTimeS(), 0.5) * 6);
-		cursorPos += GetAnalogCursor() * 10 * moveScale * acceleration;
+		float acceleration = static_cast<float>(0.5 + std::min(input.JoyAccelSeconds, 0.5) * 6);
+		cursorPos += input.AnalogCursor * 10 * moveScale * acceleration;
 		altered = true;
 
 		// Digital movement
 	} else {
 		// See how much to accelerate the keyboard input based on how long any key has been pressed
-		float acceleration = static_cast<float>(0.25 + std::min(m_KeyAccelTimer.GetElapsedRealTimeS(), 0.75) * 6);
+		float acceleration = static_cast<float>(0.25 + std::min(input.KeyAccelSeconds, 0.75) * 6);
 
-		if (IsState(ControlState::HOLD_LEFT)) {
+		if (input.HoldLeft) {
 			cursorPos.m_X -= 10 * moveScale * acceleration;
 			altered = true;
 		}
-		if (IsState(ControlState::HOLD_RIGHT)) {
+		if (input.HoldRight) {
 			cursorPos.m_X += 10 * moveScale * acceleration;
 			altered = true;
 		}
-		if (IsState(ControlState::HOLD_UP)) {
+		if (input.HoldUp) {
 			cursorPos.m_Y -= 10 * moveScale * acceleration;
 			altered = true;
 		}
-		if (IsState(ControlState::HOLD_DOWN)) {
+		if (input.HoldDown) {
 			cursorPos.m_Y += 10 * moveScale * acceleration;
 			altered = true;
 		}

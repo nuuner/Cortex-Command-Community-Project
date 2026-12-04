@@ -986,7 +986,12 @@ void FrameMan::DrawScreenText(int playerScreen, AllegroBitmap playerGUIBitmap) {
 	if (playerScreen < g_ActivityMan.GetActivity()->GetHumanCount()) {
 		textPosY += 12;
 
-		if (!m_ScreenText[playerScreen].empty()) {
+		std::string screenText = m_ScreenText[playerScreen];
+		// In a lockstep game the local player's view state can be ahead of the simulation's, and with it the text it shows.
+		if (const char* drawnScreenText = InstantInput::GetDrawnScreenText(g_ActivityMan.GetActivity()->PlayerOfScreen(playerScreen))) {
+			screenText = drawnScreenText;
+		}
+		if (!screenText.empty()) {
 			int bufferOrScreenWidth = GetPlayerScreenWidth();
 			int bufferOrScreenHeight = GetPlayerScreenHeight();
 
@@ -1000,7 +1005,7 @@ void FrameMan::DrawScreenText(int playerScreen, AllegroBitmap playerGUIBitmap) {
 				screenOcclusionOffsetX = 0;
 			}
 
-			std::string screenTextToDraw = m_ScreenText[playerScreen];
+			std::string screenTextToDraw = screenText;
 			if (m_TextBlinking[playerScreen] && m_TextBlinkTimer.AlternateReal(m_TextBlinking[playerScreen])) {
 				screenTextToDraw = ">>> " + screenTextToDraw + " <<<";
 			}

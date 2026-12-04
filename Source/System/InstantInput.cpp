@@ -10,13 +10,20 @@
 #include "SceneMan.h"
 #include "TimerMan.h"
 
+#include <cmath>
 #include <format>
 #include <iostream>
 #include <string>
 
 using namespace RTE;
 
+int InstantInput::s_Player = -1;
+Activity::ViewState InstantInput::s_SimViewState = Activity::ViewState::Normal;
 PredictedView InstantInput::s_View;
+bool InstantInput::s_HasCursor = false;
+Vector InstantInput::s_Cursor;
+bool InstantInput::s_HasLandingZone = false;
+Vector InstantInput::s_LandingZone;
 Vector InstantInput::s_CameraShift;
 int InstantInput::s_CameraScreen = -1;
 
@@ -71,6 +78,18 @@ PredictedView InstantInput::PredictView(const std::vector<PendingInputUpdate>& u
 		if (actorPrep) {
 			releaseMS = 0;
 		}
+		PredictedControls& controls = view.Controls.emplace_back();
+		controls.MouseMovement = start.MouseControlled ? update.MouseMotion : Vector();
+		controls.HoldLeft = update.Held[InputElements::INPUT_L_LEFT] || update.Held[InputElements::INPUT_AIM_LEFT];
+		controls.HoldRight = update.Held[InputElements::INPUT_L_RIGHT] || update.Held[InputElements::INPUT_AIM_RIGHT];
+		controls.HoldUp = update.Held[InputElements::INPUT_L_UP] || update.Held[InputElements::INPUT_AIM_UP];
+		controls.HoldDown = update.Held[InputElements::INPUT_L_DOWN] || update.Held[InputElements::INPUT_AIM_DOWN];
+		bool pressDirection = update.Pressed[InputElements::INPUT_L_LEFT] || update.Pressed[InputElements::INPUT_AIM_LEFT] || update.Pressed[InputElements::INPUT_L_RIGHT] || update.Pressed[InputElements::INPUT_AIM_RIGHT] ||
+		    update.Pressed[InputElements::INPUT_L_UP] || update.Pressed[InputElements::INPUT_AIM_UP] || update.Pressed[InputElements::INPUT_L_DOWN] || update.Pressed[InputElements::INPUT_AIM_DOWN];
+		controls.ResetKeyAccel = actorNext || actorPrev || pressDirection;
+		controls.MoveRight = actionsAllowed && (update.Held[InputElements::INPUT_L_RIGHT] || (!update.Held[InputElements::INPUT_AIM_LEFT] && update.Held[InputElements::INPUT_AIM_RIGHT]));
+		controls.MoveLeft = actionsAllowed && ((!update.Held[InputElements::INPUT_L_RIGHT] && update.Held[InputElements::INPUT_L_LEFT]) || update.Held[InputElements::INPUT_AIM_LEFT]);
+
 		bool pressPrimary = start.MouseControlled ? update.MousePressed[MouseButtons::MOUSE_LEFT] : update.Pressed[InputElements::INPUT_FIRE];
 		bool pressSecondary = start.MouseControlled ? update.MousePressed[MouseButtons::MOUSE_RIGHT] : update.Pressed[InputElements::INPUT_PIEMENU_DIGITAL];
 		bool pressFaceButton = actionsAllowed && (update.Pressed[InputElements::INPUT_FIRE] || update.Pressed[InputElements::INPUT_AIM]);
@@ -131,8 +150,38 @@ PredictedView InstantInput::PredictView(const std::vector<PendingInputUpdate>& u
 	return view;
 }
 
+Vector InstantInput::PredictCursor(const PredictedView& view, int fromUpdate, int untilUpdate, const Vector& start, double keyAccelSeconds, float moveScale, double msPerUpdate, const std::function<void(Vector&)>& settle) {
+	Vector cursor = start;
+	int lastUpdate = untilUpdate >= 0 ? std::min(untilUpdate, static_cast<int>(view.Controls.size()) - 1) : static_cast<int>(view.Controls.size()) - 1;
+	for (int updateIndex = 0; updateIndex <= lastUpdate; ++updateIndex) {
+		const PredictedControls& controls = view.Controls[updateIndex];
+		// Real time moves before each update, and Controller restarts the timer before GameActivity moves the cursor.
+		keyAccelSeconds = controls.ResetKeyAccel ? 0 : keyAccelSeconds + msPerUpdate / 1000.0;
+		if (updateIndex < fromUpdate) {
+			continue;
+		}
+		// The analog cursor is only filled while the analog pie menu is open, which these views don't have.
+		Controller::CursorInput input;
+		input.MouseMovement = controls.MouseMovement;
+		input.HoldLeft = controls.HoldLeft;
+		input.HoldRight = controls.HoldRight;
+		input.HoldUp = controls.HoldUp;
+		input.HoldDown = controls.HoldDown;
+		input.KeyAccelSeconds = keyAccelSeconds;
+		Controller::CursorMovement(input, moveScale, cursor);
+		settle(cursor);
+	}
+	return cursor;
+}
+
 void InstantInput::Prepare() {
+	s_Player = -1;
+	s_SimViewState = Activity::ViewState::Normal;
 	s_View = PredictedView();
+	s_HasCursor = false;
+	s_Cursor.Reset();
+	s_HasLandingZone = false;
+	s_LandingZone.Reset();
 	s_CameraShift.Reset();
 	s_CameraScreen = -1;
 	GameActivity* activity = dynamic_cast<GameActivity*>(g_ActivityMan.GetActivity());
@@ -160,10 +209,70 @@ void InstantInput::Prepare() {
 	start.ReleaseMS = controller->GetReleaseTimerMS();
 	const BuyMenuGUI* buyGUI = activity->GetBuyGUI(player);
 	start.OrderTooExpensive = buyGUI && buyGUI->GetTotalOrderCost() > activity->GetTeamFunds(team);
-	s_View = PredictView(PendingInput::ReadLocal(), start, g_TimerMan.GetDeltaTimeMS());
+	double msPerUpdate = g_TimerMan.GetDeltaTimeMS();
+	s_View = PredictView(PendingInput::ReadLocal(), start, msPerUpdate);
+	s_Player = player;
+	s_SimViewState = start.ViewState;
+	using ViewState = Activity::ViewState;
+	const Actor* controlledActor = activity->GetControlledActor(player);
+	if (controlledActor && !g_MovableMan.IsActor(controlledActor)) {
+		controlledActor = nullptr;
+	}
+	bool wraps = g_SceneMan.SceneWrapsX() || g_SceneMan.SceneWrapsY();
+	int screen = activity->ScreenOfPlayer(player);
+
+	// The scene cursor, as GameActivity::Update moves it, up to the update that leaves its view.
+	std::function<void(Vector&)> settle = [](Vector& cursor) { g_SceneMan.ForceBounds(cursor); };
+	int cursorFrom = -1;
+	Vector cursorStart = activity->GetActorSelectCursor(player);
+	float moveScale = 1.0F;
+	if (start.ViewState == ViewState::Observe) {
+		cursorFrom = 0;
+		cursorStart = activity->GetObservationTarget(player);
+		moveScale = 1.2F;
+	} else if (s_View.CursorFrom == 0 && start.ViewState != ViewState::LandingZoneSelect) {
+		cursorFrom = 0;
+		if (start.ViewState == ViewState::UnitSelectCircle && controlledActor) {
+			// shortcut: kept within 350 of the actor by the shortest distance, not by GameActivity's own seam rule, which differs only across a wrapping seam.
+			Vector actorPos = controlledActor->GetPos();
+			settle = [actorPos, wraps](Vector& cursor) {
+				cursor = actorPos + g_SceneMan.ShortestDistance(actorPos, cursor, wraps).CapMagnitude(350.0F);
+				g_SceneMan.ForceBounds(cursor);
+			};
+		}
+	} else if (s_View.CursorFrom > 0 && controlledActor) {
+		// Entering ActorSelect puts the cursor at the actor's head, in the same update that first moves it.
+		cursorFrom = s_View.CursorFrom;
+		cursorStart = controlledActor->GetCPUPos();
+	}
+	if (cursorFrom >= 0) {
+		s_Cursor = PredictCursor(s_View, cursorFrom, s_View.CursorUntil, cursorStart, controller->GetKeyAccelSeconds(), moveScale, msPerUpdate, settle);
+		s_HasCursor = true;
+	}
+
+	// The landing zone moves sideways as GameActivity::Update moves it. Its height stays the simulation's, as finding the ground casts a ray, which writes SceneMan's last ray hit that scripts can read.
+	if (start.ViewState == ViewState::LandingZoneSelect && s_View.ViewState == ViewState::LandingZoneSelect) {
+		s_LandingZone = activity->GetLandingZone(player);
+		const Scene::Area& landingZoneArea = activity->GetLZArea(team);
+		for (const PredictedControls& controls: s_View.Controls) {
+			// shortcut: a gamepad's stick moves it by MOVE_LEFT/RIGHT's 8, as the pending input has no stick values; a stick only part of the way over moves it less in the simulation.
+			if (!controls.MouseMovement.IsZero()) {
+				s_LandingZone.m_X += controls.MouseMovement.m_X;
+			} else if (controls.MoveRight) {
+				s_LandingZone.m_X += 8;
+			} else if (controls.MoveLeft) {
+				s_LandingZone.m_X -= 8;
+			}
+			if (!landingZoneArea.HasNoArea()) {
+				landingZoneArea.MovePointInsideX(s_LandingZone.m_X, 0);
+			}
+			g_SceneMan.ForceBounds(s_LandingZone);
+		}
+		s_HasLandingZone = true;
+	}
 
 	// Follow the switches to the actor the view will be on.
-	const Actor* viewedActor = activity->GetControlledActor(player);
+	const Actor* viewedActor = controlledActor;
 	for (PredictedView::Switch switchTo: s_View.Switches) {
 		switch (switchTo) {
 			case PredictedView::Switch::Next:
@@ -177,24 +286,56 @@ void InstantInput::Prepare() {
 					viewedActor = brain;
 				}
 				break;
-			case PredictedView::Switch::Marked: {
-				// shortcut: the simulation's cursor, until the cursor is drawn ahead too.
-				Vector markedDistance;
-				if (const Actor* marked = g_MovableMan.GetClosestTeamActor(team, player, activity->GetActorSelectCursor(player), g_SceneMan.GetSceneWidth(), markedDistance, true)) {
+			case PredictedView::Switch::Marked:
+				if (const Actor* marked = GetDrawnMarkedActor(player)) {
 					viewedActor = marked;
 				}
 				break;
-			}
 			default:
 				break;
 		}
 	}
-	// A switch, or a cursor view left for the actor's, which the view follows outside the pre-game as GameActivity::Update has it.
+	// The view goes where GameActivity::Update will scroll it: to the actor after a switch or after leaving a cursor view, outside the pre-game; to the cursor while it leads the view; and along with the landing zone.
 	// The simulation's pointers can outlive their actors for a while, so only one still in MovableMan is looked at.
-	if (s_View.FromUpdate >= 0 && s_View.ViewState == Activity::ViewState::Normal && !start.PreGame && viewedActor && g_MovableMan.IsActor(viewedActor)) {
-		s_CameraScreen = activity->ScreenOfPlayer(player);
-		s_CameraShift = g_SceneMan.ShortestDistance(g_CameraMan.GetScrollTarget(s_CameraScreen), viewedActor->GetViewPoint(), g_SceneMan.SceneWrapsX() || g_SceneMan.SceneWrapsY());
+	Vector scrollTarget = g_CameraMan.GetScrollTarget(screen);
+	if (s_View.FromUpdate >= 0 && s_View.ViewState == ViewState::Normal && !start.PreGame && viewedActor && g_MovableMan.IsActor(viewedActor)) {
+		s_CameraShift = g_SceneMan.ShortestDistance(scrollTarget, viewedActor->GetViewPoint(), wraps);
+	} else if (s_HasCursor && (s_View.ViewState == ViewState::Observe || s_View.ViewState == ViewState::ActorSelect || s_View.ViewState == ViewState::AIGoToPoint)) {
+		s_CameraShift = g_SceneMan.ShortestDistance(scrollTarget, s_Cursor, wraps);
+	} else if (s_HasLandingZone) {
+		s_CameraShift = g_SceneMan.ShortestDistance(activity->GetLandingZone(player), s_LandingZone, wraps);
 	}
+	s_CameraScreen = s_CameraShift.IsZero() ? -1 : screen;
+}
+
+Activity::ViewState InstantInput::GetDrawnViewState(int player, Activity::ViewState simViewState) {
+	return NetLockstep::IsActive() && player == s_Player ? s_View.ViewState : simViewState;
+}
+
+Vector InstantInput::GetDrawnCursor(int player, const Vector& simCursor) {
+	return NetLockstep::IsActive() && player == s_Player && s_HasCursor ? s_Cursor : simCursor;
+}
+
+Vector InstantInput::GetDrawnLandingZone(int player, const Vector& simLandingZone) {
+	return NetLockstep::IsActive() && player == s_Player && s_HasLandingZone ? s_LandingZone : simLandingZone;
+}
+
+const Actor* InstantInput::GetDrawnMarkedActor(int player) {
+	const Activity* activity = g_ActivityMan.GetActivity();
+	if (!NetLockstep::IsActive() || player != s_Player || !s_HasCursor || !activity) {
+		return nullptr;
+	}
+	// The same search as GameActivity::Update's for the marked actor, at the drawn cursor.
+	Vector markedDistance;
+	return g_MovableMan.GetClosestTeamActor(activity->GetTeamOfPlayer(player), player, s_Cursor, g_SceneMan.GetSceneWidth(), markedDistance, true);
+}
+
+const char* InstantInput::GetDrawnScreenText(int player) {
+	if (!NetLockstep::IsActive() || player != s_Player || s_View.ViewState == s_SimViewState) {
+		return nullptr;
+	}
+	const char* text = GameActivity::GetViewStateScreenText(s_View.ViewState);
+	return text ? text : "";
 }
 
 Vector InstantInput::GetCameraShift(int screenId) {
@@ -278,6 +419,32 @@ bool InstantInput::Check() {
 	updates = updatesOf(1);
 	updates[0].Pressed[InputElements::INPUT_PIEMENU_DIGITAL] = true;
 	expect("goto-exit", PredictView(updates, goingTo, msPerUpdate), ViewState::Normal, 0, Switch::None, 0, 0);
+
+	auto expectCursor = [&allPassed](const std::string& name, const Vector& cursor, const Vector& expected) {
+		if (!(cursor - expected).MagnitudeIsLessThan(1e-4F)) {
+			std::cerr << std::format("Instant input case {}: expected the cursor at {:.4f} {:.4f}, got {:.4f} {:.4f}.", name, expected.m_X, expected.m_Y, cursor.m_X, cursor.m_Y) << std::endl;
+			allPassed = false;
+		}
+	};
+	auto inScene = [](Vector&) {};
+	SwitchStart mouseGoingTo = goingTo;
+	mouseGoingTo.MouseControlled = true;
+	updates = updatesOf(2);
+	updates[0].MouseMotion = Vector(3, 4);
+	updates[1].MouseMotion = Vector(1, 1);
+	PredictedView mouseMoved = PredictView(updates, mouseGoingTo, msPerUpdate);
+	expectCursor("cursor-mouse", PredictCursor(mouseMoved, 0, -1, Vector(), 0, 1.0F, msPerUpdate, inScene), Vector(4, 5));
+	expectCursor("cursor-observe", PredictCursor(mouseMoved, 0, -1, Vector(), 0, 1.2F, msPerUpdate, inScene), Vector(4.8F, 6));
+
+	// Pressing restarts the key acceleration, which then grows by an update's time: 10 × 0.25, then 10 × (0.25 + 6/60).
+	updates = updatesOf(2);
+	updates[0].Pressed[InputElements::INPUT_L_RIGHT] = updates[0].Held[InputElements::INPUT_L_RIGHT] = updates[1].Held[InputElements::INPUT_L_RIGHT] = true;
+	expectCursor("cursor-digital", PredictCursor(PredictView(updates, goingTo, msPerUpdate), 0, -1, Vector(), 0, 1.0F, msPerUpdate, inScene), Vector(6, 0));
+
+	updates = updatesOf(1);
+	updates[0].MouseMotion = Vector(10, 0);
+	auto wrapsAt1000 = [](Vector& cursor) { cursor.m_X = std::fmod(cursor.m_X + 1000.0F, 1000.0F); };
+	expectCursor("cursor-wrap", PredictCursor(PredictView(updates, mouseGoingTo, msPerUpdate), 0, -1, Vector(995, 0), 0, 1.0F, msPerUpdate, wrapsAt1000), Vector(5, 0));
 
 	return allPassed;
 }
