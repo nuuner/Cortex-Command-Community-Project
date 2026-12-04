@@ -59,6 +59,7 @@
 #include "InputRecorder.h"
 #include "NetLockstep.h"
 #include "InstantAim.h"
+#include "PendingInput.h"
 #include "NetLobby.h"
 
 #include "RenderTarget.h"
@@ -186,7 +187,10 @@ void HandleEarlyMainArgs(int argCount, char** argValue) {
 		if (currentArg == "-headless") {
 			System::EnableHeadlessMode();
 		} else if (currentArg == "-check-instant-aim") {
-			std::exit(InstantAim::CheckTurns() ? 0 : 1);
+			// Every check runs, so that all failing cases are printed.
+			bool turnsPassed = InstantAim::CheckTurns();
+			bool pendingInputPassed = PendingInput::Check();
+			std::exit(turnsPassed && pendingInputPassed ? 0 : 1);
 		} else if (!lastArg && currentArg == "-determinism-record") {
 			DeterminismChecker::StartRecording(argValue[++i]);
 		} else if (!lastArg && currentArg == "-determinism-verify") {

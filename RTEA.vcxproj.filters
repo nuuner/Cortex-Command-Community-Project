@@ -103,6 +103,9 @@
     <ClInclude Include="Source\System\InstantAim.h">
       <Filter>System</Filter>
     </ClInclude>
+    <ClInclude Include="Source\System\PendingInput.h">
+      <Filter>System</Filter>
+    </ClInclude>
     <ClInclude Include="Source\System\NetSocket.h">
       <Filter>System</Filter>
     </ClInclude>
@@ -716,6 +719,9 @@
       <Filter>System</Filter>
     </ClCompile>
     <ClCompile Include="Source\System\InstantAim.cpp">
+      <Filter>System</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\System\PendingInput.cpp">
       <Filter>System</Filter>
     </ClCompile>
     <ClCompile Include="Source\System\System.cpp">

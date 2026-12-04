@@ -835,12 +835,22 @@ void NetLockstep::BeginSimUpdate() {
 	}
 }
 
+std::vector<std::vector<std::string>> NetLockstep::GetPendingLocalLines() {
+	std::vector<std::vector<std::string>> linesPerUpdate;
+	if (!s_Active) {
+		return linesPerUpdate;
+	}
+	for (const auto& [simUpdate, lines]: s_InputLines[s_LocalPlayer]) {
+		linesPerUpdate.emplace_back(lines);
+	}
+	// What came in since the last update goes to an update after all of those.
+	linesPerUpdate.emplace_back(s_PendingLines);
+	return linesPerUpdate;
+}
+
 std::vector<std::pair<float, float>> NetLockstep::GetPendingLocalMouseMotion() {
 	std::vector<std::pair<float, float>> motions;
-	if (!s_Active) {
-		return motions;
-	}
-	auto addUp = [&motions](const std::vector<std::string>& lines) {
+	for (const std::vector<std::string>& lines: GetPendingLocalLines()) {
 		std::pair<float, float> motion{0.0F, 0.0F};
 		for (const std::string& line: lines) {
 			float x = 0.0F;
@@ -852,21 +862,13 @@ std::vector<std::pair<float, float>> NetLockstep::GetPendingLocalMouseMotion() {
 			}
 		}
 		motions.emplace_back(motion);
-	};
-	for (const auto& [simUpdate, lines]: s_InputLines[s_LocalPlayer]) {
-		addUp(lines);
 	}
-	// What came in since the last update goes to an update after all of those.
-	addUp(s_PendingLines);
 	return motions;
 }
 
 std::vector<std::pair<std::optional<int>, std::optional<int>>> NetLockstep::GetPendingLocalStickMotion(SDL_JoystickID joystick, int axisX, int axisY) {
 	std::vector<std::pair<std::optional<int>, std::optional<int>>> motions;
-	if (!s_Active) {
-		return motions;
-	}
-	auto findLast = [&](const std::vector<std::string>& lines) {
+	for (const std::vector<std::string>& lines: GetPendingLocalLines()) {
 		std::pair<std::optional<int>, std::optional<int>> motion;
 		for (const std::string& line: lines) {
 			unsigned int lineJoystick = 0;
@@ -882,12 +884,7 @@ std::vector<std::pair<std::optional<int>, std::optional<int>>> NetLockstep::GetP
 			}
 		}
 		motions.emplace_back(motion);
-	};
-	for (const auto& [simUpdate, lines]: s_InputLines[s_LocalPlayer]) {
-		findLast(lines);
 	}
-	// What came in since the last update goes to an update after all of those.
-	findLast(s_PendingLines);
 	return motions;
 }
 

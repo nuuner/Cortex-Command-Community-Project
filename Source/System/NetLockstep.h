@@ -77,6 +77,10 @@ namespace RTE {
 		/// @return The player.
 		static int GetLocalPlayer() { return s_LocalPlayer; }
 
+		/// Gets this machine's player's input lines that the simulation hasn't got to yet, because of the input delay. For showing the player what their input does without that delay.
+		/// @return The lines of each simulation update that is yet to apply some, in the order they will. What came in since the last update is the last entry. Empty when lockstep isn't active.
+		static std::vector<std::vector<std::string>> GetPendingLocalLines();
+
 		/// Gets the mouse movement of this machine's player that the simulation hasn't got to yet, because of the input delay. For showing the player where they are aiming without that delay.
 		/// @return How far the mouse moved, summed up for each simulation update that is yet to apply some, in the order they will.
 		static std::vector<std::pair<float, float>> GetPendingLocalMouseMotion();
