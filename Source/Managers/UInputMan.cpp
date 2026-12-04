@@ -1053,7 +1053,61 @@ void UInputMan::HandleInputEvent(const SDL_Event& inputEvent) {
 		return;
 	}
 	InputRecorder::Record(inputEvent);
+	ApplyInputEvent(inputEvent);
+}
 
+void UInputMan::ApplyLiveInput(const SDL_Event& inputEvent) {
+	// Not a LiveInputScope, which would forget the presses before the buy menu gets to see them.
+	SwapLiveInput();
+	ApplyInputEvent(inputEvent);
+	SwapLiveInput();
+}
+
+void UInputMan::ResetLiveInput() {
+	m_LiveInput = {m_KeyboardStates, m_MouseStates, s_PrevJoystickStates, s_ChangedJoystickStates, "", InputDevice::DEVICE_KEYB_ONLY};
+	for (auto& [keyboardID, keyboard]: m_LiveInput.Keyboards) {
+		keyboard.keyStates.fill(false);
+		keyboard.changedKeyStates.fill(false);
+	}
+	for (auto& [mouseID, mouse]: m_LiveInput.Mice) {
+		mouse.state.fill(false);
+		mouse.change.fill(false);
+		mouse.relativeMotion.Reset();
+		mouse.analogAim.Reset();
+		mouse.wheelChange = 0.0F;
+	}
+	for (std::vector<Gamepad>* gamepads: {&m_LiveInput.PrevJoysticks, &m_LiveInput.ChangedJoysticks}) {
+		for (Gamepad& gamepad: *gamepads) {
+			std::fill(gamepad.m_Axis.begin(), gamepad.m_Axis.end(), 0);
+			std::fill(gamepad.m_DigitalAxis.begin(), gamepad.m_DigitalAxis.end(), 0);
+			std::fill(gamepad.m_Buttons.begin(), gamepad.m_Buttons.end(), false);
+		}
+	}
+}
+
+void UInputMan::SwapLiveInput() {
+	std::swap(m_KeyboardStates, m_LiveInput.Keyboards);
+	std::swap(m_MouseStates, m_LiveInput.Mice);
+	std::swap(s_PrevJoystickStates, m_LiveInput.PrevJoysticks);
+	std::swap(s_ChangedJoystickStates, m_LiveInput.ChangedJoysticks);
+	std::swap(m_TextInput, m_LiveInput.TextInput);
+	std::swap(m_LastDeviceWhichControlledGUICursor, m_LiveInput.LastDeviceWhichControlledGUICursor);
+	m_LiveInputIsIn = !m_LiveInputIsIn;
+}
+
+UInputMan::LiveInputScope::LiveInputScope() {
+	RTEAssert(!g_UInputMan.m_LiveInputIsIn, "The live input is in already.");
+	g_UInputMan.SwapLiveInput();
+	// The rest of what UInputMan::Update does is about the simulation's mouse trap, which the live input leaves alone.
+	g_UInputMan.UpdateJoystickDigitalAxis();
+}
+
+UInputMan::LiveInputScope::~LiveInputScope() {
+	g_UInputMan.ClearInputChanges();
+	g_UInputMan.SwapLiveInput();
+}
+
+void UInputMan::ApplyInputEvent(const SDL_Event& inputEvent) {
 	switch (inputEvent.type) {
 		case SDL_EVENT_KEY_UP:
 		case SDL_EVENT_KEY_DOWN: {
@@ -1243,6 +1297,10 @@ int UInputMan::Update() {
 }
 
 void UInputMan::EndFrame() {
+	ClearInputChanges();
+}
+
+void UInputMan::ClearInputChanges() {
 	m_LastDeviceWhichControlledGUICursor = InputDevice::DEVICE_KEYB_ONLY;
 
 	for (auto& [keyboardID, keyboard] : m_KeyboardStates) {

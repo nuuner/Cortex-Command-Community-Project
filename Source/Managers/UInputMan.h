@@ -79,6 +79,22 @@ namespace RTE {
 		/// shortcut: a stick that is held still stays at rest until it is moved again, and so does the mouse position.
 		void ResetSharedInputState();
 
+		/// Applies one of this machine's input events to the live input, which this machine's own buy menu reads in a lockstep game, as the event comes in rather than when the simulation gets to it.
+		/// @param inputEvent The event, as it goes to the other machine.
+		void ApplyLiveInput(const SDL_Event& inputEvent);
+
+		/// Sets the live input to this machine's devices as the simulation has them, with nothing held, for a new or rebuilt lockstep game.
+		void ResetLiveInput();
+
+		/// While one of these lives, everything that reads input reads the live input instead of the simulation's. On the way out, what was pressed, released or moved in the live input is done with, as EndFrame does for the simulation's.
+		class LiveInputScope {
+		public:
+			LiveInputScope();
+			~LiveInputScope();
+			LiveInputScope(const LiveInputScope&) = delete;
+			LiveInputScope& operator=(const LiveInputScope&) = delete;
+		};
+
 		/// Puts the real gamepads back in place after TakeOverGamepads.
 		void GiveBackGamepads();
 
@@ -543,6 +559,18 @@ namespace RTE {
 		static std::vector<Gamepad> s_ChangedJoystickStates; //!< Joystick states that have changed.
 		std::vector<Gamepad> m_OwnJoystickStates; //!< The real gamepads, while made up ones are in their place. Empty otherwise.
 
+		/// The devices' states that input is read from, which the live input keeps a second set of.
+		struct InputDeviceStates {
+			std::unordered_map<SDL_KeyboardID, Keyboard> Keyboards;
+			std::unordered_map<SDL_MouseID, Mouse> Mice;
+			std::vector<Gamepad> PrevJoysticks;
+			std::vector<Gamepad> ChangedJoysticks;
+			std::string TextInput;
+			InputDevice LastDeviceWhichControlledGUICursor = InputDevice::DEVICE_KEYB_ONLY;
+		};
+		InputDeviceStates m_LiveInput; //!< In a lockstep game, this machine's input as it comes in, ahead of the simulation's. Swapped in by LiveInputScope.
+		bool m_LiveInputIsIn = false; //!< Whether the live input is where the simulation's usually is.
+
 		std::vector<SDL_Event> m_EventQueue; //!< List of incoming input events.
 
 		bool m_SkipHandlingSpecialInput; //!< Whether to skip handling any special input (F1-F12, etc.) to avoid shenanigans during manual input mapping.
@@ -647,6 +675,16 @@ namespace RTE {
 
 		/// Updates simulated digital joystick axis. This is called from Update().
 		void UpdateJoystickDigitalAxis();
+
+		/// Changes the devices' states that input is read from for the simulation's, and the simulation's back for the live input. Doing it twice puts them back.
+		void SwapLiveInput();
+
+		/// Applies an input event to the devices' states, what HandleInputEvent does with an event once it is the simulation's.
+		/// @param inputEvent The event.
+		void ApplyInputEvent(const SDL_Event& inputEvent);
+
+		/// Forgets what was pressed, released, moved or typed since the last time, which is seen once. This is called from EndFrame().
+		void ClearInputChanges();
 
 		/// Connect a joystick or gamepad device and add it to the joystick list if a slot is available (up to max player count).
 		/// @param joystickID The SDL_JoystickID of the added Gamepad, usually from the corresponding device event.

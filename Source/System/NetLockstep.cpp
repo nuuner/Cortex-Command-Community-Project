@@ -654,6 +654,8 @@ bool NetLockstep::CaptureLocalInput(const SDL_Event& inputEvent) {
 			// Anything else would only reach this machine's simulation, so it is dropped.
 			return true;
 	}
+	// This machine's buy menu goes by the input as it comes in, ahead of the simulation.
+	g_UInputMan.ApplyLiveInput(playerEvent);
 	s_PendingLines.emplace_back(InputRecorder::EventToLine(playerEvent));
 	return true;
 }
@@ -1400,6 +1402,7 @@ void NetLockstep::StartEpoch(int epoch) {
 		playerLines.clear();
 	}
 	ForgetStateHashes();
+	g_UInputMan.ResetLiveInput();
 
 	s_LastObjectCorrectionUpdate = -c_ObjectCorrectionHoldUpdates;
 	s_DumpedAtUpdate = -1;
