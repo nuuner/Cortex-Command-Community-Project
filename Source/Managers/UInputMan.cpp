@@ -431,6 +431,20 @@ Vector UInputMan::InstantAnalogAimValues(int whichPlayer) {
 			aim.CapMagnitude(m_MouseTrapRadius);
 		}
 		aim /= m_MouseTrapRadius;
+	} else if (InputDevice device = m_ControlScheme.at(whichPlayer).GetDevice(); NetLockstep::IsActive() && whichPlayer == NetLockstep::GetLocalPlayer() && device >= InputDevice::DEVICE_GAMEPAD_1 && GetJoystickIndex(device) < s_PrevJoystickStates.size()) {
+		// The sticks give where they are, so the latest position this machine has is where the aim is headed.
+		SDL_JoystickID joystick = s_PrevJoystickStates[GetJoystickIndex(device)].m_JoystickID;
+		const std::array<InputMapping, InputElements::INPUT_COUNT>* inputElements = m_ControlScheme.at(whichPlayer).GetInputMappings();
+		if (const InputMapping& mapping = inputElements->at(InputElements::INPUT_R_LEFT); mapping.JoyDirMapped()) {
+			if (std::optional<int> value = NetLockstep::GetLatestPendingLocalAxis(joystick, mapping.GetAxis())) {
+				aim.SetX(static_cast<float>(*value) / 32767.0F);
+			}
+		}
+		if (const InputMapping& mapping = inputElements->at(InputElements::INPUT_R_UP); mapping.JoyDirMapped()) {
+			if (std::optional<int> value = NetLockstep::GetLatestPendingLocalAxis(joystick, mapping.GetAxis())) {
+				aim.SetY(static_cast<float>(*value) / 32767.0F);
+			}
+		}
 	}
 	return aim;
 }

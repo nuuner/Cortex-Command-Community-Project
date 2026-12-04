@@ -861,6 +861,29 @@ std::vector<std::pair<float, float>> NetLockstep::GetPendingLocalMouseMotion() {
 	return motions;
 }
 
+std::optional<int> NetLockstep::GetLatestPendingLocalAxis(SDL_JoystickID joystick, int axis) {
+	std::optional<int> latest;
+	if (!s_Active) {
+		return latest;
+	}
+	auto findLatest = [&](const std::vector<std::string>& lines) {
+		for (const std::string& line: lines) {
+			unsigned int lineJoystick = 0;
+			int lineAxis = 0;
+			int value = 0;
+			// See InputRecorder::EventToLine: the joystick, the axis and where it is.
+			if (std::sscanf(line.c_str(), "j a %u %d %d", &lineJoystick, &lineAxis, &value) == 3 && lineJoystick == joystick && lineAxis == axis) {
+				latest = value;
+			}
+		}
+	};
+	for (const auto& [simUpdate, lines]: s_InputLines[s_LocalPlayer]) {
+		findLatest(lines);
+	}
+	findLatest(s_PendingLines);
+	return latest;
+}
+
 std::string NetLockstep::AdaptInputDelay() {
 	// The ping is measured even when the delay is fixed, since it is shown to the player.
 	std::string pingLine;
