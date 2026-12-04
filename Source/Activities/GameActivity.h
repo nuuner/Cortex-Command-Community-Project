@@ -140,6 +140,21 @@ namespace RTE {
 				return Vector();
 		}
 
+		/// Gets the actor selection cursor position.
+		/// @param player Which player to get it for.
+		/// @return The cursor's absolute position.
+		Vector GetActorSelectCursor(int player) const { return (player >= Players::PlayerOne && player < Players::MaxPlayerCount) ? m_ActorCursor[player] : Vector(); }
+
+		/// Gets how long a player's actor switch buttons have been held, which past 250 ms enters ActorSelect.
+		/// @param player Which player to get it for.
+		/// @return The time in real milliseconds.
+		double GetActorSelectHeldMS(int player) const { return (player >= Players::PlayerOne && player < Players::MaxPlayerCount) ? m_ActorSelectTimer[player].GetElapsedRealTimeMS() : 0; }
+
+		/// Gets whether a script has locked a player to their actor.
+		/// @param player Which player to get it for.
+		/// @return Whether it has.
+		bool IsActorLuaLocked(int player) const { return player >= Players::PlayerOne && player < Players::MaxPlayerCount && m_LuaLockActor[player]; }
+
 		/// Sets the actor selection cursor position.
 		/// @param newPos The new absolute position to put the cursor at.
 		/// @param player Which player to set it for. (default: 0)

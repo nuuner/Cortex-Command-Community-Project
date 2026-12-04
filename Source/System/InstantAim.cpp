@@ -8,6 +8,7 @@
 
 #include "Constants.h"
 #include "NetLockstep.h"
+#include "InstantInput.h"
 #include "SceneMan.h"
 #include "RTETools.h"
 
@@ -113,8 +114,10 @@ void InstantAim::Prepare() {
 	s_KeptTurn = 0;
 	s_CameraShift.Reset();
 	s_CameraScreen = -1;
+	InstantInput::Prepare();
 	Activity* activity = g_ActivityMan.GetActivity();
-	if (!NetLockstep::IsActive() || !activity) {
+	// While a switch or a cursor view is pending, the view isn't on this actor's aim.
+	if (!NetLockstep::IsActive() || !activity || InstantInput::IsPredictingSwitch() || InstantInput::GetPredictedView().ViewState != Activity::ViewState::Normal) {
 		return;
 	}
 	int player = NetLockstep::GetLocalPlayer();

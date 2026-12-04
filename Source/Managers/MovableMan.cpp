@@ -61,7 +61,7 @@ const std::string MovableMan::c_ClassName = "MovableMan";
 
 // Comparison functor for sorting movable objects by their X position using STL's sort
 struct MOXPosComparison {
-	bool operator()(MovableObject* pRhs, MovableObject* pLhs) { return pRhs->GetPos().m_X < pLhs->GetPos().m_X; }
+	bool operator()(const MovableObject* pRhs, const MovableObject* pLhs) const { return pRhs->GetPos().m_X < pLhs->GetPos().m_X; }
 };
 
 MovableMan::MovableMan() {
@@ -1282,6 +1282,24 @@ bool MovableMan::ValidMO(const MovableObject* pMOToCheck) {
 	              m_ValidParticles.find(pMOToCheck) != m_ValidParticles.end();
 
 	return pMOToCheck && exists;
+}
+
+const Actor* MovableMan::PeekNextOrPrevTeamActor(bool next, int team, const Actor* from) const {
+	// The same checks as GetNextTeamActor and GetPrevTeamActor, which differ in whether there have to be any actors at all.
+	if (team < Activity::TeamOne || team >= Activity::MaxTeamCount || m_ActorRoster[team].empty() || (!next && m_Actors.empty())) {
+		return nullptr;
+	}
+	// Sorted the way they sort the roster. std::list::sort is stable too, so the order comes out the same.
+	std::vector<const Actor*> roster(m_ActorRoster[team].begin(), m_ActorRoster[team].end());
+	std::stable_sort(roster.begin(), roster.end(), MOXPosComparison());
+	if (!next) {
+		std::reverse(roster.begin(), roster.end());
+	}
+	auto found = from ? std::find(roster.begin(), roster.end(), from) : roster.end();
+	if (found == roster.end() || ++found == roster.end()) {
+		return roster.front();
+	}
+	return *found;
 }
 
 bool MovableMan::IsActor(const MovableObject* pMOToCheck) {

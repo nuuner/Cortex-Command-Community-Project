@@ -720,15 +720,28 @@ void Activity::ReassignSquadLeader(const int player, const int team) {
 	}
 }
 
-bool Activity::SwitchToActor(Actor* actor, int player, int team) {
+bool Activity::CanSwitchToActor(const Actor* actor, int player, int team, bool* isPlayerError) const {
 	if (team < Teams::TeamOne || team >= Teams::MaxTeamCount || player < Players::PlayerOne || player >= Players::MaxPlayerCount || !m_IsHuman[player]) {
 		return false;
 	}
 	if (!actor || !g_MovableMan.IsActor(actor) || !actor->IsPlayerControllable()) {
 		return false;
 	}
-	if ((actor != m_Brain[player] && actor->IsPlayerControlled()) || IsOtherPlayerBrain(actor, player)) {
-		g_GUISound.UserErrorSound()->Play(player);
+	// IsOtherPlayerBrain takes a non-const Actor for Lua, but only compares it.
+	if ((actor != m_Brain[player] && actor->IsPlayerControlled()) || IsOtherPlayerBrain(const_cast<Actor*>(actor), player)) {
+		if (isPlayerError) {
+			*isPlayerError = true;
+		}
+		return false;
+	}
+	return true;
+}
+
+bool Activity::SwitchToActor(Actor* actor, int player, int team) {
+	if (bool isPlayerError = false; !CanSwitchToActor(actor, player, team, &isPlayerError)) {
+		if (isPlayerError) {
+			g_GUISound.UserErrorSound()->Play(player);
+		}
 		return false;
 	}
 
@@ -843,35 +856,80 @@ int Activity::GetBrainCount(bool getForHuman) const {
 	return brainCount;
 }
 
+namespace {
+	/// How a walk through a team's actors for a switch ended.
+	enum class WalkEnd { Found, BackAtStart, TriedAll };
+
+	/// Walks through a team's actors from the one a player has, the way SwitchToPrevOrNextActor always has, until one takes the player.
+	/// Shared with FindPrevOrNextActor, so that the drawing side's guess follows the same rule.
+	/// @param start The player's actor.
+	/// @param step Gets the actor after the one it's given.
+	/// @param tryActor Tries an actor, and returns whether it took the player.
+	/// @param found Set to the actor that took the player, when one did.
+	template <typename ActorPtr, typename Step, typename TryActor>
+	WalkEnd WalkTeamActors(ActorPtr start, Step step, TryActor tryActor, ActorPtr& found) {
+		ActorPtr candidate = step(start);
+		ActorPtr firstAttempted = nullptr;
+		while (true) {
+			if (candidate == start) {
+				return WalkEnd::BackAtStart;
+			}
+			if (candidate == firstAttempted) {
+				return WalkEnd::TriedAll;
+			}
+			if (tryActor(candidate)) {
+				found = candidate;
+				return WalkEnd::Found;
+			}
+			firstAttempted = firstAttempted ? firstAttempted : candidate;
+			candidate = step(candidate);
+		}
+	}
+} // namespace
+
 void Activity::SwitchToPrevOrNextActor(bool nextActor, int player, int team, const Actor* actorToSkip) {
 	if (team < Teams::TeamOne || team >= Teams::MaxTeamCount || player < Players::PlayerOne || player >= Players::MaxPlayerCount || !m_IsHuman[player]) {
 		return;
 	}
 
-	Actor* preSwitchActor = m_ControlledActor[player];
-	Actor* actorToSwitchTo = nextActor ? g_MovableMan.GetNextTeamActor(team, preSwitchActor) : g_MovableMan.GetPrevTeamActor(team, preSwitchActor);
-	const Actor* firstAttemptedSwitchActor = nullptr;
-
-	bool actorSwitchSucceedOrTriedAllActors = false;
-	while (!actorSwitchSucceedOrTriedAllActors) {
-		if (actorToSwitchTo == preSwitchActor) {
+	Actor* found = nullptr;
+	auto step = [nextActor, team](Actor* actor) { return nextActor ? g_MovableMan.GetNextTeamActor(team, actor) : g_MovableMan.GetPrevTeamActor(team, actor); };
+	auto tryActor = [this, actorToSkip, player, team](Actor* actor) { return actor != actorToSkip && SwitchToActor(actor, player, team); };
+	switch (WalkTeamActors(m_ControlledActor[player], step, tryActor, found)) {
+		case WalkEnd::BackAtStart:
 			g_GUISound.UserErrorSound()->Play(player);
-			actorSwitchSucceedOrTriedAllActors = true;
-		} else if (actorToSwitchTo == firstAttemptedSwitchActor) {
+			break;
+		case WalkEnd::TriedAll:
 			if (m_Brain[player]) {
 				SwitchToActor(m_Brain[player]);
 			} else {
 				m_ControlledActor[player] = nullptr;
 			}
-			actorSwitchSucceedOrTriedAllActors = true;
-		} else {
-			actorSwitchSucceedOrTriedAllActors = (actorToSwitchTo != actorToSkip && SwitchToActor(actorToSwitchTo, player, team));
-		}
-		firstAttemptedSwitchActor = firstAttemptedSwitchActor ? firstAttemptedSwitchActor : actorToSwitchTo;
-		if (!actorSwitchSucceedOrTriedAllActors) {
-			actorToSwitchTo = nextActor ? g_MovableMan.GetNextTeamActor(team, actorToSwitchTo) : g_MovableMan.GetPrevTeamActor(team, actorToSwitchTo);
-		}
+			break;
+		case WalkEnd::Found:
+			break;
 	}
+}
+
+const Actor* Activity::FindPrevOrNextActor(bool nextActor, int player, int team, const Actor* from, const Actor* actorToSkip, bool& tryBrain) const {
+	tryBrain = false;
+	if (team < Teams::TeamOne || team >= Teams::MaxTeamCount || player < Players::PlayerOne || player >= Players::MaxPlayerCount || !m_IsHuman[player]) {
+		return nullptr;
+	}
+
+	const Actor* found = nullptr;
+	auto step = [nextActor, team](const Actor* actor) { return g_MovableMan.PeekNextOrPrevTeamActor(nextActor, team, actor); };
+	auto tryActor = [this, actorToSkip, player, team](const Actor* actor) { return actor != actorToSkip && CanSwitchToActor(actor, player, team); };
+	switch (WalkTeamActors(from, step, tryActor, found)) {
+		case WalkEnd::Found:
+			return found;
+		case WalkEnd::BackAtStart:
+			return from;
+		case WalkEnd::TriedAll:
+			tryBrain = true;
+			return m_Brain[player];
+	}
+	return nullptr;
 }
 
 void Activity::Update() {

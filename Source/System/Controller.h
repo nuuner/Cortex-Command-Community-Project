@@ -242,6 +242,18 @@ namespace RTE {
 		/// @return Whether this is only using keyboard input.
 		bool IsKeyboardOnlyControlled() const;
 
+		/// Gets whether the next release of Next Body is ignored, after the switch-to-brain shortcut.
+		/// @return Whether it is.
+		bool IsNextIgnored() const { return m_NextIgnore; }
+
+		/// Gets whether the next release of Prev. Body is ignored, after the switch-to-brain shortcut.
+		/// @return Whether it is.
+		bool IsPrevIgnored() const { return m_PrevIgnore; }
+
+		/// Gets how long ago the actor switch buttons were let go. The regular controls only come back 250 ms after.
+		/// @return The time in real milliseconds.
+		double GetReleaseTimerMS() const { return m_ReleaseTimer.GetElapsedRealTimeMS(); }
+
 		/// Indicates whether this is listening to gamepad at all.
 		/// @return Whether this is using gamepad input at all.
 		bool IsGamepadControlled() const;

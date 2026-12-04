@@ -518,6 +518,24 @@ namespace RTE {
 		/// @return Whether the focus switch was successful or not.
 		virtual bool SwitchToActor(Actor* actor, int player = 0, int team = 0);
 
+		/// Gets whether SwitchToActor would switch a player to an Actor, without switching.
+		/// @param actor The Actor to check.
+		/// @param player The player to check for.
+		/// @param team The team the player would switch on.
+		/// @param isPlayerError Set to true when it wouldn't because another player has the Actor, for which SwitchToActor plays the error sound. Can be nullptr.
+		/// @return Whether it would.
+		bool CanSwitchToActor(const Actor* actor, int player, int team, bool* isPlayerError = nullptr) const;
+
+		/// Gets the Actor that SwitchToPrevActor or SwitchToNextActor would switch a player to, without switching, playing sounds or sorting the team's roster.
+		/// @param nextActor Whether to look for the next Actor or the previous one.
+		/// @param player The player to look for.
+		/// @param team The team to look on.
+		/// @param from The Actor to walk from, which the simulation takes to be the player's.
+		/// @param actorToSkip An Actor to skip.
+		/// @param tryBrain Set to true when no other Actor will take the player, so they go back to their brain, which is returned. Set to false otherwise.
+		/// @return The Actor, which is from when the player would stay on it, or nullptr for none.
+		const Actor* FindPrevOrNextActor(bool nextActor, int player, int team, const Actor* from, const Actor* actorToSkip, bool& tryBrain) const;
+
 		/// Forces the Activity to focus player control to the previous Actor of a specific team, other than the current one focused on.
 		/// @param player Player to force for.
 		/// @param team Which team to switch to next Actor on.

@@ -5,6 +5,7 @@
 #include "FrameMan.h"
 #include "Scene.h"
 #include "SceneMan.h"
+#include "InstantInput.h"
 #include "SLTerrain.h"
 #include "NetLockstep.h"
 #include "InstantAim.h"
@@ -228,6 +229,8 @@ void CameraMan::Update(int screenId) {
 	offsetTarget -= (screen.ScreenOcclusion / 2);
 	// In a lockstep game the local player's view looks ahead along the aim they have given, ahead of the simulation's, as their arms and gun are drawn.
 	offsetTarget += InstantAim::GetCameraShift(screenId);
+	// And it moves to where an actor switch or leaving a cursor will have it, as soon as that's pressed.
+	offsetTarget += InstantInput::GetCameraShift(screenId);
 
 	Vector newOffset = screen.Offset;
 	if (offsetTarget.GetFloored() != screen.Offset.GetFloored()) {

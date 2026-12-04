@@ -30,6 +30,7 @@
 #include "Draw.h"
 
 #include "NetLockstep.h"
+#include "InstantInput.h"
 
 #include "tracy/Tracy.hpp"
 #include "tracy/TracyOpenGL.hpp"
@@ -846,6 +847,8 @@ void FrameMan::Draw() {
 
 	// In lockstep the other players' screens are still there for the simulation, but only this machine's player gets drawn.
 	int onlyScreenToDraw = (NetLockstep::IsActive() && pActivity) ? pActivity->ScreenOfPlayer(NetLockstep::GetLocalPlayer()) : -1;
+	// What the local player's pending input will do, for the camera and the rest of this frame's drawing.
+	InstantInput::Prepare();
 
 	for (int playerScreen = 0; playerScreen < screenCount; ++playerScreen) {
 		if (onlyScreenToDraw >= 0 && playerScreen != onlyScreenToDraw) {

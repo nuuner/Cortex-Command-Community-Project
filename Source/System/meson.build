@@ -25,6 +25,7 @@ sources += files(
 'NetLockstep.cpp',
 'InstantAim.cpp',
 'PendingInput.cpp',
+'InstantInput.cpp',
 'InputMapping.cpp',
 'PathFinder.cpp',
 'DataModule.cpp',

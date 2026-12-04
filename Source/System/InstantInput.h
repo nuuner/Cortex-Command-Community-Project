@@ -1,0 +1,78 @@
+#pragma once
+
+#include "Activity.h"
+#include "PendingInput.h"
+#include "Vector.h"
+
+#include <vector>
+
+namespace RTE {
+
+	class Actor;
+
+	/// How the local player's view starts out, before the input the simulation hasn't applied yet.
+	struct SwitchStart {
+		bool MouseControlled = false; //!< Whether the player uses a mouse, whose left and right buttons are read directly.
+		bool NextIgnored = false; //!< Whether the next release of Next Body is ignored, after the brain shortcut.
+		bool PrevIgnored = false; //!< Whether the next release of Prev. Body is ignored, after the brain shortcut.
+		bool BuyMenuVisible = false; //!< Whether the buy menu is open, which stops actor switching.
+		bool LuaLocked = false; //!< Whether a script has locked the player's actor.
+		bool PreGame = false; //!< Whether the activity is still in its pre-game, where the landing zone can't be cancelled.
+		bool TeamHasActors = true; //!< Whether the team has an actor to go back to once a delivery is ordered.
+		Activity::ViewState ViewState = Activity::ViewState::Normal; //!< The simulation's view state.
+		double SelectHeldMS = 0; //!< How long the actor switch buttons have been held, as GameActivity's actor select timer has it.
+		double ReleaseMS = 1000; //!< How long ago the actor switch buttons were let go, as Controller's release timer has it. The face button and up and down only count 250 ms after.
+		bool OrderTooExpensive = false; //!< Whether the team can't pay for the order, which ends the landing zone selection even when ordering more than one.
+	};
+
+	/// What the local player's view will be once the simulation has applied the pending input.
+	struct PredictedView {
+		/// A change of controlled actor, or of what the view looks at.
+		enum class Switch { None, Next, Prev, Brain, Marked, Cancel };
+
+		Activity::ViewState ViewState = Activity::ViewState::Normal; //!< The view state after all of the pending updates.
+		int FromUpdate = -1; //!< The pending update of the last change, or -1 for none.
+		Switch SwitchTo = Switch::None; //!< The last switch.
+		std::vector<Switch> Switches; //!< Every switch, in order, as more than one tap can be pending.
+		int CursorFrom = -1; //!< The pending update a cursor state starts in, if it starts in one. 0 when it was already in one.
+		int CursorUntil = -1; //!< The pending update a cursor state is left in, or -1 if it isn't.
+	};
+
+	/// Shows the local player what their input does without the input delay of a lockstep game: switching actors, where cursors are, and what the camera looks at.
+	/// It works things out from the simulation's state and the input it hasn't applied yet, and keeps only numbers and unique IDs. Only drawing code reads it.
+	class InstantInput {
+
+	public:
+		/// Works out the local player's view once the pending input has been applied, the way Controller and GameActivity::Update would.
+		/// @param updates The pending input, one entry per pending update.
+		/// @param start How the view is before the first of them.
+		/// @param msPerUpdate How much real time passes in a simulation update, which in lockstep only moves with the simulation.
+		/// @return The view after all of them.
+		static PredictedView PredictView(const std::vector<PendingInputUpdate>& updates, const SwitchStart& start, double msPerUpdate);
+
+		/// Works out what to draw ahead for the local player. Can be called more than once a frame, and each call starts over.
+		static void Prepare();
+
+		/// Gets how far a screen's camera is shifted to look where the pending input will have it look.
+		/// @param screenId The screen being drawn.
+		/// @return The shift for the local player's screen in a lockstep game, else zero.
+		static Vector GetCameraShift(int screenId);
+
+		/// Gets whether an actor switch is pending, during which the old actor's aim isn't drawn ahead.
+		/// @return Whether one is, in a lockstep game.
+		static bool IsPredictingSwitch();
+
+		/// Gets the local player's view as it will be once the pending input has been applied.
+		/// @return The predicted view, or the simulation's when lockstep isn't active.
+		static const PredictedView& GetPredictedView();
+
+		/// Checks PredictView against cases worked out by hand, for -check-instant-aim.
+		/// @return Whether all of them passed. Each failing one is printed to stderr.
+		static bool Check();
+
+	private:
+		static PredictedView s_View; //!< The local player's predicted view.
+		static Vector s_CameraShift; //!< How far the local player's camera is shifted.
+		static int s_CameraScreen; //!< The screen the camera shift is for, or -1 when there is none.
+	};
+} // namespace RTE

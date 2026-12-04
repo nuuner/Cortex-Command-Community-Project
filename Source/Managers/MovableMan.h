@@ -151,6 +151,13 @@ namespace RTE {
 		/// in the list. 0 if there are no Actors of that team.
 		Actor* GetPrevTeamActor(int team = 0, Actor* pBeforeThis = 0);
 
+		/// Gets the Actor that GetNextTeamActor or GetPrevTeamActor would give, without sorting the team's roster as they do. The simulation goes through the rosters in their order, so only it may sort them.
+		/// @param next Whether to get the next Actor, as GetNextTeamActor does, or the previous one, as GetPrevTeamActor does.
+		/// @param team Which team to get an Actor of.
+		/// @param from The Actor to start from, or nullptr for the first or last one.
+		/// @return The Actor they would give, or nullptr for none.
+		const Actor* PeekNextOrPrevTeamActor(bool next, int team, const Actor* from) const;
+
 		/// Get a pointer to an Actor in the internal Actor list that is of a specifc team and closest to a specific scene point.
 		/// @param team Which team to try to get an Actor for. 0 means first team, 1 means 2nd.
 		/// @param player The player to get the Actor for. This affects which brain can be marked.
