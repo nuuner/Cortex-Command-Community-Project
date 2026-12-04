@@ -97,7 +97,9 @@ def main():
 
         # Players send these in when something goes wrong, so each machine has to have written its own, with this game last in it.
         for name, log in logs.items():
-            last_game = log.read_bytes()[log_starts[name]:].decode(errors="replace") if log.exists() else ""
+            log_bytes = log.read_bytes() if log.exists() else b""
+            # The game starts a log over once it is past 5 MB, and then all of it is this run's.
+            last_game = log_bytes[log_starts[name] if len(log_bytes) >= log_starts[name] else 0:].decode(errors="replace")
             if "=== Lockstep:" not in last_game or "Lockstep: ran " not in last_game or "Lockstep timing:" not in last_game:
                 print(f"The {name}'s {log} doesn't have this game in it.")
                 failed = True
