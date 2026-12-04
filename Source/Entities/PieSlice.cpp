@@ -8,6 +8,8 @@ using namespace RTE;
 
 ConcreteClassInfo(PieSlice, Entity, 80);
 
+thread_local int PieSlice::s_DrawingCopyScopes = 0;
+
 PieSlice::PieSlice() {
 	Clear();
 }
@@ -61,7 +63,9 @@ int PieSlice::Create(const PieSlice& reference) {
 	m_FunctionName = reference.m_FunctionName;
 	if (reference.m_LuaFunctionObject) {
 		m_LuaFunctionObject = std::make_unique<LuaObjectWrapper>(nullptr, reference.m_LuaFunctionObject->GetFilePath());
-		ReloadScripts();
+		if (s_DrawingCopyScopes == 0) {
+			ReloadScripts();
+		}
 	}
 
 	if (reference.m_SubPieMenu) {

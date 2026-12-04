@@ -204,6 +204,11 @@ namespace RTE {
 		/// @return Whether the focus switch was successful or not.
 		bool SwitchToActor(Actor* pActor, int player = 0, int team = 0) override;
 
+		/// Changes the PieSlices of a player's opening PieMenu the way this activity does, as its controlled actor's menu opens.
+		/// @param player The player opening it.
+		/// @param pieMenu The PieMenu, which needn't be the actor's own.
+		virtual void PreparePieMenuForOpening(int player, PieMenu& pieMenu) const;
+
 		/// Forces the this to focus player control to the next Actor of a
 		/// specific team, other than the current one focused on.
 		/// @param player Which team to switch to next actor on.

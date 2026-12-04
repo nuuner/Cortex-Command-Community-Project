@@ -74,6 +74,18 @@ namespace RTE {
 		/// @param reference A reference to the PieSlice to deep copy.
 		/// @return An error return value signaling success or any particular failure. Anything below 0 is an error signal.
 		int Create(const PieSlice& reference);
+
+		/// While one of these lives on a thread, pie slices copied there keep their script path but don't load the script, so a copy made for drawing runs no Lua in the state the simulation shares.
+		struct DrawingCopyScope {
+			DrawingCopyScope() { ++s_DrawingCopyScopes; }
+			~DrawingCopyScope() { --s_DrawingCopyScopes; }
+			DrawingCopyScope(const DrawingCopyScope&) = delete;
+			DrawingCopyScope& operator=(const DrawingCopyScope&) = delete;
+		};
+
+		/// Gets whether copies made on this thread now are drawing copies.
+		/// @return Whether a DrawingCopyScope lives on this thread.
+		static bool IsMakingDrawingCopies() { return s_DrawingCopyScopes > 0; }
 #pragma endregion
 
 #pragma region Destruction
@@ -229,6 +241,7 @@ namespace RTE {
 		};
 
 		static Entity::ClassInfo m_sClass; //!< ClassInfo for this class.
+		static thread_local int s_DrawingCopyScopes; //!< How many DrawingCopyScopes live on this thread.
 
 		PieSliceType m_Type; //!< The slice type, also used to determine the icon.
 		Directions m_Direction; //!< The desired direction/location of this on the PieMenu.

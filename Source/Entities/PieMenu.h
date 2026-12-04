@@ -288,6 +288,61 @@ namespace RTE {
 		bool RemoveWhilePieMenuOpenListener(const MovableObject* objectToRemove) { return m_WhilePieMenuOpenListeners.erase(objectToRemove) == 1; }
 #pragma endregion
 
+#pragma region Drawing Ahead
+		static const std::unordered_map<ControlState, Directions> c_ControlStateDirections; //!< A map of ControlStates to Directions, for translating between the two. HandleDigitalInput goes through it in its order.
+
+		/// Finds the PieSlice an analog cursor at an angle hovers, the way HandleAnalogInput does.
+		/// @param startAnglesAndSlotCounts Each PieSlice's start angle and slot count, in the order HandleAnalogInput goes through them.
+		/// @param rotAngle The PieMenu's rotation.
+		/// @param cursorAngle The cursor's angle, between 0 and 2 PI.
+		/// @return The index of the first PieSlice whose range holds the angle, or -1 for none.
+		static int FindSliceIndexAtAngle(const std::vector<std::pair<float, int>>& startAnglesAndSlotCounts, float rotAngle, float cursorAngle);
+
+		/// What a press in a direction does to the hovered PieSlice of a digitally controlled PieMenu.
+		struct DigitalStep {
+			const PieSlice* HoveredPieSlice = nullptr; //!< The PieSlice hovered after the press, which is the one before when the press changes nothing.
+			bool MoveCursorToSlice = false; //!< Whether the cursor moves to the newly hovered PieSlice.
+			bool CursorToEmptyQuadrant = false; //!< Whether the cursor moves to an empty PieQuadrant, at CursorAngle.
+			float CursorAngle = 0; //!< Where the cursor moves to when it moves to an empty PieQuadrant.
+			bool Disable = false; //!< Whether the press closes this PieMenu instead.
+			bool PlayHoverDisabledSound = false; //!< Whether the press only plays the hover disabled sound.
+		};
+
+		/// Gets what a press in a direction does, the way HandleDigitalInput does it, without doing it.
+		/// @param hoveredSlice The PieSlice hovered before the press, or nullptr for none.
+		/// @param pressed The direction pressed.
+		/// @return What the press does.
+		DigitalStep GetDigitalStep(const PieSlice* hoveredSlice, Directions pressed) const;
+
+		/// Works out the opening or closing animation the way UpdateEnablingAndDisablingProgress does.
+		/// @param elapsedMS How long the animation has run, in real time.
+		/// @param closing Whether the menu is closing.
+		/// @param fullInnerRadius The menu's full inner radius.
+		/// @return The inner radius, and whether the animation is over.
+		static std::pair<int, bool> GetAnimationRadius(double elapsedMS, bool closing, int fullInnerRadius);
+
+		/// Gets the PieSlice being hovered over.
+		/// @return The hovered PieSlice, or nullptr for none.
+		const PieSlice* GetHoveredPieSlice() const { return m_HoveredPieSlice; }
+
+		/// Gets whether the cursor is shown.
+		/// @return Whether the cursor is in a visible position.
+		bool IsCursorInVisiblePosition() const { return m_CursorInVisiblePosition; }
+
+		/// Gets where the cursor is.
+		/// @return The cursor's angle, in radians.
+		float GetCursorAngle() const { return m_CursorAngle; }
+
+		/// Sets how a drawing copy looks, the way the simulation's PieMenu would look with these, and redraws its background if that changed.
+		/// Only for copies made inside a PieSlice::DrawingCopyScope, which keep every PieSlice, whatever added it.
+		/// @param innerRadius The inner radius.
+		/// @param enabled Whether it is fully open, which shows the icons.
+		/// @param hoveredSlice The hovered PieSlice, one of this copy's, or nullptr for none.
+		/// @param cursorVisible Whether the cursor is shown.
+		/// @param cursorAngle Where the cursor is.
+		void PoseForDrawing(int innerRadius, bool enabled, const PieSlice* hoveredSlice, bool cursorVisible, float cursorAngle);
+#pragma endregion
+
 	private:
 		/// Enumeration for enabled states when enabling/disabling the PieMenu.
 		enum class EnabledState {
@@ -323,7 +378,6 @@ namespace RTE {
 		static constexpr int c_PieSliceWithSubPieMenuExtraThickness = 3; //!< The extra thickness to be added to PieSlices with a sub-PieMenu.
 
 		static const std::unordered_map<std::string, IconSeparatorMode> c_IconSeparatorModeMap; //!< A map of strings to IconSeparatorModes to support string parsing for the IconSeparatorMode enum.
-		static const std::unordered_map<ControlState, Directions> c_ControlStateDirections; //!< A map of ControlStates to Directions, for translating between the two.
 		static const std::unordered_map<Directions, Directions> c_OppositeDirections; //!< A map of Directions to their opposite Directions, for zooming between PieQuadrants with the keyboard.
 		static const std::unordered_map<Directions, Directions> c_CounterClockwiseDirections; //!< A map of Directions to the Direction that is CCW from them, for moving between PieQuadrants with the keyboard.
 
@@ -373,6 +427,8 @@ namespace RTE {
 		BITMAP* m_BGPieSlicesWithSubPieMenuBitmap; //!< The intermediary bitmap used to support handling PieSlices with sub-PieMenus, which will be drawn onto the BG bitmap.
 		bool m_BGBitmapNeedsRedrawing; //!< Whether the BG bitmap should be redrawn during the next Update call.
 		bool m_BGPieSlicesWithSubPieMenuBitmapNeedsRedrawing; //!< Whether the BG bitmap for PieSlices with sub-PieMenus should be redrawn when the BGBitmap is redrawn.
+
+		bool m_IsDrawingCopy; //!< Whether this is a copy made for drawing ahead of the simulation, which only the drawing side uses.
 
 #pragma region Update Breakdown
 		/// Handles the wobbling portion of Update.

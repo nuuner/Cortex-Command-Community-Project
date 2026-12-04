@@ -684,6 +684,10 @@ namespace RTE {
 		/// @param pieMenu The PieMenu this event listener needs to listen to. This will always be this' m_PieMenu and only exists for std::bind.
 		/// @return An error return value signaling success or any particular failure. Anything below 0 is an error signal.
 		int WhilePieMenuOpenListener(const PieMenu* pieMenu) override;
+
+		/// Changes a PieMenu's PieSlices the way WhilePieMenuOpenListener changes this AHuman's own.
+		/// @param pieMenu The PieMenu, which needn't be this AHuman's own.
+		void SetPieSlicesForOpenMenu(PieMenu& pieMenu) const override;
 #pragma endregion
 
 		/// Private member variable and method declarations

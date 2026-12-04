@@ -595,7 +595,7 @@ namespace RTE {
 
 		/// Tells whether inventory is completely empty
 		/// @return Whether inventory is completely empty.
-		bool IsInventoryEmpty() { return m_Inventory.empty(); }
+		bool IsInventoryEmpty() const { return m_Inventory.empty(); }
 
 		/// Gets the deque of inventory of this. Ownership is NOT transferred.
 		/// @return A const pointer to the inventory deque of this. OWNERSHIP IS NOT TRANSFERRED!
@@ -844,6 +844,10 @@ namespace RTE {
 		/// Gets the default PieMenu name for this type.
 		/// @return The default PieMenu name for this type.
 		virtual std::string GetDefaultPieMenuName() const { return "Default Actor Pie Menu"; }
+
+		/// Changes a PieMenu's PieSlices the way this Actor's WhilePieMenuOpenListener changes its own while it's open.
+		/// @param pieMenu The PieMenu, which needn't be this Actor's own.
+		virtual void SetPieSlicesForOpenMenu(PieMenu& pieMenu) const {}
 
 		/// Gets a pointer to the PieMenu for this Actor. Ownership is NOT transferred.
 		/// @return The PieMenu for this Actor.

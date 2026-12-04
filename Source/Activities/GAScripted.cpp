@@ -384,15 +384,24 @@ void GAScripted::AddPieSlicesToActiveActorPieMenus() {
 		if (m_IsActive[player] && m_IsHuman[player] && m_ControlledActor[player] && m_ViewState[player] != ViewState::DeathWatch && m_ViewState[player] != ViewState::ActorSelect && m_ViewState[player] != ViewState::AIGoToPoint && m_ViewState[player] != ViewState::UnitSelectCircle) {
 			PieMenu* controlledActorPieMenu = m_ControlledActor[player]->GetPieMenu();
 			if (controlledActorPieMenu && m_ControlledActor[player]->GetController()->IsState(PIE_MENU_ACTIVE) && controlledActorPieMenu->IsEnabling()) {
-				for (const std::unique_ptr<PieSlice>& pieSlice: m_PieSlicesToAdd) {
-					controlledActorPieMenu->AddPieSliceIfPresetNameIsUnique(pieSlice.get(), this, true);
-				}
-				for (const GlobalScript* globalScript: m_GlobalScriptsList) {
-					for (const std::unique_ptr<PieSlice>& pieSlice: globalScript->GetPieSlicesToAdd()) {
-						controlledActorPieMenu->AddPieSliceIfPresetNameIsUnique(pieSlice.get(), globalScript, true);
-					}
-				}
+				AddScriptPieSlices(*controlledActorPieMenu);
 			}
+		}
+	}
+}
+
+void GAScripted::PreparePieMenuForOpening(int player, PieMenu& pieMenu) const {
+	GameActivity::PreparePieMenuForOpening(player, pieMenu);
+	AddScriptPieSlices(pieMenu);
+}
+
+void GAScripted::AddScriptPieSlices(PieMenu& pieMenu) const {
+	for (const std::unique_ptr<PieSlice>& pieSlice: m_PieSlicesToAdd) {
+		pieMenu.AddPieSliceIfPresetNameIsUnique(pieSlice.get(), this, true);
+	}
+	for (const GlobalScript* globalScript: m_GlobalScriptsList) {
+		for (const std::unique_ptr<PieSlice>& pieSlice: globalScript->GetPieSlicesToAdd()) {
+			pieMenu.AddPieSliceIfPresetNameIsUnique(pieSlice.get(), globalScript, true);
 		}
 	}
 }

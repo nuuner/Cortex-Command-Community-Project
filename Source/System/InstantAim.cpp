@@ -116,8 +116,8 @@ void InstantAim::Prepare() {
 	s_CameraScreen = -1;
 	InstantInput::Prepare();
 	Activity* activity = g_ActivityMan.GetActivity();
-	// While a switch or a cursor view is pending, the view isn't on this actor's aim.
-	if (!NetLockstep::IsActive() || !activity || InstantInput::IsPredictingSwitch() || InstantInput::GetPredictedView().ViewState != Activity::ViewState::Normal) {
+	// While a switch or a cursor view is pending, the view isn't on this actor's aim, and while its pie menu is drawn open, the menu has the aim input.
+	if (!NetLockstep::IsActive() || !activity || InstantInput::IsPredictingSwitch() || InstantInput::GetPredictedView().ViewState != Activity::ViewState::Normal || InstantInput::IsPieMenuDrawnOpen()) {
 		return;
 	}
 	int player = NetLockstep::GetLocalPlayer();

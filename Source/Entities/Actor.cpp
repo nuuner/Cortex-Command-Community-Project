@@ -22,6 +22,7 @@
 #include "PerformanceMan.h"
 #include "PostProcessMan.h"
 #include "PieMenu.h"
+#include "InstantInput.h"
 
 #include "GUI.h"
 #include "AllegroBitmap.h"
@@ -1389,8 +1390,10 @@ void Actor::DrawHUD(BITMAP* pTargetBitmap, const Vector& targetPos, int whichScr
 
 	int actorScreen = g_ActivityMan.GetActivity() ? g_ActivityMan.GetActivity()->ScreenOfPlayer(m_Controller.GetPlayer()) : -1;
 	bool screenTeamIsSameAsActorTeam = g_ActivityMan.GetActivity() ? g_ActivityMan.GetActivity()->GetTeamOfPlayer(g_ActivityMan.GetActivity()->PlayerOfScreen(whichScreen)) == m_Team : true;
-	if (m_PieMenu->IsVisible() && screenTeamIsSameAsActorTeam && (!m_PieMenu->IsInNormalAnimationMode() || (actorScreen == whichScreen))) {
-		m_PieMenu->Draw(pTargetBitmap, targetPos);
+	// In lockstep, the local player's menu and the marked actor's ring can be drawn ahead of the simulation, in place of the actor's own.
+	const PieMenu* pieMenuToDraw = InstantInput::GetDrawnPieMenu(this, whichScreen);
+	if (pieMenuToDraw && screenTeamIsSameAsActorTeam && (pieMenuToDraw != m_PieMenu.get() || (m_PieMenu->IsVisible() && (!m_PieMenu->IsInNormalAnimationMode() || (actorScreen == whichScreen))))) {
+		pieMenuToDraw->Draw(pTargetBitmap, targetPos);
 	}
 
 	if (!m_HUDVisible) {

@@ -2970,10 +2970,14 @@ void AHuman::SetLimbPathPushForce(MovementState movementState, float newForce) {
 
 int AHuman::WhilePieMenuOpenListener(const PieMenu* pieMenu) {
 	int result = Actor::WhilePieMenuOpenListener(pieMenu);
+	SetPieSlicesForOpenMenu(*GetPieMenu());
+	return result;
+}
 
+void AHuman::SetPieSlicesForOpenMenu(PieMenu& pieMenu) const {
 	const HeldDevice* itemInReach = GetItemInReach();
 
-	for (PieSlice* pieSlice: GetPieMenu()->GetPieSlices()) {
+	for (PieSlice* pieSlice: pieMenu.GetPieSlices()) {
 		switch (pieSlice->GetType()) {
 			case PieSliceType::Pickup:
 			case PieSliceType::Reload:
@@ -3035,5 +3039,4 @@ int AHuman::WhilePieMenuOpenListener(const PieMenu* pieMenu) {
 				break;
 		}
 	}
-	return result;
 }

@@ -236,5 +236,12 @@ bool PendingInput::Check() {
 	    updates[2].Released[InputElements::INPUT_L_LEFT] && !updates[2].Held[InputElements::INPUT_L_LEFT],
 	    "the left stick held left in 0 and 1, released in 2, with joystick 9 left out");
 
+	// Updates that got no input still count, as real time moves with each of them.
+	std::map<long long, std::vector<std::string>> inputLines = {{12, {"k 1 4 1"}}, {14, {"k 1 4 0"}}};
+	Lines laidOut = NetLockstep::LayOutPendingLines(inputLines, 11, 16, {"m 0 1 1 1 1"});
+	expect("pending-lines-gaps", laidOut == Lines{{}, {"k 1 4 1"}, {}, {"k 1 4 0"}, {}, {"m 0 1 1 1 1"}}, "one entry for each of updates 11 to 16, the quiet ones empty");
+	laidOut = NetLockstep::LayOutPendingLines({}, 11, 11, {});
+	expect("pending-lines-none", laidOut == Lines{{}}, "just the current entry");
+
 	return allPassed;
 }

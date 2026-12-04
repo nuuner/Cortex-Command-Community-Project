@@ -4,12 +4,18 @@
 #include "PendingInput.h"
 #include "Vector.h"
 
+#include <cstdint>
 #include <functional>
+#include <string>
+#include <tuple>
 #include <vector>
 
 namespace RTE {
 
 	class Actor;
+	class GameActivity;
+	class PieMenu;
+	class PieSlice;
 
 	/// How the local player's view starts out, before the input the simulation hasn't applied yet.
 	struct SwitchStart {
@@ -52,6 +58,42 @@ namespace RTE {
 		std::vector<PredictedControls> Controls; //!< What Controller makes of each pending update.
 	};
 
+	/// How the local player's actor's pie menu is before the pending input.
+	struct PieMenuStart {
+		bool Open = false; //!< Whether the menu is open: enabling or enabled, in its normal animation mode.
+		long long OpenUpdate = -1; //!< The simulation update an open menu opened in, or -1 when it isn't known.
+		long long FirstUpdate = 0; //!< The simulation update the first pending update will be.
+		bool MouseControlled = false; //!< Whether the player aims with a mouse.
+		Vector MouseAim; //!< The mouse's analog aim in pixels, as UInputMan has it before the first pending update.
+		float MouseTrapRadius = 350; //!< UInputMan's mouse trap radius, which caps the mouse's analog aim.
+		std::vector<Vector> StickAims; //!< For a gamepad, its aim stick in each pending update.
+		std::vector<std::pair<float, int>> Slices; //!< Each slice's start angle and slot count, in the menu's order.
+		float RotAngle = 0; //!< The menu's rotation.
+		int HoveredSlice = -1; //!< The hovered slice's index, or -1 for none.
+		bool CursorVisible = false; //!< Whether the menu's cursor is shown.
+		float CursorAngle = 0; //!< Where the menu's cursor is.
+	};
+
+	/// What a press in a direction does to a digitally controlled pie menu, by slice index, as PieMenu::GetDigitalStep has it.
+	struct PieDigitalStep {
+		int HoveredSlice = -1; //!< The slice hovered after the press.
+		bool MoveCursorToSlice = false; //!< Whether the cursor moves to a newly hovered slice.
+		bool CursorToEmptyQuadrant = false; //!< Whether the cursor moves to an empty quadrant, at CursorAngle.
+		float CursorAngle = 0; //!< Where the cursor moves to in an empty quadrant.
+		bool Disable = false; //!< Whether the press closes the menu, which opens again as the button is still held.
+		bool Ignored = false; //!< Whether the press changes nothing.
+	};
+
+	/// The local player's actor's pie menu once the simulation has applied the pending input.
+	struct PredictedPieMenu {
+		bool Open = false; //!< Whether it is open after the last pending update.
+		long long OpenUpdate = -1; //!< The simulation update it last opened in, or -1 when that isn't known.
+		long long CloseUpdate = -1; //!< The simulation update it closes in, or -1 when it doesn't.
+		int HoveredSlice = -1; //!< The hovered slice's index, or -1 for none.
+		bool CursorVisible = false; //!< Whether its cursor is shown.
+		float CursorAngle = 0; //!< Where its cursor is.
+	};
+
 	/// Shows the local player what their input does without the input delay of a lockstep game: switching actors, where cursors are, and what the camera looks at.
 	/// It works things out from the simulation's state and the input it hasn't applied yet, and keeps only numbers and unique IDs. Only drawing code reads it.
 	class InstantInput {
@@ -75,6 +117,15 @@ namespace RTE {
 		/// @param settle What the simulation does to the cursor after each move, such as keeping it in the scene.
 		/// @return Where the cursor will be.
 		static Vector PredictCursor(const PredictedView& view, int fromUpdate, int untilUpdate, const Vector& start, double keyAccelSeconds, float moveScale, double msPerUpdate, const std::function<void(Vector&)>& settle);
+
+		/// Works out the local player's actor's pie menu once the pending input has been applied, the way Controller and PieMenu::Update would.
+		/// Only the menu's own input is followed: no sub-menus, and the analog cursor's angle limits only apply to those.
+		/// @param updates The pending input, one entry per pending update.
+		/// @param start How the menu is before the first of them.
+		/// @param msPerUpdate How much real time passes in a simulation update.
+		/// @param digitalStep What a press in a direction does, given the hovered slice's index.
+		/// @return The menu after all of them.
+		static PredictedPieMenu PredictPieMenu(const std::vector<PendingInputUpdate>& updates, const PieMenuStart& start, double msPerUpdate, const std::function<PieDigitalStep(int hoveredSlice, Directions pressed)>& digitalStep);
 
 		/// Works out what to draw ahead for the local player. Can be called more than once a frame, and each call starts over.
 		static void Prepare();
@@ -116,6 +167,16 @@ namespace RTE {
 		/// @return The text, empty for none, or nullptr to draw FrameMan's.
 		static const char* GetDrawnScreenText(int player);
 
+		/// Gets the pie menu to draw on an actor. For the local player's actor it can be a copy posed the way the pending input will leave the actor's own, and while picking an actor, the marked actor's ring follows the drawn cursor.
+		/// @param actor The actor being drawn.
+		/// @param screen The screen it is drawn on.
+		/// @return The menu to draw: the actor's own to draw it as usual, another one in its place, or nullptr to draw none.
+		static const PieMenu* GetDrawnPieMenu(const Actor* actor, int screen);
+
+		/// Gets whether the local player's actor's pie menu is drawn open ahead of the simulation, which then doesn't aim.
+		/// @return Whether it is, in a lockstep game.
+		static bool IsPieMenuDrawnOpen();
+
 		/// Gets the local player's view as it will be once the pending input has been applied.
 		/// @return The predicted view, or the simulation's when lockstep isn't active.
 		static const PredictedView& GetPredictedView();
@@ -134,5 +195,34 @@ namespace RTE {
 		static Vector s_LandingZone; //!< The drawn landing zone.
 		static Vector s_CameraShift; //!< How far the local player's camera is shifted.
 		static int s_CameraScreen; //!< The screen the camera shift is for, or -1 when there is none.
+		static int s_Screen; //!< The local player's screen, or -1 when there is no prediction.
+
+		static int64_t s_PieActorID; //!< The unique ID of the actor whose pie menu is drawn ahead, or 0 for none.
+		static long long s_PieOpenUpdate; //!< The simulation update that actor's menu opened or will open in, as last predicted, or -1.
+		static long long s_PieCloseUpdate; //!< The simulation update that actor's menu closed or will close in, as last predicted, or -1. Its closing isn't drawn again once the simulation gets there.
+		static PieMenu* s_PieCopy; //!< The drawing copy of that actor's menu, owned here.
+		static std::vector<std::tuple<const PieSlice*, bool, std::string>> s_PieCopySource; //!< Each slice of the menu the copy was made from, with whether it was enabled and its description, to tell when to make it again.
+		static bool s_PieOverride; //!< Whether s_PieDrawn is drawn in place of that actor's own menu.
+		static const PieMenu* s_PieDrawn; //!< What is drawn in place of that actor's own menu: the copy, or nullptr once its predicted closing has played.
+		static bool s_PieDrawnOpen; //!< Whether the copy is drawn open.
+
+		static int64_t s_DrawnMarkedID; //!< The unique ID of the actor the drawn actor select cursor marks, or 0 for none.
+		static bool s_HideSimRings; //!< Whether rings the simulation draws for its own marked actor are hidden.
+		static PieMenu* s_RingCopy; //!< A drawing copy of the drawn marked actor's menu, frozen as a ring, until the simulation marks that actor. Owned here.
+		static int64_t s_RingCopyActorID; //!< The unique ID of the actor s_RingCopy was made from, or 0.
+
+		/// Works out the local player's actor's pie menu and the marked actor's ring, for GetDrawnPieMenu.
+		/// @param activity The activity.
+		/// @param player The local player.
+		/// @param controlledActor The local player's actor, or nullptr.
+		/// @param updates The pending input.
+		/// @param msPerUpdate How much real time passes in a simulation update.
+		static void PreparePieMenus(const GameActivity* activity, int player, const Actor* controlledActor, const std::vector<PendingInputUpdate>& updates, double msPerUpdate);
+
+		/// Drops the drawing copy of the local player's actor's menu and what is known about that menu.
+		static void ForgetPieMenu();
+
+		/// Drops the marked actor's ring copy.
+		static void ForgetRing();
 	};
 } // namespace RTE

@@ -163,6 +163,15 @@ namespace RTE {
 		/// Adds this GAScripted's PieSlices, and any active GlobalScripts' PieSlices, to any active PieMenus.
 		void AddPieSlicesToActiveActorPieMenus();
 
+		/// Changes the PieSlices of a player's opening PieMenu as GameActivity does, then adds this GAScripted's and its GlobalScripts' PieSlices, in the order the simulation does them.
+		/// @param player The player opening it.
+		/// @param pieMenu The PieMenu, which needn't be the actor's own.
+		void PreparePieMenuForOpening(int player, PieMenu& pieMenu) const override;
+
+		/// Adds this GAScripted's and its GlobalScripts' PieSlices to a PieMenu.
+		/// @param pieMenu The PieMenu.
+		void AddScriptPieSlices(PieMenu& pieMenu) const;
+
 		/// Clears all the member variables of this Activity, effectively
 		/// resetting the members of this abstraction level only.
 		void Clear();

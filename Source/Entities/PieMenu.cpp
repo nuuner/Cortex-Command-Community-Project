@@ -101,6 +101,8 @@ void PieMenu::Clear() {
 	m_BGPieSlicesWithSubPieMenuBitmap = nullptr;
 	m_BGBitmapNeedsRedrawing = true;
 	m_BGPieSlicesWithSubPieMenuBitmapNeedsRedrawing = true;
+
+	m_IsDrawingCopy = false;
 }
 
 int PieMenu::Create() {
@@ -146,10 +148,12 @@ int PieMenu::Create(const PieMenu& reference) {
 	m_BackgroundBorderColor = reference.m_BackgroundBorderColor;
 	m_SelectedItemBackgroundColor = reference.m_SelectedItemBackgroundColor;
 
+	// A drawing copy has to look like the menu, so it keeps the PieSlices other things added.
+	m_IsDrawingCopy = PieSlice::IsMakingDrawingCopies();
 	for (int i = 0; i < m_PieQuadrants.size(); i++) {
 		m_PieQuadrants[i].Create(reference.m_PieQuadrants[i], &reference, this);
 		for (const PieSlice* pieSlice: m_PieQuadrants[i].GetFlattenedPieSlices()) {
-			if (pieSlice->GetOriginalSource() != this) {
+			if (!m_IsDrawingCopy && pieSlice->GetOriginalSource() != this) {
 				m_PieQuadrants[i].RemovePieSlice(pieSlice);
 			}
 		}
@@ -169,6 +173,14 @@ int PieMenu::Create(const PieMenu& reference) {
 void PieMenu::Destroy(bool notInherited) {
 	if (!notInherited) {
 		Entity::Destroy();
+	}
+	// Drawing copies come and go while a menu is held open, so their textures go with them.
+	if (m_IsDrawingCopy) {
+		for (BITMAP* bitmap: {m_BGBitmap, m_BGRotationBitmap, m_BGPieSlicesWithSubPieMenuBitmap}) {
+			if (bitmap) {
+				g_GLResourceMan.DestroyBitmapInfo(bitmap);
+			}
+		}
 	}
 	destroy_bitmap(m_BGBitmap);
 	destroy_bitmap(m_BGRotationBitmap);
@@ -268,6 +280,10 @@ void PieMenu::SetPos(const Vector& newPos) {
 }
 
 void PieMenu::SetEnabled(bool enable, bool playSounds) {
+	// A drawing copy is posed with PoseForDrawing; enabling it would play sounds and move the player's analog cursor.
+	if (m_IsDrawingCopy) {
+		return;
+	}
 	m_MenuMode = MenuMode::Normal;
 
 	bool enabledStateDoesNotMatchInput = (enable && m_EnabledState != EnabledState::Enabled && m_EnabledState != EnabledState::Enabling) || (!enable && m_EnabledState != EnabledState::Disabled && m_EnabledState != EnabledState::Disabling);
@@ -711,6 +727,16 @@ void PieMenu::UpdateEnablingAndDisablingProgress() {
 	}
 }
 
+int PieMenu::FindSliceIndexAtAngle(const std::vector<std::pair<float, int>>& startAnglesAndSlotCounts, float rotAngle, float cursorAngle) {
+	for (int sliceIndex = 0; sliceIndex < static_cast<int>(startAnglesAndSlotCounts.size()); ++sliceIndex) {
+		float absolutePieSliceStartAngle = startAnglesAndSlotCounts[sliceIndex].first + rotAngle;
+		if (AngleWithinRange(cursorAngle, absolutePieSliceStartAngle, absolutePieSliceStartAngle + (PieQuadrant::c_PieSliceSlotSize * static_cast<float>(startAnglesAndSlotCounts[sliceIndex].second)))) {
+			return sliceIndex;
+		}
+	}
+	return -1;
+}
+
 bool PieMenu::HandleAnalogInput(const Vector& input) {
 	const Controller* controller = GetController();
 	const PieSlice* pieSliceToSelect = nullptr;
@@ -720,12 +746,13 @@ bool PieMenu::HandleAnalogInput(const Vector& input) {
 		float normalizedCursorAngle = NormalizeAngleBetween0And2PI(input.GetAbsRadAngle());
 		m_CursorAngle = normalizedCursorAngle;
 
+		std::vector<std::pair<float, int>> startAnglesAndSlotCounts;
+		startAnglesAndSlotCounts.reserve(m_CurrentPieSlices.size());
 		for (const PieSlice* pieSlice: m_CurrentPieSlices) {
-			float absolutePieSliceStartAngle = pieSlice->GetStartAngle() + GetRotAngle();
-			if (AngleWithinRange(m_CursorAngle, absolutePieSliceStartAngle, absolutePieSliceStartAngle + (PieQuadrant::c_PieSliceSlotSize * static_cast<float>(pieSlice->GetSlotCount())))) {
-				pieSliceToSelect = pieSlice;
-				break;
-			}
+			startAnglesAndSlotCounts.emplace_back(pieSlice->GetStartAngle(), pieSlice->GetSlotCount());
+		}
+		if (int sliceIndex = FindSliceIndexAtAngle(startAnglesAndSlotCounts, GetRotAngle(), m_CursorAngle); sliceIndex >= 0) {
+			pieSliceToSelect = m_CurrentPieSlices[sliceIndex];
 		}
 		SetHoveredPieSlice(pieSliceToSelect);
 		m_HoverTimer.SetRealTimeLimitMS(controller->IsMouseControlled() ? 50 : 500);
@@ -749,80 +776,19 @@ bool PieMenu::HandleDigitalInput() {
 		return HandleAnalogInput(controller->GetAnalogMove());
 	}
 
-	auto GetPieQuadrantContainingHoveredSlice = [this]() {
-		if (m_HoveredPieSlice) {
-			for (const PieQuadrant& pieQuadrant: m_PieQuadrants) {
-				if (pieQuadrant.ContainsPieSlice(m_HoveredPieSlice)) {
-					return &pieQuadrant;
-				}
-			}
-		}
-		return static_cast<const PieQuadrant*>(nullptr);
-	};
-
-	auto MoveToPieQuadrant = [this](const PieQuadrant& pieQuadrant, MoveToPieQuadrantMode moveToPieQuadrantMode = MoveToPieQuadrantMode::Middle) {
-		if (pieQuadrant.GetFlattenedPieSlices().empty()) {
-			SetHoveredPieSlice(nullptr);
-			m_CursorInVisiblePosition = true;
-			m_CursorAngle = c_DirectionsToRadiansMap.at(pieQuadrant.m_Direction) + GetRotAngle();
-		} else if (moveToPieQuadrantMode == MoveToPieQuadrantMode::Start) {
-			SetHoveredPieSlice(*(pieQuadrant.GetFlattenedPieSlices(true).begin()), true);
-		} else if (moveToPieQuadrantMode == MoveToPieQuadrantMode::Middle) {
-			SetHoveredPieSlice(pieQuadrant.m_MiddlePieSlice ? pieQuadrant.m_MiddlePieSlice.get() : pieQuadrant.m_LeftPieSlices[0].get(), true);
-		} else if (moveToPieQuadrantMode == MoveToPieQuadrantMode::End) {
-			SetHoveredPieSlice(*(pieQuadrant.GetFlattenedPieSlices(true).end() - 1), true);
-		}
-	};
-
-	auto StepToNeighbouringPieSlice = [this, &MoveToPieQuadrant](const PieQuadrant* hoveredPieSlicePieQuadrant, Directions controlStateDirection, bool counterClockwiseMovement) {
-		std::vector<PieSlice*> flattenedPieSlices = hoveredPieSlicePieQuadrant->GetFlattenedPieSlices(true);
-		auto hoveredSliceIterator = std::find(flattenedPieSlices.begin(), flattenedPieSlices.end(), m_HoveredPieSlice);
-		if ((counterClockwiseMovement && hoveredSliceIterator == flattenedPieSlices.end() - 1) || (!counterClockwiseMovement && hoveredSliceIterator == flattenedPieSlices.begin())) {
-			if (m_PieQuadrants.at(controlStateDirection).m_Enabled) {
-				MoveToPieQuadrant(m_PieQuadrants.at(controlStateDirection), counterClockwiseMovement ? MoveToPieQuadrantMode::Start : MoveToPieQuadrantMode::End);
-			} else {
-				SetEnabled(false);
-			}
-		} else {
-			SetHoveredPieSlice(*(hoveredSliceIterator + (counterClockwiseMovement ? 1 : -1)), true);
-		}
-	};
-
 	for (const auto& [controlState, controlStateDirection]: c_ControlStateDirections) {
 		if (controller->IsState(controlState)) {
-			const PieQuadrant& pieQuadrantAtControlStateDirection = m_PieQuadrants.at(controlStateDirection);
-			if (!m_HoveredPieSlice && pieQuadrantAtControlStateDirection.m_Enabled) {
-				MoveToPieQuadrant(pieQuadrantAtControlStateDirection);
-			} else if (const PieQuadrant* hoveredPieSlicePieQuadrant = GetPieQuadrantContainingHoveredSlice()) {
-				if (controlStateDirection == c_OppositeDirections.at(hoveredPieSlicePieQuadrant->m_Direction)) {
-					if (IsSubPieMenu()) {
-						SetEnabled(false);
-					} else if (pieQuadrantAtControlStateDirection.m_Enabled) {
-						MoveToPieQuadrant(pieQuadrantAtControlStateDirection);
-					} else {
-						g_GUISound.HoverDisabledSound()->Play(GetController()->GetPlayer());
-					}
-				} else if (hoveredPieSlicePieQuadrant->m_Direction == controlStateDirection) {
-					if (m_HoveredPieSlice == pieQuadrantAtControlStateDirection.m_MiddlePieSlice.get()) {
-						if (IsSubPieMenu()) {
-							g_GUISound.HoverDisabledSound()->Play(GetController()->GetPlayer());
-						} else {
-							SetHoveredPieSlice(nullptr);
-						}
-					} else {
-						bool hoveredPieSliceIsInPieQuadrantRightSide = (m_HoveredPieSlice == hoveredPieSlicePieQuadrant->m_RightPieSlices[0].get() || m_HoveredPieSlice == hoveredPieSlicePieQuadrant->m_RightPieSlices[1].get());
-						std::vector<PieSlice*> flattenedPieSlices = hoveredPieSlicePieQuadrant->GetFlattenedPieSlices(true);
-						auto hoveredPieSliceIterator = std::find(flattenedPieSlices.begin(), flattenedPieSlices.end(), m_HoveredPieSlice);
-						SetHoveredPieSlice(*(hoveredPieSliceIterator + (hoveredPieSliceIsInPieQuadrantRightSide ? 1 : -1)), true);
-					}
-				} else {
-					bool counterClockwiseMovement = controlStateDirection == c_CounterClockwiseDirections.at(hoveredPieSlicePieQuadrant->m_Direction);
-					const std::array<std::unique_ptr<PieSlice>, PieQuadrant::c_PieQuadrantSlotCount / 2>& pieSlicesToMovePieQuadrantsFor = counterClockwiseMovement ? hoveredPieSlicePieQuadrant->m_RightPieSlices : hoveredPieSlicePieQuadrant->m_LeftPieSlices;
-					if (pieQuadrantAtControlStateDirection.m_Enabled && (m_HoveredPieSlice == pieSlicesToMovePieQuadrantsFor[0].get() || m_HoveredPieSlice == pieSlicesToMovePieQuadrantsFor[1].get())) {
-						MoveToPieQuadrant(pieQuadrantAtControlStateDirection);
-					} else {
-						StepToNeighbouringPieSlice(hoveredPieSlicePieQuadrant, controlStateDirection, counterClockwiseMovement);
-					}
+			DigitalStep step = GetDigitalStep(m_HoveredPieSlice, controlStateDirection);
+			if (step.Disable) {
+				SetEnabled(false);
+			} else if (step.PlayHoverDisabledSound) {
+				g_GUISound.HoverDisabledSound()->Play(GetController()->GetPlayer());
+			} else {
+				// Hovering the PieSlice that's already hovered does nothing.
+				SetHoveredPieSlice(step.HoveredPieSlice, step.MoveCursorToSlice);
+				if (step.CursorToEmptyQuadrant) {
+					m_CursorInVisiblePosition = true;
+					m_CursorAngle = step.CursorAngle;
 				}
 			}
 			m_HoverTimer.SetRealTimeLimitMS(2000);
@@ -831,6 +797,118 @@ bool PieMenu::HandleDigitalInput() {
 	}
 
 	return false;
+}
+
+PieMenu::DigitalStep PieMenu::GetDigitalStep(const PieSlice* hoveredSlice, Directions pressed) const {
+	DigitalStep step;
+	step.HoveredPieSlice = hoveredSlice;
+
+	auto GetPieQuadrantContainingHoveredSlice = [this, hoveredSlice]() {
+		if (hoveredSlice) {
+			for (const PieQuadrant& pieQuadrant: m_PieQuadrants) {
+				if (pieQuadrant.ContainsPieSlice(hoveredSlice)) {
+					return &pieQuadrant;
+				}
+			}
+		}
+		return static_cast<const PieQuadrant*>(nullptr);
+	};
+
+	auto MoveToPieQuadrant = [this, &step](const PieQuadrant& pieQuadrant, MoveToPieQuadrantMode moveToPieQuadrantMode = MoveToPieQuadrantMode::Middle) {
+		if (pieQuadrant.GetFlattenedPieSlices().empty()) {
+			step.HoveredPieSlice = nullptr;
+			step.CursorToEmptyQuadrant = true;
+			step.CursorAngle = c_DirectionsToRadiansMap.at(pieQuadrant.m_Direction) + GetRotAngle();
+			return;
+		}
+		step.MoveCursorToSlice = true;
+		if (moveToPieQuadrantMode == MoveToPieQuadrantMode::Start) {
+			step.HoveredPieSlice = *(pieQuadrant.GetFlattenedPieSlices(true).begin());
+		} else if (moveToPieQuadrantMode == MoveToPieQuadrantMode::Middle) {
+			step.HoveredPieSlice = pieQuadrant.m_MiddlePieSlice ? pieQuadrant.m_MiddlePieSlice.get() : pieQuadrant.m_LeftPieSlices[0].get();
+		} else if (moveToPieQuadrantMode == MoveToPieQuadrantMode::End) {
+			step.HoveredPieSlice = *(pieQuadrant.GetFlattenedPieSlices(true).end() - 1);
+		}
+	};
+
+	auto StepToNeighbouringPieSlice = [this, &step, hoveredSlice, &MoveToPieQuadrant](const PieQuadrant* hoveredPieSlicePieQuadrant, Directions controlStateDirection, bool counterClockwiseMovement) {
+		std::vector<PieSlice*> flattenedPieSlices = hoveredPieSlicePieQuadrant->GetFlattenedPieSlices(true);
+		auto hoveredSliceIterator = std::find(flattenedPieSlices.begin(), flattenedPieSlices.end(), hoveredSlice);
+		if ((counterClockwiseMovement && hoveredSliceIterator == flattenedPieSlices.end() - 1) || (!counterClockwiseMovement && hoveredSliceIterator == flattenedPieSlices.begin())) {
+			if (m_PieQuadrants.at(controlStateDirection).m_Enabled) {
+				MoveToPieQuadrant(m_PieQuadrants.at(controlStateDirection), counterClockwiseMovement ? MoveToPieQuadrantMode::Start : MoveToPieQuadrantMode::End);
+			} else {
+				step.Disable = true;
+			}
+		} else {
+			step.HoveredPieSlice = *(hoveredSliceIterator + (counterClockwiseMovement ? 1 : -1));
+			step.MoveCursorToSlice = true;
+		}
+	};
+
+	const PieQuadrant& pieQuadrantAtControlStateDirection = m_PieQuadrants.at(pressed);
+	if (!hoveredSlice && pieQuadrantAtControlStateDirection.m_Enabled) {
+		MoveToPieQuadrant(pieQuadrantAtControlStateDirection);
+	} else if (const PieQuadrant* hoveredPieSlicePieQuadrant = GetPieQuadrantContainingHoveredSlice()) {
+		if (pressed == c_OppositeDirections.at(hoveredPieSlicePieQuadrant->m_Direction)) {
+			if (IsSubPieMenu()) {
+				step.Disable = true;
+			} else if (pieQuadrantAtControlStateDirection.m_Enabled) {
+				MoveToPieQuadrant(pieQuadrantAtControlStateDirection);
+			} else {
+				step.PlayHoverDisabledSound = true;
+			}
+		} else if (hoveredPieSlicePieQuadrant->m_Direction == pressed) {
+			if (hoveredSlice == pieQuadrantAtControlStateDirection.m_MiddlePieSlice.get()) {
+				if (IsSubPieMenu()) {
+					step.PlayHoverDisabledSound = true;
+				} else {
+					step.HoveredPieSlice = nullptr;
+				}
+			} else {
+				bool hoveredPieSliceIsInPieQuadrantRightSide = (hoveredSlice == hoveredPieSlicePieQuadrant->m_RightPieSlices[0].get() || hoveredSlice == hoveredPieSlicePieQuadrant->m_RightPieSlices[1].get());
+				std::vector<PieSlice*> flattenedPieSlices = hoveredPieSlicePieQuadrant->GetFlattenedPieSlices(true);
+				auto hoveredPieSliceIterator = std::find(flattenedPieSlices.begin(), flattenedPieSlices.end(), hoveredSlice);
+				step.HoveredPieSlice = *(hoveredPieSliceIterator + (hoveredPieSliceIsInPieQuadrantRightSide ? 1 : -1));
+				step.MoveCursorToSlice = true;
+			}
+		} else {
+			bool counterClockwiseMovement = pressed == c_CounterClockwiseDirections.at(hoveredPieSlicePieQuadrant->m_Direction);
+			const std::array<std::unique_ptr<PieSlice>, PieQuadrant::c_PieQuadrantSlotCount / 2>& pieSlicesToMovePieQuadrantsFor = counterClockwiseMovement ? hoveredPieSlicePieQuadrant->m_RightPieSlices : hoveredPieSlicePieQuadrant->m_LeftPieSlices;
+			if (pieQuadrantAtControlStateDirection.m_Enabled && (hoveredSlice == pieSlicesToMovePieQuadrantsFor[0].get() || hoveredSlice == pieSlicesToMovePieQuadrantsFor[1].get())) {
+				MoveToPieQuadrant(pieQuadrantAtControlStateDirection);
+			} else {
+				StepToNeighbouringPieSlice(hoveredPieSlicePieQuadrant, pressed, counterClockwiseMovement);
+			}
+		}
+	}
+	return step;
+}
+
+std::pair<int, bool> PieMenu::GetAnimationRadius(double elapsedMS, bool closing, int fullInnerRadius) {
+	if (elapsedMS > static_cast<double>(c_EnablingDelay)) {
+		return {closing ? 0 : fullInnerRadius, true};
+	}
+	float elapsed = static_cast<float>(elapsedMS);
+	float delay = static_cast<float>(c_EnablingDelay);
+	float fullRadius = static_cast<float>(fullInnerRadius);
+	return {static_cast<int>(closing ? Lerp(0.0F, delay, fullRadius, 0.0F, elapsed) : Lerp(0.0F, delay, 0.0F, fullRadius, elapsed)), false};
+}
+
+void PieMenu::PoseForDrawing(int innerRadius, bool enabled, const PieSlice* hoveredSlice, bool cursorVisible, float cursorAngle) {
+	EnabledState enabledState = enabled ? EnabledState::Enabled : EnabledState::Enabling;
+	if (innerRadius != m_CurrentInnerRadius || enabledState != m_EnabledState || hoveredSlice != m_HoveredPieSlice || m_MenuMode != MenuMode::Normal) {
+		m_BGBitmapNeedsRedrawing = true;
+	}
+	m_MenuMode = MenuMode::Normal;
+	m_EnabledState = enabledState;
+	m_CurrentInnerRadius = innerRadius;
+	m_HoveredPieSlice = hoveredSlice;
+	m_CursorInVisiblePosition = cursorVisible;
+	m_CursorAngle = cursorAngle;
+	if (m_BGBitmapNeedsRedrawing) {
+		UpdatePredrawnMenuBackgroundBitmap();
+	}
 }
 
 void PieMenu::UpdateSliceActivation() {

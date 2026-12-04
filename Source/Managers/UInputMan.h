@@ -137,6 +137,15 @@ namespace RTE {
 		/// @return The analog axis values ranging between -1.0 to 1.0, in both axes.
 		Vector InstantAnalogAimValues(int whichPlayer = 0);
 
+		/// Gets a player's analog aim in each update the simulation hasn't got yet, worked out the way UpdateMouseInput and UpdateJoystickAxis will. Only for drawing.
+		/// @param whichPlayer Which player to check for.
+		/// @return One aim per pending update, ranging between -1.0 to 1.0 in both axes, or none unless the player is this machine's in a lockstep game.
+		std::vector<Vector> PendingAnalogAimValues(int whichPlayer);
+
+		/// Gets the radius of the circle trapping the mouse for analog mouse data.
+		/// @return The radius, in pixels.
+		float GetMouseTrapRadius() const { return m_MouseTrapRadius; }
+
 		/// Gets whether a specific input element was held during the last update.
 		/// @param whichPlayer Which player to check for.
 		/// @param whichElement Which element to check for.

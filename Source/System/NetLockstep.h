@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <utility>
@@ -77,9 +78,21 @@ namespace RTE {
 		/// @return The player.
 		static int GetLocalPlayer() { return s_LocalPlayer; }
 
+		/// Gets how many simulation updates have begun. The local input of the next one is the first that is still pending.
+		/// @return The number of simulation updates begun.
+		static long long GetSimUpdate();
+
 		/// Gets this machine's player's input lines that the simulation hasn't got to yet, because of the input delay. For showing the player what their input does without that delay.
 		/// @return The lines of each simulation update that is yet to apply some, in the order they will. What came in since the last update is the last entry. Empty when lockstep isn't active.
 		static std::vector<std::vector<std::string>> GetPendingLocalLines();
+
+		/// Lays out pending input one entry per simulation update, with an empty one for each update that got no input.
+		/// @param inputLines The lines still to be applied, by the update they go to.
+		/// @param firstUpdate The first update still to be applied.
+		/// @param currentUpdate The earliest update what came in since the last update can go to.
+		/// @param currentLines What came in since the last update, which goes after all of the others.
+		/// @return The lines of each update from firstUpdate on, with currentLines last.
+		static std::vector<std::vector<std::string>> LayOutPendingLines(const std::map<long long, std::vector<std::string>>& inputLines, long long firstUpdate, long long currentUpdate, const std::vector<std::string>& currentLines);
 
 		/// Gets the mouse movement of this machine's player that the simulation hasn't got to yet, because of the input delay. For showing the player where they are aiming without that delay.
 		/// @return How far the mouse moved, summed up for each simulation update that is yet to apply some, in the order they will.

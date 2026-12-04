@@ -427,9 +427,17 @@ Vector UInputMan::InstantAnalogAimValues(int whichPlayer) {
 	if (!NetLockstep::IsActive() || whichPlayer != NetLockstep::GetLocalPlayer()) {
 		return simAim;
 	}
+	return InstantAim::GetHeadedAim(simAim, PendingAnalogAimValues(whichPlayer));
+}
+
+std::vector<Vector> UInputMan::PendingAnalogAimValues(int whichPlayer) {
+	std::vector<Vector> pendingAims;
+	if (!NetLockstep::IsActive() || whichPlayer != NetLockstep::GetLocalPlayer()) {
+		return pendingAims;
+	}
+	Vector simAim = AnalogAimValues(whichPlayer);
 	InputScheme& scheme = m_ControlScheme.at(whichPlayer);
 	InputDevice device = scheme.GetDevice();
-	std::vector<Vector> pendingAims;
 	if (device == InputDevice::DEVICE_MOUSE_KEYB) {
 		Vector aim = simAim * m_MouseTrapRadius;
 		// The same steps as UpdateMouseInput will take with this movement, one update at a time.
@@ -461,7 +469,7 @@ Vector UInputMan::InstantAnalogAimValues(int whichPlayer) {
 			pendingAims.emplace_back(stick);
 		}
 	}
-	return InstantAim::GetHeadedAim(simAim, pendingAims);
+	return pendingAims;
 }
 
 void UInputMan::SetMouseValueMagnitude(float magCap, int whichPlayer) {

@@ -1466,8 +1466,12 @@ void ACrab::SetLimbPathPushForce(MovementState movementState, float newForce) {
 
 int ACrab::WhilePieMenuOpenListener(const PieMenu* pieMenu) {
 	int result = Actor::WhilePieMenuOpenListener(pieMenu);
+	SetPieSlicesForOpenMenu(*GetPieMenu());
+	return result;
+}
 
-	for (PieSlice* pieSlice: GetPieMenu()->GetPieSlices()) {
+void ACrab::SetPieSlicesForOpenMenu(PieMenu& pieMenu) const {
+	for (PieSlice* pieSlice: pieMenu.GetPieSlices()) {
 		if (pieSlice->GetType() == PieSliceType::Reload) {
 			if (m_pTurret && m_pTurret->HasMountedDevice()) {
 				pieSlice->SetDescription("Reload");
@@ -1479,5 +1483,4 @@ int ACrab::WhilePieMenuOpenListener(const PieMenu* pieMenu) {
 			break;
 		}
 	}
-	return result;
 }

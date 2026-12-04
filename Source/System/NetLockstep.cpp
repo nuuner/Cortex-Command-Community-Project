@@ -836,16 +836,28 @@ void NetLockstep::BeginSimUpdate() {
 }
 
 std::vector<std::vector<std::string>> NetLockstep::GetPendingLocalLines() {
-	std::vector<std::vector<std::string>> linesPerUpdate;
 	if (!s_Active) {
-		return linesPerUpdate;
+		return {};
 	}
-	for (const auto& [simUpdate, lines]: s_InputLines[s_LocalPlayer]) {
-		linesPerUpdate.emplace_back(lines);
+	// What came in since the last update goes where BeginSimUpdate will put it, after all of those.
+	return LayOutPendingLines(s_InputLines[s_LocalPlayer], s_SimUpdate + 1, std::max(s_SimUpdate + 1 + s_InputDelay, s_LocalCompleteThrough + 1), s_PendingLines);
+}
+
+std::vector<std::vector<std::string>> NetLockstep::LayOutPendingLines(const std::map<long long, std::vector<std::string>>& inputLines, long long firstUpdate, long long currentUpdate, const std::vector<std::string>& currentLines) {
+	std::vector<std::vector<std::string>> linesPerUpdate;
+	if (!inputLines.empty()) {
+		currentUpdate = std::max(currentUpdate, inputLines.rbegin()->first + 1);
 	}
-	// What came in since the last update goes to an update after all of those.
-	linesPerUpdate.emplace_back(s_PendingLines);
+	for (long long update = firstUpdate; update < currentUpdate; ++update) {
+		auto lines = inputLines.find(update);
+		linesPerUpdate.emplace_back(lines != inputLines.end() ? lines->second : std::vector<std::string>());
+	}
+	linesPerUpdate.emplace_back(currentLines);
 	return linesPerUpdate;
+}
+
+long long NetLockstep::GetSimUpdate() {
+	return s_SimUpdate;
 }
 
 std::vector<std::pair<float, float>> NetLockstep::GetPendingLocalMouseMotion() {

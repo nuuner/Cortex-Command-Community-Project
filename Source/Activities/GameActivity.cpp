@@ -347,6 +347,12 @@ bool GameActivity::LockControlledActor(Players player, bool lock, Controller::In
 	return false;
 }
 
+void GameActivity::PreparePieMenuForOpening(int player, PieMenu& pieMenu) const {
+	if (!m_BuyMenuEnabled) {
+		pieMenu.RemovePieSlicesByType(PieSliceType::BuyMenu);
+	}
+}
+
 const char* GameActivity::GetViewStateScreenText(ViewState viewState) {
 	switch (viewState) {
 		case ViewState::ActorSelect:
@@ -1602,8 +1608,9 @@ void GameActivity::Update() {
 		if (m_ControlledActor[player] && m_ViewState[player] != ViewState::DeathWatch && m_ViewState[player] != ViewState::ActorSelect && m_ViewState[player] != ViewState::AIGoToPoint && m_ViewState[player] != ViewState::UnitSelectCircle) {
 			PieMenu* controlledActorPieMenu = m_ControlledActor[player]->GetPieMenu();
 			if (controlledActorPieMenu && m_ControlledActor[player]->GetController()->IsState(PIE_MENU_ACTIVE)) {
-				if (!m_BuyMenuEnabled && controlledActorPieMenu->IsEnabling()) {
-					controlledActorPieMenu->RemovePieSlicesByType(PieSliceType::BuyMenu);
+				if (controlledActorPieMenu->IsEnabling()) {
+					// Only this class's part here. GAScripted adds its part later in its own Update.
+					GameActivity::PreparePieMenuForOpening(player, *controlledActorPieMenu);
 				}
 
 				if (controlledActorPieMenu->IsEnabled() && controlledActorPieMenu->HasSubPieMenuOpen() && m_InventoryMenuGUI[player]->GetMenuMode() == InventoryMenuGUI::MenuMode::Carousel) {
