@@ -2,14 +2,29 @@
 
 #include "Vector.h"
 
+#include <array>
 #include <cstdint>
 
 namespace RTE {
+
+	class AHuman;
+	class Arm;
+	class MovableObject;
 
 	/// In a lockstep game this machine's input is held back for a few updates, so the simulation's aim trails the mouse.
 	/// This works out how far the local player's aim still has to turn, so that the drawing code can show their arms and gun at the aim they have given.
 	/// Nothing here is read by the simulation, and the turn is only worked out on drawn updates, which headless runs never have.
 	class InstantAim {
+
+	private:
+		/// An arm a Scope has turned, and about what.
+		struct TurnedArm {
+			const Arm* arm = nullptr; //!< The arm, compared with and never dereferenced.
+			Vector pivot; //!< What the arm and everything attached to it turn about.
+			float turn = 0; //!< How far they turn.
+			Vector handPivot; //!< What the hand turns about. A back hand that holds up the front arm's gun goes with the gun.
+			float handTurn = 0; //!< How far the hand turns.
+		};
 
 	public:
 		/// Works out how far an AHuman's aim still has to turn to reach the aim the player has given, the way AHuman::Update turns analog aim into its aim angle.
@@ -36,7 +51,41 @@ namespace RTE {
 		/// @return The largest absolute turn in radians.
 		static float TakeLargestTurn();
 
+		/// While one of these is around, this thread draws an AHuman's arms, and everything attached to them, turned by its kept turn.
+		/// It is per thread, so that the hit layer, drawn on another thread at the same time, stays as the simulation has it.
+		class Scope {
+
+		public:
+			/// Turns the actor's arms for this thread's drawing, if active and the actor has a kept turn.
+			/// @param actor The actor about to be drawn.
+			/// @param active Whether to turn anything. Only colour drawing is turned, so that nothing turned ends up in the terrain or the hit layer.
+			Scope(const AHuman& actor, bool active);
+
+			/// Puts back the arms this thread turned before.
+			~Scope();
+
+			Scope(const Scope&) = delete;
+			Scope& operator=(const Scope&) = delete;
+
+		private:
+			bool m_Set; //!< Whether this one turned any arms, and has to put back the ones before.
+			std::array<TurnedArm, 2> m_Previous; //!< The arms this thread turned before this one.
+		};
+
+		/// Turns a point and rotation that an object is drawn at, if a Scope has turned the arm it is, or is attached below.
+		/// @param object The object being drawn.
+		/// @param point A position in the scene to turn.
+		/// @param rotation A rotation in radians to add the turn to, if any.
+		static void Turn(const MovableObject* object, Vector& point, float* rotation = nullptr);
+
+		/// Turns where an arm's hand is drawn, if a Scope has turned that arm.
+		/// @param arm The arm whose hand is being drawn.
+		/// @param handPos The hand's position in the scene to turn.
+		static void TurnHand(const Arm* arm, Vector& handPos);
+
 	private:
+		static thread_local std::array<TurnedArm, 2> t_TurnedArms; //!< The arms this thread draws turned, while a Scope is around.
+
 		static int64_t s_KeptUniqueID; //!< The unique ID of the actor the kept turn was worked out for. Only the ID is kept, as the actor can be gone by the next frame.
 		static float s_KeptTurn; //!< The turn worked out on the last drawn update.
 		static float s_LargestTurn; //!< The largest absolute turn kept since TakeLargestTurn was last called.

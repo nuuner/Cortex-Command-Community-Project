@@ -11,6 +11,7 @@
 #include "MOPixel.h"
 #include "Actor.h"
 #include "Scene.h"
+#include "InstantAim.h"
 
 using namespace RTE;
 
@@ -1059,6 +1060,7 @@ void HDFirearm::DrawHUD(BITMAP* pTargetBitmap, const Vector& targetPos, int whic
 	for (int i = 0; i < pointCount; ++i) {
 		Vector aimPoint(sharpLength + static_cast<float>(pointSpacing * i), 0);
 		aimPoint = RotateOffset(aimPoint + muzzleOffset) + m_Pos;
+		InstantAim::Turn(this, aimPoint);
 
 		g_PostProcessMan.RegisterGlowDotEffect(aimPoint, YellowDot, glowStrength);
 		aimPoint -= targetPos;

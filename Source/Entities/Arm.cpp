@@ -4,6 +4,7 @@
 #include "AHuman.h"
 #include "PresetMan.h"
 #include "SceneMan.h"
+#include "InstantAim.h"
 
 using namespace RTE;
 
@@ -356,7 +357,9 @@ void Arm::Draw(BITMAP* targetBitmap, const Vector& targetPos, DrawMode mode, boo
 }
 
 void Arm::DrawHand(BITMAP* targetBitmap, const Vector& targetPos, DrawMode mode) const {
-	Vector handPos(m_JointPos + m_HandCurrentOffset + (m_Recoiled ? m_RecoilOffset : Vector()) - targetPos);
+	Vector handPos(m_JointPos + m_HandCurrentOffset + (m_Recoiled ? m_RecoilOffset : Vector()));
+	InstantAim::TurnHand(this, handPos);
+	handPos -= targetPos;
 	handPos -= Vector(static_cast<float>(m_HandSpriteBitmap->w / 2), static_cast<float>(m_HandSpriteBitmap->h / 2));
 
 	if (!m_HFlipped) {

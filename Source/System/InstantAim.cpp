@@ -8,6 +8,7 @@
 
 #include "Constants.h"
 #include "NetLockstep.h"
+#include "SceneMan.h"
 #include "RTETools.h"
 
 #include <algorithm>
@@ -20,6 +21,7 @@ using namespace RTE;
 int64_t InstantAim::s_KeptUniqueID = 0;
 float InstantAim::s_KeptTurn = 0;
 float InstantAim::s_LargestTurn = 0;
+thread_local std::array<InstantAim::TurnedArm, 2> InstantAim::t_TurnedArms;
 
 float InstantAim::GetTurn(float simAimAngle, const Vector& instantAim, bool hFlipped, float aimRange) {
 	if (!instantAim.MagnitudeIsGreaterThan(0.1F)) {
@@ -97,4 +99,65 @@ float InstantAim::TakeLargestTurn() {
 	float largestTurn = s_LargestTurn;
 	s_LargestTurn = 0;
 	return largestTurn;
+}
+
+InstantAim::Scope::Scope(const AHuman& actor, bool active) :
+    m_Set(false), m_Previous(t_TurnedArms) {
+	float turn = active ? GetKeptTurn(actor.GetUniqueID()) : 0;
+	if (turn == 0) {
+		return;
+	}
+	m_Set = true;
+	t_TurnedArms = {};
+	const Arm* fgArm = actor.GetFGArm();
+	if (fgArm) {
+		t_TurnedArms[0] = {fgArm, fgArm->GetJointPos(), turn, fgArm->GetJointPos(), turn};
+	}
+	if (const Arm* bgArm = actor.GetBGArm()) {
+		if (bgArm->GetHeldDevice()) {
+			t_TurnedArms[1] = {bgArm, bgArm->GetJointPos(), turn, bgArm->GetJointPos(), turn};
+		} else if (fgArm && fgArm->GetHeldDevice() && bgArm->GetHeldDeviceThisArmIsTryingToSupport() == fgArm->GetHeldDevice()) {
+			// The back hand stays on the gun as it turns about the front shoulder, and the back arm points at where the hand went.
+			Vector handOffset = g_SceneMan.ShortestDistance(fgArm->GetJointPos(), bgArm->GetHandPos(), g_SceneMan.SceneWrapsX());
+			Vector fromBGJoint = g_SceneMan.ShortestDistance(bgArm->GetJointPos(), bgArm->GetHandPos(), g_SceneMan.SceneWrapsX());
+			Vector turnedFromBGJoint = fromBGJoint + handOffset.GetRadRotatedCopy(turn) - handOffset;
+			float armTurn = NormalizeAngleBetweenNegativePIAndPI(turnedFromBGJoint.GetAbsRadAngle() - fromBGJoint.GetAbsRadAngle());
+			t_TurnedArms[1] = {bgArm, bgArm->GetJointPos(), armTurn, fgArm->GetJointPos(), turn};
+		}
+	}
+}
+
+InstantAim::Scope::~Scope() {
+	if (m_Set) {
+		t_TurnedArms = m_Previous;
+	}
+}
+
+void InstantAim::Turn(const MovableObject* object, Vector& point, float* rotation) {
+	if (!t_TurnedArms[0].arm && !t_TurnedArms[1].arm) {
+		return;
+	}
+	for (const MovableObject* part = object; part; part = part->GetParent()) {
+		for (const TurnedArm& turnedArm: t_TurnedArms) {
+			if (turnedArm.arm && part == turnedArm.arm) {
+				// Moved by how much the offset from the pivot turns, so that the point stays on its own side of a wrapping scene's seam.
+				Vector offset = g_SceneMan.ShortestDistance(turnedArm.pivot, point, g_SceneMan.SceneWrapsX());
+				point += offset.GetRadRotatedCopy(turnedArm.turn) - offset;
+				if (rotation) {
+					*rotation += turnedArm.turn;
+				}
+				return;
+			}
+		}
+	}
+}
+
+void InstantAim::TurnHand(const Arm* arm, Vector& handPos) {
+	for (const TurnedArm& turnedArm: t_TurnedArms) {
+		if (turnedArm.arm && arm == turnedArm.arm) {
+			Vector offset = g_SceneMan.ShortestDistance(turnedArm.handPivot, handPos, g_SceneMan.SceneWrapsX());
+			handPos += offset.GetRadRotatedCopy(turnedArm.handTurn) - offset;
+			return;
+		}
+	}
 }
