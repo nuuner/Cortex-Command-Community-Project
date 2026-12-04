@@ -166,6 +166,7 @@ PredictedView InstantInput::PredictView(const std::vector<PendingInputUpdate>& u
 		bool inCursorState = isCursorState(view.ViewState);
 		if (inCursorState && !wasInCursorState) {
 			view.CursorFrom = updateIndex;
+			view.CursorEntered = true;
 			view.CursorUntil = -1;
 		} else if (!inCursorState && wasInCursorState) {
 			view.CursorUntil = updateIndex;
@@ -557,7 +558,7 @@ void InstantInput::Prepare() {
 		cursorFrom = 0;
 		cursorStart = activity->GetObservationTarget(player);
 		moveScale = 1.2F;
-	} else if (s_View.CursorFrom == 0 && start.ViewState != ViewState::LandingZoneSelect) {
+	} else if (s_View.CursorFrom == 0 && !s_View.CursorEntered && start.ViewState != ViewState::LandingZoneSelect) {
 		cursorFrom = 0;
 		if (start.ViewState == ViewState::UnitSelectCircle && controlledActor) {
 			// shortcut: kept within 350 of the actor by the shortest distance, not by GameActivity's own seam rule, which differs only across a wrapping seam.
@@ -567,7 +568,7 @@ void InstantInput::Prepare() {
 				g_SceneMan.ForceBounds(cursor);
 			};
 		}
-	} else if (s_View.CursorFrom > 0 && controlledActor) {
+	} else if (s_View.CursorEntered && controlledActor) {
 		// Entering ActorSelect puts the cursor at the actor's head, in the same update that first moves it.
 		cursorFrom = s_View.CursorFrom;
 		cursorStart = controlledActor->GetCPUPos();
@@ -967,6 +968,14 @@ bool InstantInput::Check() {
 		update.Held[InputElements::INPUT_NEXT] = true;
 	}
 	expect("select-hold", PredictView(updates, heldForAWhile, msPerUpdate), ViewState::ActorSelect, 3, Switch::None, 3);
+	// Entered in the first pending update, the cursor still starts at the actor, not where the simulation's was left.
+	heldForAWhile.SelectHeldMS = 240;
+	PredictedView enteredAtOnce = PredictView(updates, heldForAWhile, msPerUpdate);
+	expect("select-hold-first-update", enteredAtOnce, ViewState::ActorSelect, 0, Switch::None, 0);
+	if (!enteredAtOnce.CursorEntered) {
+		std::cerr << "Instant input case select-hold-first-update: expected the cursor state to be entered, not kept." << std::endl;
+		allPassed = false;
+	}
 
 	SwitchStart selecting;
 	selecting.ViewState = ViewState::ActorSelect;
@@ -974,6 +983,10 @@ bool InstantInput::Check() {
 	updates = updatesOf(2);
 	updates[1].MousePressed[MouseButtons::MOUSE_LEFT] = true;
 	expect("select-finish", PredictView(updates, selecting, msPerUpdate), ViewState::Normal, 1, Switch::Marked, 0, 1);
+	if (PredictView(updates, selecting, msPerUpdate).CursorEntered) {
+		std::cerr << "Instant input case select-finish: expected the cursor state to be kept from the simulation's, not entered." << std::endl;
+		allPassed = false;
+	}
 
 	updates = updatesOf(2);
 	updates[1].MousePressed[MouseButtons::MOUSE_RIGHT] = true;

@@ -55,6 +55,7 @@ namespace RTE {
 		Switch SwitchTo = Switch::None; //!< The last switch.
 		std::vector<Switch> Switches; //!< Every switch, in order, as more than one tap can be pending.
 		int CursorFrom = -1; //!< The pending update a cursor state starts in, if it starts in one. 0 when it was already in one.
+		bool CursorEntered = false; //!< Whether the cursor state is entered in the pending updates, at CursorFrom, rather than kept from the simulation's.
 		int CursorUntil = -1; //!< The pending update a cursor state is left in, or -1 if it isn't.
 		std::vector<PredictedControls> Controls; //!< What Controller makes of each pending update.
 	};
