@@ -47,6 +47,11 @@ namespace RTE {
 		/// @return The kept turn if it is the actor it was worked out for and lockstep is on, else 0.
 		static float GetKeptTurn(int64_t uniqueID);
 
+		/// Gets how far a screen's view is shifted to look ahead along the aim the player has given, rather than the simulation's.
+		/// @param screenId The screen being drawn.
+		/// @return The shift for the local player's screen in a lockstep game, else zero.
+		static Vector GetCameraShift(int screenId);
+
 		/// Gets the largest turn kept since the last call, for the log.
 		/// @return The largest absolute turn in radians.
 		static float TakeLargestTurn();
@@ -88,6 +93,8 @@ namespace RTE {
 
 		static int64_t s_KeptUniqueID; //!< The unique ID of the actor the kept turn was worked out for. Only the ID is kept, as the actor can be gone by the next frame.
 		static float s_KeptTurn; //!< The turn worked out on the last drawn update.
+		static Vector s_CameraShift; //!< How far the local player's view is shifted, worked out with the kept turn.
+		static int s_CameraScreen; //!< The screen the camera shift is for, or -1 when there is none.
 		static float s_LargestTurn; //!< The largest absolute turn kept since TakeLargestTurn was last called.
 	};
 } // namespace RTE

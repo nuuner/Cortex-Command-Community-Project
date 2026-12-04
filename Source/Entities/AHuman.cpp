@@ -41,6 +41,7 @@ AHuman::~AHuman() {
 void AHuman::Clear() {
 	m_pHead = 0;
 	m_LookToAimRatio = 0.7F;
+	m_AimSight.Reset();
 	m_pJetpack = nullptr;
 	m_pFGArm = 0;
 	m_pBGArm = 0;
@@ -2533,6 +2534,7 @@ void AHuman::Update() {
 
 	// Rotate the aiming spot vector and add it to the view point
 	aimSight *= aimMatrix;
+	m_AimSight = aimSight;
 	m_ViewPoint = m_Pos.GetFloored() + aimSight;
 
 	// Add velocity also so the viewpoint moves ahead at high speeds

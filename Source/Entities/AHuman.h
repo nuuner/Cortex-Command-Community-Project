@@ -137,6 +137,10 @@ namespace RTE {
 		/// @return A pointer to the foreground Arm of this AHuman. Ownership is NOT transferred.
 		Arm* GetFGArm() const { return m_pFGArm; }
 
+		/// Gets how far the view looked ahead along the aim on the last update, for drawing.
+		/// @return The look-ahead from this AHuman's position.
+		const Vector& GetAimSight() const { return m_AimSight; }
+
 		/// Sets the foreground Arm for this AHuman.
 		/// @param newArm The new Arm to use.
 		void SetFGArm(Arm* newArm);
@@ -571,6 +575,7 @@ namespace RTE {
 		Attachable* m_pHead;
 		// Ratio at which the head's rotation follows the aim angle
 		float m_LookToAimRatio;
+		Vector m_AimSight; //!< How far the view looked ahead along the aim on the last update. Only drawing reads it, so it isn't saved, copied or hashed.
 		// Foreground arm.
 		Arm* m_pFGArm;
 		// Background arm.

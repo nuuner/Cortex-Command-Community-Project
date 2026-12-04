@@ -7,6 +7,7 @@
 #include "SceneMan.h"
 #include "SLTerrain.h"
 #include "NetLockstep.h"
+#include "InstantAim.h"
 
 using namespace RTE;
 
@@ -225,6 +226,8 @@ void CameraMan::Update(int screenId) {
 	offsetTarget.SetY(screen.ScrollTarget.GetY() - static_cast<float>(g_WindowMan.GetResY() / (g_FrameMan.GetHSplit() ? 4 : 2)));
 	// Take the occlusion of the screens into account so that the scroll target is still centered on the terrain-visible portion of the screen.
 	offsetTarget -= (screen.ScreenOcclusion / 2);
+	// In a lockstep game the local player's view looks ahead along the aim they have given, ahead of the simulation's, as their arms and gun are drawn.
+	offsetTarget += InstantAim::GetCameraShift(screenId);
 
 	Vector newOffset = screen.Offset;
 	if (offsetTarget.GetFloored() != screen.Offset.GetFloored()) {

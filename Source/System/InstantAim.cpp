@@ -21,6 +21,8 @@ using namespace RTE;
 int64_t InstantAim::s_KeptUniqueID = 0;
 float InstantAim::s_KeptTurn = 0;
 float InstantAim::s_LargestTurn = 0;
+Vector InstantAim::s_CameraShift;
+int InstantAim::s_CameraScreen = -1;
 thread_local std::array<InstantAim::TurnedArm, 2> InstantAim::t_TurnedArms;
 
 float InstantAim::GetTurn(float simAimAngle, const Vector& instantAim, bool hFlipped, float aimRange) {
@@ -71,11 +73,14 @@ bool InstantAim::CheckTurns() {
 void InstantAim::Prepare() {
 	s_KeptUniqueID = 0;
 	s_KeptTurn = 0;
-	if (!NetLockstep::IsActive() || !g_ActivityMan.GetActivity()) {
+	s_CameraShift.Reset();
+	s_CameraScreen = -1;
+	Activity* activity = g_ActivityMan.GetActivity();
+	if (!NetLockstep::IsActive() || !activity) {
 		return;
 	}
 	int player = NetLockstep::GetLocalPlayer();
-	AHuman* actor = dynamic_cast<AHuman*>(g_ActivityMan.GetActivity()->GetControlledActor(player));
+	AHuman* actor = dynamic_cast<AHuman*>(activity->GetControlledActor(player));
 	if (!actor) {
 		return;
 	}
@@ -89,6 +94,15 @@ void InstantAim::Prepare() {
 	s_KeptUniqueID = actor->GetUniqueID();
 	s_KeptTurn = GetTurn(actor->GetAimAngle(false), g_UInputMan.InstantAnalogAimValues(player), actor->IsHFlipped(), actor->GetAimRange());
 	s_LargestTurn = std::max(s_LargestTurn, std::abs(s_KeptTurn));
+	// The view looks ahead along the aim, so it turns with it. Not while the player is picking an actor or the like, when the view is elsewhere.
+	if (s_KeptTurn != 0 && activity->GetViewState(player) == Activity::ViewState::Normal) {
+		s_CameraShift = actor->GetAimSight().GetRadRotatedCopy(s_KeptTurn) - actor->GetAimSight();
+		s_CameraScreen = activity->ScreenOfPlayer(player);
+	}
+}
+
+Vector InstantAim::GetCameraShift(int screenId) {
+	return NetLockstep::IsActive() && screenId == s_CameraScreen ? s_CameraShift : Vector();
 }
 
 float InstantAim::GetKeptTurn(int64_t uniqueID) {
