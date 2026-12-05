@@ -2,6 +2,7 @@
 
 #include "Singleton.h"
 
+#include <algorithm>
 #include <deque>
 #include <chrono>
 
@@ -132,6 +133,10 @@ namespace RTE {
 		/// Resets the measured real and simulation times to 0.
 		void ResetTime();
 
+		/// Notes how long a simulation update took apart from waiting for another machine's input, which says whether a lockstep game has the time to make up a long frame.
+		/// @param workMS How long the update took, in milliseconds.
+		void NoteSimUpdateWork(double workMS) { m_SimUpdateWorkMS += 0.1 * (std::clamp(workMS, 0.0, 2.0 * GetDeltaTimeMS()) - m_SimUpdateWorkMS); }
+
 		/// Updates the simulation time to represent the current amount of simulation time passed from the start of the simulation up to the last update.
 		void UpdateSim();
 
@@ -160,6 +165,7 @@ namespace RTE {
 		long long m_WallTimeTicks; //!< The number of actual microseconds counted so far, which paces the simulation.
 		long long m_SimTimeTicks; //!< The number of simulation time ticks counted so far.
 		long long m_SimUpdateCount; //!< The number of whole simulation updates have been made since reset.
+		double m_SimUpdateWorkMS; //!< A running average of how long simulation updates take apart from waiting for another machine's input, in milliseconds.
 		long long m_SimAccumulator; //!< Simulation time accumulator keeps track of how much actual time has passed and is chunked into whole DeltaTime:s upon UpdateSim.
 
 		long long m_DeltaTime; //!< The fixed delta time chunk of the simulation update.

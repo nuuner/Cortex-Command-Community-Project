@@ -65,6 +65,10 @@ namespace RTE {
 		/// @param hitchMS How long each stall lasts, in milliseconds.
 		static void SetArtificialHitch(int hitchMS) { s_ArtificialHitchMS = std::max(0, hitchMS); }
 
+		/// Makes this machine slow: every update takes this much longer, as on a machine that can't keep up.
+		/// @param slowMS How much longer each update takes, in milliseconds.
+		static void SetArtificialSlowness(int slowMS) { s_ArtificialSlowMS = std::max(0, slowMS); }
+
 		/// Sets a lag spike: for a while, everything this machine sends is held back for longer, to try out how the input delay copes with one.
 		/// @param fromUpdate The simulation update the spike starts at.
 		/// @param extraMS How much longer everything is held back for during the spike, in milliseconds.
@@ -97,6 +101,10 @@ namespace RTE {
 		/// Takes how long this machine waited for the other one's input since this was last called, and, once, the time before the game got going. The clock doesn't make that time up, since the waits are what keep the two machines in step. Supposed to be called every frame.
 		/// @return The time waited, in seconds.
 		static double TakeWaitedSeconds();
+
+		/// Gets how long this machine waited for the other one's input in the latest update.
+		/// @return The time waited, in seconds.
+		static double GetLastUpdateWaitSeconds();
 
 		/// Gets whether the two machines were found to have diverged.
 		/// @return Whether the simulation states stopped matching.
@@ -217,6 +225,7 @@ namespace RTE {
 		static int s_ArtificialBandwidthKBps; //!< How many kilobytes this machine can send each second, or 0 for as many as it likes.
 		static int s_ArtificialJitterMS; //!< The most extra time each message this machine sends is held back for at random, in milliseconds.
 		static int s_ArtificialHitchMS; //!< How long this machine stalls for once a second, in milliseconds.
+		static int s_ArtificialSlowMS; //!< How much longer each update takes on this machine, in milliseconds.
 		static long long s_SpikeFromUpdate; //!< The simulation update the artificial lag spike starts at, or -1 for none.
 		static int s_SpikeExtraMS; //!< How much longer everything this machine sends is held back for during the lag spike, in milliseconds.
 		static int s_SpikeSeconds; //!< How long the lag spike lasts, in seconds.

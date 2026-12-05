@@ -60,6 +60,7 @@ int NetLockstep::s_ReceiveBufferBytes = 0;
 int NetLockstep::s_ArtificialBandwidthKBps = 0;
 int NetLockstep::s_ArtificialJitterMS = 0;
 int NetLockstep::s_ArtificialHitchMS = 0;
+int NetLockstep::s_ArtificialSlowMS = 0;
 long long NetLockstep::s_SpikeFromUpdate = -1;
 int NetLockstep::s_SpikeExtraMS = 0;
 int NetLockstep::s_SpikeSeconds = 0;
@@ -192,6 +193,9 @@ namespace {
 	double s_WaitedMS = 0.0; //!< How long this machine waited for the other one's input in all, since the first wait, in milliseconds.
 	double s_WaitedSinceTakenS = 0.0; //!< How long this machine waited for the other one's input since TakeWaitedSeconds last took it, in seconds.
 	Clock::time_point s_WaitedLastTaken; //!< When TakeWaitedSeconds was last called.
+	double s_LastUpdateWaitS = 0.0; //!< How long this machine waited for the other one's input in the latest update, in seconds.
+	bool s_NewFrame = false; //!< Whether a frame began since the last update, which TakeWaitedSeconds is called at the start of.
+	int s_FramesSinceTiming = 0; //!< How many frames had updates in them since the last timing line.
 	std::optional<Clock::time_point> s_WaitCountingStart; //!< When the first wait ended. That one is the other machine loading, so the waiting is counted from there.
 	std::optional<Clock::time_point> s_SpikeStartedAt; //!< When the artificial lag spike started, once it has.
 	constexpr std::chrono::milliseconds c_ArtificialLinkQueue(500); //!< How long what the artificially slow connection was given can wait to be sent before more of it is thrown away, as a router's buffer does.
@@ -583,7 +587,7 @@ void NetLockstep::Connect() {
 		});
 	}
 	s_Log << "Lockstep: connected, playing as player " << s_LocalPlayer + 1 << "." << std::endl;
-	s_Log << "Lockstep: input is delayed by " << s_InputDelay << " updates" << (s_InputDelayIsFixed ? "" : " to begin with") << ". What this machine sends is held back by " << s_ArtificialLatencyMS << " ms" << (s_ArtificialJitterMS > 0 ? std::format(" and up to {} ms more at random", s_ArtificialJitterMS) : "") << ", and " << s_ArtificialLossPercent << "% of it is thrown away." << (s_ArtificialHitchMS > 0 ? std::format(" It stalls for {} ms once a second.", s_ArtificialHitchMS) : "") << std::endl;
+	s_Log << "Lockstep: input is delayed by " << s_InputDelay << " updates" << (s_InputDelayIsFixed ? "" : " to begin with") << ". What this machine sends is held back by " << s_ArtificialLatencyMS << " ms" << (s_ArtificialJitterMS > 0 ? std::format(" and up to {} ms more at random", s_ArtificialJitterMS) : "") << ", and " << s_ArtificialLossPercent << "% of it is thrown away." << (s_ArtificialHitchMS > 0 ? std::format(" It stalls for {} ms once a second.", s_ArtificialHitchMS) : "") << (s_ArtificialSlowMS > 0 ? std::format(" Each update takes {} ms longer.", s_ArtificialSlowMS) : "") << std::endl;
 	if (s_SpikeFromUpdate >= 0) {
 		s_Log << std::format("Lockstep: from update {}, what this machine sends is held back by {} ms more for {} s.", s_SpikeFromUpdate, s_SpikeExtraMS, s_SpikeSeconds) << std::endl;
 	}
@@ -686,8 +690,13 @@ bool NetLockstep::IsPlaying() {
 	return s_Active && s_WaitCountingStart.has_value();
 }
 
+double NetLockstep::GetLastUpdateWaitSeconds() {
+	return s_LastUpdateWaitS;
+}
+
 double NetLockstep::TakeWaitedSeconds() {
 	s_WaitedLastTaken = Clock::now();
+	s_NewFrame = true;
 	return std::exchange(s_WaitedSinceTakenS, 0.0);
 }
 
@@ -700,8 +709,16 @@ void NetLockstep::BeginSimUpdate() {
 		return;
 	}
 	++s_SimUpdate;
+	s_LastUpdateWaitS = 0.0;
 	if (s_ArtificialHitchMS > 0 && s_SimUpdate % 60 == 0) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(s_ArtificialHitchMS));
+	}
+	if (s_ArtificialSlowMS > 0) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(s_ArtificialSlowMS));
+	}
+	if (s_NewFrame) {
+		++s_FramesSinceTiming;
+		s_NewFrame = false;
 	}
 	if (s_Epoch == 0 && s_SimUpdate == s_ForcedDesyncUpdate) {
 		// Using up a random number is enough to send this machine's simulation its own way. Hurting every actor a little makes for objects that are off as well, so that the correction has to recreate all of them, brains and the players' own actors included, as it did when testers' games crashed after one.
@@ -822,6 +839,7 @@ void NetLockstep::BeginSimUpdate() {
 		static Clock::time_point lastUpdateStart = waitStart;
 		static double longestIntervalMS = 0.0, longestWaitMS = 0.0, totalWaitMS = 0.0;
 		double waitMS = std::chrono::duration<double, std::milli>(Clock::now() - waitStart).count();
+		s_LastUpdateWaitS = waitMS / 1000.0;
 		if (s_WaitCountingStart) {
 			s_WaitedMS += waitMS;
 			s_WaitedSinceTakenS += waitMS / 1000.0;
@@ -841,8 +859,9 @@ void NetLockstep::BeginSimUpdate() {
 		totalWaitMS += waitMS;
 		lastUpdateStart = waitStart;
 		if (s_SimUpdate % 60 == 0) {
-			s_DetailLog << std::format("Lockstep timing: update {}, delay {} (allowance {}), worst ping {:.0f} ms, typical ping {:.0f} ms, margin {:.0f} ms, longest gap between updates {:.0f} ms, waited {:.0f} ms in all and {:.0f} ms at most.", s_SimUpdate, s_InputDelay, s_StallAllowance, s_PingSamplesMS.empty() ? 0.0 : *std::max_element(s_PingSamplesMS.begin(), s_PingSamplesMS.end()), InputDelayRule::GetTypicalPingMS(s_PingSamplesMS), InputDelayRule::GetMarginMS(s_PingSamplesMS, g_TimerMan.GetDeltaTimeMS()), longestIntervalMS, totalWaitMS, longestWaitMS) << std::endl;
+			s_DetailLog << std::format("Lockstep timing: update {}, delay {} (allowance {}), worst ping {:.0f} ms, typical ping {:.0f} ms, margin {:.0f} ms, longest gap between updates {:.0f} ms, {} frames, waited {:.0f} ms in all and {:.0f} ms at most.", s_SimUpdate, s_InputDelay, s_StallAllowance, s_PingSamplesMS.empty() ? 0.0 : *std::max_element(s_PingSamplesMS.begin(), s_PingSamplesMS.end()), InputDelayRule::GetTypicalPingMS(s_PingSamplesMS), InputDelayRule::GetMarginMS(s_PingSamplesMS, g_TimerMan.GetDeltaTimeMS()), longestIntervalMS, s_FramesSinceTiming, totalWaitMS, longestWaitMS) << std::endl;
 			longestIntervalMS = longestWaitMS = totalWaitMS = 0.0;
+			s_FramesSinceTiming = 0;
 		}
 	}
 	if (double waitedMS = std::chrono::duration<double, std::milli>(Clock::now() - waitStart).count(); waitedMS > g_TimerMan.GetDeltaTimeMS()) {

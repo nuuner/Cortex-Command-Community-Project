@@ -20,6 +20,7 @@ void TimerMan::Clear() {
 	m_SimTimeTicks = 0;
 	m_SimUpdateCount = 0;
 	m_SimAccumulator = 0;
+	m_SimUpdateWorkMS = 0.0;
 	m_DeltaTime = 0;
 	m_DeltaTimeS = 0.0F;
 	m_DeltaBuffer.clear();
@@ -102,7 +103,9 @@ void TimerMan::Update() {
 	long long timeIncrease = m_WallTimeTicks - prevTime;
 	RTEAssert(timeIncrease > 0, "It seems your CPU is giving bad timing data to the game, this is known to happen on some multi-core processors. This may be fixed by downloading the latest CPU drivers from AMD or Intel.");
 	double lockstepWaitedS = NetLockstep::TakeWaitedSeconds();
-	if (NetLockstep::IsPlaying()) {
+	// A machine whose updates take most of a frame can't make up anything, and trying would have it run several updates every frame, at a few frames a second.
+	bool makeUpLongFrames = NetLockstep::IsPlaying() && m_SimUpdateWorkMS < 0.5 * GetDeltaTimeMS();
+	if (makeUpLongFrames) {
 		// A lockstep machine that dropped the time of a long frame would fall behind the other one for good, and the other one would then wait for its input all game. The time spent waiting for the other one's input is what keeps the two in step, so that isn't made up.
 		timeIncrease = std::clamp(timeIncrease - static_cast<long long>(lockstepWaitedS * m_TicksPerSecond), 0LL, static_cast<long long>(c_LockstepRealToSimCap * m_TicksPerSecond));
 	} else {
@@ -119,7 +122,7 @@ void TimerMan::Update() {
 
 	// Make sure we don't get runaway behind schedule
 	long long maxAccumulator = m_DeltaTime + static_cast<long long>(m_DeltaTime * maxPossibleSimSpeed);
-	if (NetLockstep::IsPlaying()) {
+	if (makeUpLongFrames) {
 		// maxPossibleSimSpeed goes by the time between updates, which in real time lets only one update be made up.
 		maxAccumulator = std::max(maxAccumulator, static_cast<long long>(c_LockstepRealToSimCap * m_TicksPerSecond));
 	}

@@ -23,6 +23,7 @@
 #include <fstream>
 #include <filesystem>
 #include <deque>
+#include <chrono>
 #include <thread>
 #include <SDL3_image/SDL_image.h>
 
@@ -229,6 +230,8 @@ void HandleEarlyMainArgs(int argCount, char** argValue) {
 			NetLockstep::SetArtificialJitter(std::atoi(argValue[++i]));
 		} else if (!lastArg && currentArg == "-net-hitch") {
 			NetLockstep::SetArtificialHitch(std::atoi(argValue[++i]));
+		} else if (!lastArg && currentArg == "-net-slow") {
+			NetLockstep::SetArtificialSlowness(std::atoi(argValue[++i]));
 		} else if (i + 3 < argCount && currentArg == "-net-spike") {
 			long long fromUpdate = std::atoll(argValue[++i]);
 			int extraMS = std::atoi(argValue[++i]);
@@ -585,6 +588,7 @@ void RunGameLoop() {
 		// Simulation update, as many times as the fixed update step allows in the span since last frame draw.
 		while (g_TimerMan.TimeForSimUpdate()) {
 			ZoneScopedN("Simulation Update");
+			auto simUpdateStart = std::chrono::steady_clock::now();
 
 			serverUpdated = false;
 
@@ -637,6 +641,7 @@ void RunGameLoop() {
 
 			g_PerformanceMan.StopPerformanceMeasurement(PerformanceMan::SimTotal);
 			g_UInputMan.EndFrame();
+			g_TimerMan.NoteSimUpdateWork(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - simUpdateStart).count() - NetLockstep::GetLastUpdateWaitSeconds() * 1000.0);
 
 			if (s_SimUpdatesToQuitAfter >= 0 && g_TimerMan.GetSimUpdateCount() >= s_SimUpdatesToQuitAfter) {
 				System::SetQuit();
