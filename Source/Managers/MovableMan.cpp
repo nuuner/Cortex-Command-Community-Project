@@ -791,27 +791,54 @@ void MovableMan::DumpState(std::ostream& output) const {
 	}
 }
 
-std::string MovableMan::GetDumpLine(const MovableObject* movableObject) const {
+namespace {
 	// Floats are written as their bits too, since two that differ can still look the same as text.
-	auto bits = [](float value) { uint32_t result; std::memcpy(&result, &value, sizeof(result)); return result; };
-	std::string line = std::format("{} {} '{}' pos {} {} [{:08x} {:08x}] vel {} {} [{:08x} {:08x}] rot {} [{:08x}] angvel {} [{:08x}] flipped {}",
-	                               movableObject->GetUniqueID(), movableObject->GetClassName(), movableObject->GetPresetName(),
-	                               movableObject->GetPos().m_X, movableObject->GetPos().m_Y, bits(movableObject->GetPos().m_X), bits(movableObject->GetPos().m_Y),
-	                               movableObject->GetVel().m_X, movableObject->GetVel().m_Y, bits(movableObject->GetVel().m_X), bits(movableObject->GetVel().m_Y),
-	                               movableObject->GetRotAngle(), bits(movableObject->GetRotAngle()), movableObject->GetAngularVel(), bits(movableObject->GetAngularVel()), movableObject->IsHFlipped());
-	if (const Actor* actor = dynamic_cast<const Actor*>(movableObject)) {
-		line += std::format(" team {} status {} health {} [{:08x}] aim {} [{:08x}] ai {}", actor->GetTeam(), static_cast<int>(actor->GetStatus()), actor->GetHealth(), bits(actor->GetHealth()),
-		                    actor->GetAimAngle(false), bits(actor->GetAimAngle(false)), actor->GetAIMode());
+	uint32_t FloatBits(float value) {
+		uint32_t result;
+		std::memcpy(&result, &value, sizeof(result));
+		return result;
 	}
-	return line;
+
+	/// Makes the part of a dump line that every MO has.
+	std::string FormatMODumpLine(int64_t uniqueID, std::string_view className, std::string_view presetName, const Vector& pos, const Vector& vel, float rotAngle, float angularVel, bool hFlipped) {
+		return std::format("{} {} '{}' pos {} {} [{:08x} {:08x}] vel {} {} [{:08x} {:08x}] rot {} [{:08x}] angvel {} [{:08x}] flipped {}",
+		                   uniqueID, className, presetName, pos.m_X, pos.m_Y, FloatBits(pos.m_X), FloatBits(pos.m_Y), vel.m_X, vel.m_Y, FloatBits(vel.m_X), FloatBits(vel.m_Y),
+		                   rotAngle, FloatBits(rotAngle), angularVel, FloatBits(angularVel), hFlipped);
+	}
+
+	MovableMan::ActorDumpValues GetActorDumpValues(const Actor* actor) {
+		return {actor->GetUniqueID(), actor->GetClassName(), actor->GetPresetName(), actor->GetPos(), actor->GetVel(), actor->GetRotAngle(), actor->GetAngularVel(), actor->IsHFlipped(),
+		        actor->GetTeam(), static_cast<int>(actor->GetStatus()), actor->GetHealth(), actor->GetAimAngle(false), actor->GetAIMode()};
+	}
+} // namespace
+
+std::string MovableMan::GetDumpLine(const MovableObject* movableObject) const {
+	if (const Actor* actor = dynamic_cast<const Actor*>(movableObject)) {
+		return FormatDumpLine(::GetActorDumpValues(actor));
+	}
+	return FormatMODumpLine(movableObject->GetUniqueID(), movableObject->GetClassName(), movableObject->GetPresetName(), movableObject->GetPos(), movableObject->GetVel(), movableObject->GetRotAngle(), movableObject->GetAngularVel(), movableObject->IsHFlipped());
 }
 
-void MovableMan::DumpActors(std::ostream& output, std::string_view linePrefix) const {
+std::string MovableMan::FormatDumpLine(const ActorDumpValues& values) {
+	return FormatMODumpLine(values.UniqueID, values.ClassName, values.PresetName, values.Pos, values.Vel, values.RotAngle, values.AngularVel, values.HFlipped) +
+	       std::format(" team {} status {} health {} [{:08x}] aim {} [{:08x}] ai {}", values.Team, values.Status, values.Health, FloatBits(values.Health), values.AimAngle, FloatBits(values.AimAngle), values.AIMode);
+}
+
+std::vector<MovableMan::ActorDumpValues> MovableMan::GetActorDumpValues() const {
 	std::vector<const Actor*> actors(m_Actors.begin(), m_Actors.end());
 	actors.insert(actors.end(), m_AddedActors.begin(), m_AddedActors.end());
 	std::sort(actors.begin(), actors.end(), [](const Actor* first, const Actor* second) { return first->GetUniqueID() < second->GetUniqueID(); });
+	std::vector<ActorDumpValues> values;
+	values.reserve(actors.size());
 	for (const Actor* actor: actors) {
-		output << linePrefix << GetDumpLine(actor) << "\n";
+		values.push_back(::GetActorDumpValues(actor));
+	}
+	return values;
+}
+
+void MovableMan::DumpActors(std::ostream& output, std::string_view linePrefix) const {
+	for (const ActorDumpValues& values: GetActorDumpValues()) {
+		output << linePrefix << FormatDumpLine(values) << "\n";
 	}
 }
 

@@ -285,6 +285,32 @@ namespace RTE {
 		/// @param linePrefix What to start each line with.
 		void DumpActors(std::ostream& output, std::string_view linePrefix) const;
 
+		/// What the dump line of an Actor tells, kept as values so that the line only has to be made if it gets written.
+		struct ActorDumpValues {
+			int64_t UniqueID;
+			std::string ClassName;
+			std::string PresetName;
+			Vector Pos;
+			Vector Vel;
+			float RotAngle;
+			float AngularVel;
+			bool HFlipped;
+			int Team;
+			int Status;
+			float Health;
+			float AimAngle;
+			int AIMode;
+		};
+
+		/// Gets what the dump line of every Actor tells, in the order of their unique IDs.
+		/// @return The values, one per Actor.
+		std::vector<ActorDumpValues> GetActorDumpValues() const;
+
+		/// Makes the dump line of an Actor, without its line break, the same as GetDumpLine does.
+		/// @param values What GetActorDumpValues got for the Actor.
+		/// @return The line.
+		static std::string FormatDumpLine(const ActorDumpValues& values);
+
 		/// Gets the unique IDs of the MOs of a digest that are wanted.
 		/// @param digest What a machine wrote with WriteSyncDigest.
 		/// @param wanted Which of the digest's MOs, in its order.

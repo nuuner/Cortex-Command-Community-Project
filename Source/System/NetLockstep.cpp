@@ -82,7 +82,7 @@ namespace {
 
 	constexpr size_t c_MaxMessageSize = 7000; //!< How long a message's input can get before the rest is left for the next one, in bytes. Each message starts over from what the other machine last confirmed, so this has to hold all the input of a round trip at high ping, while the whole message stays under the 9 KB that a Mac can send.
 	constexpr int c_PlayerCount = 2; //!< How many machines, and so players, there are.
-	constexpr long long c_HashInterval = 30; //!< How many simulation updates there are between the state hashes that get compared.
+	constexpr long long c_HashInterval = 1; //!< How many simulation updates there are between the state hashes that get compared. Every one, so that a desync names the update it started at, not one up to a second later.
 	constexpr size_t c_ResentHashCount = 3; //!< How many of the latest state hashes each message repeats.
 	constexpr long long c_StallNoticeInterval = 30; //!< The fewest simulation updates there are between this machine's notices to the other one that it waited for its input.
 	constexpr long long c_StartSettleUpdates = 60; //!< How many simulation updates at the start of a game the waits aren't told to the other machine for, since the machines are still falling into step then.
@@ -173,6 +173,7 @@ namespace {
 		std::vector<uint32_t> LuaRandomNumbers;
 		std::array<float, Activity::MaxTeamCount> Gold{};
 		int ActivityState = 0;
+		std::vector<MovableMan::ActorDumpValues> Actors; //!< Written out if this is the hash a desync is found at, so the two machines' logs tell which Actors differed then.
 	};
 	std::map<long long, StateHashParts> s_StateHashParts; //!< What this machine's state hashes that haven't been compared yet were made from, and more of the state at the time. The two machines' logs tell which of those stopped matching.
 	std::deque<std::pair<long long, uint64_t>> s_LatestStateHashes; //!< The latest state hashes of this machine, which each message repeats.
@@ -281,6 +282,7 @@ namespace {
 				}
 				parts->ActivityState = activity->GetActivityState();
 			}
+			parts->Actors = g_MovableMan.GetActorDumpValues();
 		}
 		hasher.Add(nextRandomNumber);
 		return hasher.GetHash();
@@ -575,6 +577,8 @@ void NetLockstep::Connect() {
 	s_LastHeardFrom = Clock::now();
 
 	s_Active = true;
+	// A game started from the command line has no first epoch to start keeping the history at.
+	DeterminismChecker::KeepHistory(true);
 	if (HoldsBackMessages()) {
 		s_SenderThreadRunning = true;
 		s_SenderThread = std::thread([]() {
@@ -779,6 +783,8 @@ void NetLockstep::BeginSimUpdate() {
 		s_InputLines[s_LocalPlayer][inputUpdate].emplace_back(std::move(line));
 	}
 
+	// The checkpoints from here on are made during this update, after its hash.
+	DeterminismChecker::StartHistoryUpdate(s_SimUpdate);
 	if (s_SimUpdate % c_HashInterval == 0) {
 		uint64_t stateHash = GetStateHash(&s_StateHashParts[s_SimUpdate]);
 		s_StateHashes[s_LocalPlayer][s_SimUpdate] = stateHash;
@@ -1168,6 +1174,7 @@ void NetLockstep::Stop() {
 	if (!s_Active) {
 		return;
 	}
+	DeterminismChecker::KeepHistory(false);
 	// The thread has to be joined whether or not there is still a connection, or the program can't exit properly.
 	if (s_SenderThread.joinable()) {
 		s_SenderThreadRunning = false;
@@ -1604,6 +1611,8 @@ void NetLockstep::ForgetStateHashes() {
 	s_StateHashParts.clear();
 	s_LatestStateHashes.clear();
 	s_LastComparedHashUpdate = s_SimUpdate;
+	// What was kept of the updates before is no use to compare with the other machine's from here on.
+	DeterminismChecker::KeepHistory(true);
 }
 
 void NetLockstep::StartEpoch(int epoch) {
@@ -2145,6 +2154,16 @@ void NetLockstep::CompareStateHashes(long long simUpdate) {
 		++s_MatchedHashCount;
 	} else if (!s_Desynced && !s_CorrectionIsWanted) {
 		s_Log << std::format("Lockstep: DESYNC! The machines stopped matching by update {}. This one has {:016x} ({}), the other one has {:016x}.", simUpdate, localHash->second, DescribeStateHashParts(s_StateHashParts[simUpdate]), remoteHash->second) << std::endl;
+		// The hash is taken as an update starts, so the state stopped matching during the update before. Its checkpoints tell at which step, and the Actors as they were at the hash tell which of them differed.
+		if (!DeterminismChecker::WriteHistory(s_DetailLog, simUpdate - 1, std::format("Lockstep checkpoint at update {}: ", simUpdate - 1))) {
+			s_DetailLog << std::format("Lockstep: the checkpoints of update {} are no longer kept.\n", simUpdate - 1);
+		}
+		const std::vector<MovableMan::ActorDumpValues>& actors = s_StateHashParts[simUpdate].Actors;
+		s_DetailLog << std::format("Lockstep dump at update {}: {} actors.\n", simUpdate, actors.size());
+		for (const MovableMan::ActorDumpValues& actor: actors) {
+			s_DetailLog << "Lockstep actor: " << MovableMan::FormatDumpLine(actor) << "\n";
+		}
+		s_DetailLog.flush();
 		s_CorrectionIsWanted = true;
 	}
 	// Hashes get repeated, and ones from before this update could still turn up, so those are done with as well.
