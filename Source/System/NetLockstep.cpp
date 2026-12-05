@@ -1037,7 +1037,7 @@ bool NetLockstep::MeetAtStart() {
 	Clock::time_point lastWaitDraw{};
 	Clock::time_point lastProgressLog = waitStart;
 	Clock::time_point lastPing{};
-	std::optional<Clock::time_point> firstSampleAt;
+	std::optional<Clock::time_point> firstAnswerAt;
 	std::optional<Clock::time_point> startAt;
 	bool startedOnInput = false;
 	s_MeetingAtStart = true;
@@ -1052,11 +1052,12 @@ bool NetLockstep::MeetAtStart() {
 		}
 		NetSocket::WaitToReceive(s_Socket, 1);
 		Receive();
-		if (!firstSampleAt && !s_PingSamplesMS.empty()) {
-			firstSampleAt = Clock::now();
+		// Timed from the first answer rather than the first measurement, so a connection too slow to measure still starts.
+		if (!firstAnswerAt && s_FirstStartAnswerUS >= 0) {
+			firstAnswerAt = Clock::now();
 		}
 		if (s_LocalPlayer == 0) {
-			if (!startAt && firstSampleAt && (s_PingSamplesMS.size() >= c_StartPingCount || Clock::now() - *firstSampleAt > std::chrono::milliseconds(c_StartPingTimeoutMS))) {
+			if (!startAt && firstAnswerAt && (s_PingSamplesMS.size() >= c_StartPingCount || Clock::now() - *firstAnswerAt > std::chrono::milliseconds(c_StartPingTimeoutMS))) {
 				// It is sent more than once, since the other machine would otherwise only start once this one's input gets there.
 				for (int repeat = 0; repeat < 3; ++repeat) {
 					SendToPeer(std::format("{} s\n", s_SimUpdate));
@@ -1570,6 +1571,8 @@ void NetLockstep::StartEpoch(int epoch) {
 	s_LeaveInputUpdateOpen = false;
 	s_LastStallAllowanceChange = 0;
 	s_LastStallNotice = 0;
+	// The delay carries on, but when it last changed was counted in the old updates.
+	s_InputDelayRule.Reset();
 }
 
 bool NetLockstep::CorrectOtherMachine() {
