@@ -1,6 +1,7 @@
 #include "SecurityCheck.h"
 
 #include "UntrustedInput.h"
+#include "RebuildPacket.h"
 #include "Constants.h"
 #include "MovableObject.h"
 #include "PresetMan.h"
@@ -113,7 +114,8 @@ bool SecurityCheck::Run() {
 	// Every check runs, so that all failing cases are printed.
 	bool untrustedInputPassed = UntrustedInput::Check();
 	bool strictReadingPassed = CheckStrictReading();
-	bool allPassed = untrustedInputPassed && strictReadingPassed;
+	bool rebuildPacketPassed = RebuildPacket::Check();
+	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed;
 	if (allPassed) {
 		std::cerr << "Security check passed." << std::endl;
 	}

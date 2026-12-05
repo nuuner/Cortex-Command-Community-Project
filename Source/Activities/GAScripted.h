@@ -87,6 +87,14 @@ namespace RTE {
 		/// @return A string with the friendly-formatted Lua type name of this object.
 		const std::string& GetLuaClassName() const { return m_LuaClassName; }
 
+		/// Gets the path of the script that defines this' Lua class.
+		/// @return The path.
+		const std::string& GetScriptPath() const { return m_ScriptPath; }
+
+		/// Sets the path of the script that defines this' Lua class.
+		/// @param scriptPath The path.
+		void SetScriptPath(const std::string& scriptPath) { m_ScriptPath = scriptPath; }
+
 		/// Sets the class name of the Lua-derived class defined in this' script. This is for testing what the other machine does with a bad one.
 		/// @param luaClassName The class name.
 		void SetLuaClassName(const std::string& luaClassName) { m_LuaClassName = luaClassName; }

@@ -24,6 +24,8 @@
 #include "UInputMan.h"
 #include "RTETools.h"
 #include "System.h"
+#include "RebuildPacket.h"
+#include "SceneLayer.h"
 #include "Base64/base64.h"
 
 #include <algorithm>
@@ -97,6 +99,8 @@ namespace {
 
 	constexpr size_t c_BlobPartSize = 1000; //!< How much of something big each message carries, in bytes.
 	constexpr size_t c_MaxBlobSize = 64 * 1024 * 1024; //!< The biggest thing that the other machine is believed about, in bytes.
+	constexpr size_t c_MaxRebuildTextSize = 8 * 1024 * 1024; //!< The longest game text that a rebuild is taken with, in bytes. The biggest seen was 313 KB, 15 s into Bunker Breach; a long game holds more objects.
+	const std::string c_ReloadSaveName = "LockstepReload"; //!< The name that the game a rebuild is made from is written and launched under. Nothing is written to disk under it.
 	constexpr double c_FirstBlobPartsPerSecond = 4000.0; //!< How many parts of something big get sent each second to begin with.
 	constexpr double c_MinBlobPartsPerSecond = 250.0; //!< How few parts of something big get sent each second at the least, however few get through.
 	constexpr double c_MaxBlobPartsPerSecond = 16000.0; //!< How many parts of something big get sent each second at the most.
@@ -205,16 +209,6 @@ namespace {
 	std::thread s_SenderThread; //!< Sends what is being held back when its time comes, so that the artificial latency doesn't also wait for the next simulation update.
 	std::atomic<bool> s_SenderThreadRunning = false; //!< Whether the sender thread is to keep going.
 	std::mt19937_64 s_LocalRandom{std::random_device{}()}; //!< Random numbers for what has nothing to do with the simulation: which messages the artificial loss throws away, and new seeds for the simulation's random numbers.
-
-	/// Gets the name of the save that the machines get rebuilt from. Each running game has its own, since several can be running from the same folder.
-	// shortcut: the host's game is passed along as a saved game, written to a file on both ends, since that is the only form the game can be rebuilt from. Give it a form of its own that stays in memory and leaves nothing out.
-	std::string GetReloadSaveName() {
-		return std::format("LockstepReload{}_{}", NetLockstep::GetLocalPlayer() + 1, getpid());
-	}
-
-	std::string GetReloadSavePath() {
-		return g_PresetMan.GetFullModulePath(c_UserScriptedSavesModuleName) + "/" + GetReloadSaveName() + ".ccsave";
-	}
 
 	/// Adds a value to the end of something to send, as its bytes.
 	template <typename ValueType>
@@ -1802,11 +1796,9 @@ bool NetLockstep::CorrectOtherMachine() {
 	if (attackedActivity) {
 		attackedActivity->SetLuaClassName("Atk = 1; " + AttackLines() + "; Atk");
 	}
-	bool saved = s_Epoch < c_MaxReloadCount && g_ActivityMan.SaveCurrentGame(GetReloadSaveName());
-	// The save gets written in the background, and has to be all there before it can be read back.
-	if (saved && g_ActivityMan.GetSaveGameTask().valid()) {
-		g_ActivityMan.GetSaveGameTask().wait();
-	}
+	std::string gameText;
+	std::vector<SceneLayerInfo> sceneLayers;
+	bool saved = s_Epoch < c_MaxReloadCount && g_ActivityMan.WriteCurrentGame(c_ReloadSaveName, gameText, sceneLayers);
 	if (attackedActivity) {
 		attackedActivity->SetLuaClassName(realClassName);
 		s_Log << std::format("Lockstep attack: sent {} at update {}.", s_Attack, s_SimUpdate) << std::endl;
@@ -1814,20 +1806,21 @@ bool NetLockstep::CorrectOtherMachine() {
 	if (!saved) {
 		return false;
 	}
+	std::vector<RebuildPacket::Layer> layers = RebuildPacket::FromSceneLayers(sceneLayers);
+	size_t terrainSize = 0;
+	for (const RebuildPacket::Layer& layer: layers) {
+		terrainSize += layer.pixels.size();
+	}
+	std::string packed = RebuildPacket::Pack(gameText, layers);
 	std::string reload(1, c_ReloadBlob);
 	AppendValue(reload, s_SimUpdate);
-	{
-		std::ifstream saveFile(GetReloadSavePath(), std::ios::binary);
-		reload.append(std::istreambuf_iterator<char>(saveFile), std::istreambuf_iterator<char>());
-	}
+	reload += packed;
 	long long correctedUpdate = s_SimUpdate;
-	s_Log << std::format("Lockstep: rebuilding both games from this one at update {}, sending {} KB.", correctedUpdate, reload.size() / 1024) << std::endl;
-	if (reload.size() <= 1 + sizeof(s_SimUpdate) || !SendBlob(reload)) {
-		// The game won't be rebuilt from it, which is what would have removed it.
-		std::remove(GetReloadSavePath().c_str());
+	s_Log << std::format("Lockstep: rebuilding both games from this one at update {}, sending {} KB, {} KB of text and {} KB of terrain before packing.", correctedUpdate, reload.size() / 1024, gameText.size() / 1024, terrainSize / 1024) << std::endl;
+	if (packed.empty() || !SendBlob(reload)) {
 		return false;
 	}
-	if (!RebuildGame()) {
+	if (!RebuildGame(packed)) {
 		return false;
 	}
 	s_Log << std::format("Lockstep: rebuilt both games from this one at update {}, in {:.0f} ms.", correctedUpdate, std::chrono::duration<double, std::milli>(Clock::now() - correctionStart).count()) << std::endl;
@@ -1845,12 +1838,9 @@ bool NetLockstep::UseReceivedBlob() {
 
 	if (kind == c_ReloadBlob) {
 		DumpActorsForCorrection();
-		{
-			std::ofstream saveFile(GetReloadSavePath(), std::ios::binary | std::ios::trunc);
-			saveFile.write(blob.data(), static_cast<std::streamsize>(blob.size()));
-		}
+		std::string packed(blob);
 		s_ReceivedBlob.clear();
-		if (!RebuildGame()) {
+		if (!RebuildGame(packed)) {
 			s_Desynced = true;
 			EndGame("The two games stopped matching.");
 		} else {
@@ -1953,16 +1943,29 @@ bool NetLockstep::UseReceivedBlob() {
 	return false;
 }
 
-bool NetLockstep::RebuildGame() {
+bool NetLockstep::RebuildGame(std::string_view packed) {
 	int epoch = s_Epoch + 1;
+	// Only the layers this machine's scene has are taken, at the sizes it has them, so the host's game can't make this machine allocate more than that.
+	std::vector<RebuildPacket::Layer> expected;
+	if (const Scene* scene = g_SceneMan.GetScene()) {
+		for (const SceneLayerInfo& info: scene->GetCopiedSceneLayerBitmaps()) {
+			expected.push_back({info.name, info.bitmap->w, info.bitmap->h, {}});
+		}
+	}
+	std::string gameText;
+	std::vector<RebuildPacket::Layer> layers;
+	std::string failure = "it didn't unpack";
+	bool unpacked = RebuildPacket::Unpack(packed, expected, c_MaxRebuildTextSize, gameText, layers);
 	// Everything that the simulation goes by and that isn't in the save has to end up the same on both machines: how much time has passed, which unique IDs get handed out next, and the random numbers.
 	// Each rebuild hands out unique IDs from a range of its own, so that none of them can be one that an object from before still has.
 	static_assert((int64_t(c_MaxReloadCount) + 1) << 32 < int64_t(1) << MovableObject::c_UniqueIDCountBits, "The last rebuild has to have unique IDs left to hand out.");
 	g_TimerMan.ResetTime();
 	MovableObject::SetUniqueIDCounters(std::vector<int64_t>(MovableObject::GetUniqueIDCounters().size(), static_cast<int64_t>(epoch) << 32));
 	SeedSimRandomGenerators(static_cast<uint64_t>(epoch));
-	bool loaded = g_ActivityMan.LoadAndLaunchGame(GetReloadSaveName());
-	std::remove(GetReloadSavePath().c_str());
+	bool loaded = unpacked && g_ActivityMan.LaunchGameFromMemory(c_ReloadSaveName, gameText, RebuildPacket::ToSceneLayers(std::move(layers)), true, failure);
+	if (!loaded) {
+		s_Log << std::format("Lockstep: couldn't read the host's game: {}.", failure) << std::endl;
+	}
 	StartEpoch(epoch);
 	DeterminismCheck("Lockstep correction", epoch);
 	return loaded;

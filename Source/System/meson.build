@@ -28,6 +28,7 @@ sources += files(
 'InputDelayRule.cpp',
 'UntrustedInput.cpp',
 'SecurityCheck.cpp',
+'RebuildPacket.cpp',
 'InstantInput.cpp',
 'InputMapping.cpp',
 'PathFinder.cpp',

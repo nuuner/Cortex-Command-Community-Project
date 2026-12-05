@@ -290,8 +290,9 @@ namespace RTE {
 		static bool UseReceivedBlob();
 
 		/// Rebuilds this machine's game from the host's, which both machines do at the start of the same simulation update. The simulation updates are counted over from there.
+		/// @param packed The host's game, as RebuildPacket packs it.
 		/// @return Whether that worked.
-		static bool RebuildGame();
+		static bool RebuildGame(std::string_view packed);
 
 		/// Starts counting the simulation updates over, forgetting all input and hashes from before.
 		/// @param epoch Which time this is.
