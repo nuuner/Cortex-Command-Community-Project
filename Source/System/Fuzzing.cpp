@@ -149,6 +149,18 @@ namespace {
 		}
 	}
 
+	/// Puts an argument in quotes, if it needs them, for the shell that libFuzzer's -fork runs its jobs through.
+	std::string ShellQuoted(const std::string& arg) {
+		if (!arg.empty() && arg.find_first_of(" \t'\"\\$`*?[]{}()<>|&;#~!") == std::string::npos) {
+			return arg;
+		}
+		std::string quoted = "'";
+		for (char character: arg) {
+			quoted += character == '\'' ? std::string("'\\''") : std::string(1, character);
+		}
+		return quoted + "'";
+	}
+
 	/// The master Lua state, with LiteralParser.Parse as a global.
 	lua_State* LiteralParserState() {
 		static lua_State* state = [] {
@@ -281,14 +293,19 @@ int Fuzzing::FuzzOrReplayEach() {
 		std::signal(signalNumber, SIG_DFL);
 	}
 	static std::string ignoreRest = "-ignore_remaining_args=1";
-	std::vector<char*> argv{s_Command.empty() ? const_cast<char*>("CortexCommand") : s_Command[0].data()};
+	// libFuzzer pastes these together into the command its jobs run with, without quoting them.
+	static std::vector<std::string> quotedCommand;
+	for (const std::string& arg: s_Command) {
+		quotedCommand.push_back(ShellQuoted(arg));
+	}
+	std::vector<char*> argv{quotedCommand.empty() ? const_cast<char*>("CortexCommand") : quotedCommand[0].data()};
 	for (std::string& arg: s_Args) {
 		argv.push_back(arg.data());
 	}
 	// libFuzzer leaves what follows this alone, and passes it on to the jobs that -fork starts, so they start the game the same way.
 	argv.push_back(ignoreRest.data());
-	for (size_t arg = 1; arg < s_Command.size(); ++arg) {
-		argv.push_back(s_Command[arg].data());
+	for (size_t arg = 1; arg < quotedCommand.size(); ++arg) {
+		argv.push_back(quotedCommand[arg].data());
 	}
 	int argc = static_cast<int>(argv.size());
 	argv.push_back(nullptr);
