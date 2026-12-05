@@ -82,6 +82,9 @@ namespace {
 	constexpr size_t c_RepeatedStallCount = 3; //!< How many times the other machine has to say that it waited within that many updates for the input delay to get longer. It says so once every c_StallNoticeInterval updates at most.
 	constexpr long long c_MaxStallAllowance = 2; //!< The most simulation updates of input delay that the other machine can ask to have added.
 	constexpr long long c_MaxUpdatesAhead = 120; //!< How many simulation updates ahead of this machine the other one is believed about.
+	constexpr int c_StartPingIntervalMS = 100; //!< How long there is between measurements of the ping while the machines wait for each other at the start, in milliseconds.
+	constexpr size_t c_StartPingCount = 5; //!< How many measurements of the ping the host waits for at the start before it says when to begin.
+	constexpr int c_StartPingTimeoutMS = 2000; //!< How long after the first measurement at the start the host begins with fewer, when some got lost, in milliseconds.
 	constexpr int c_ResendIntervalMS = 20; //!< How long to wait for the other machine's input before repeating what this machine last sent, in case that got lost.
 	constexpr int c_WaitTimeoutS = 120; //!< How long to wait for the other machine's first input before giving up on it. It has to cover the other machine loading the game.
 	constexpr int c_SilenceTimeoutS = 10; //!< How long the other machine can go without being heard from, once it has been, before it is taken to be gone.
@@ -172,6 +175,9 @@ namespace {
 	long long s_LastStallNotice = 0; //!< The simulation update that this machine last told the other one that it had to wait in.
 	std::deque<double> s_PingSamplesMS; //!< The latest measurements of how long a message takes to get to the other machine and back, in milliseconds.
 	InputDelayRule s_InputDelayRule; //!< Decides the input delay from the measurements.
+	bool s_MeetingAtStart = false; //!< Whether the machines are measuring the ping while they wait for each other at the start of the game.
+	long long s_FirstStartAnswerUS = -1; //!< When the first answer to a measurement at the start came, by GetClockUS, or -1. Measurements sent before then waited for the other machine to load, and are left out.
+	bool s_StartLineReceived = false; //!< Whether the host said to send the first input.
 
 	long long s_StalledUpdateCount = 0; //!< How many simulation updates had to wait for the other machine's input.
 	double s_StalledMS = 0; //!< How long simulation updates have waited for the other machine's input in total, in milliseconds.
@@ -716,6 +722,9 @@ void NetLockstep::BeginSimUpdate() {
 		}
 	}
 
+	if (s_SimUpdate == 1 && s_Epoch == 0 && !MeetAtStart()) {
+		return;
+	}
 	std::string extraLines = AdaptInputDelay();
 	if (s_LocalPlayer != 0 && s_CorrectionIsWanted) {
 		// Only the host can do something about the machines not matching, so the other one keeps asking it to.
@@ -772,43 +781,8 @@ void NetLockstep::BeginSimUpdate() {
 	Clock::time_point lastWaitDraw{};
 	Clock::time_point lastProgressLog = waitStart;
 	while (s_RemoteCompleteThrough < s_SimUpdate && !s_Desynced) {
-		if (IsTimeToLogProgress(lastProgressLog)) {
-			std::string receiving = s_IncomingBlobID != 0 && s_BlobPartsLeft > 0 ? std::format(", receiving {} of {} parts of the host's game", s_BlobPartsDone.size() - s_BlobPartsLeft, s_BlobPartsDone.size()) : "";
-			s_Log << std::format("Lockstep: still waiting for {}'s input for update {} after {:.0f} s, last heard from {:.0f} s ago{}.", s_PeerName, s_SimUpdate, SecondsSince(waitStart), SecondsSince(s_LastHeardFrom), receiving) << std::endl;
-		}
-		// The other machine can't be heard from while it loads the game, which is why it gets longer before it has been.
-		bool isLoading = s_RemoteCompleteThrough <= 0;
-		int limitS = isLoading ? c_WaitTimeoutS : c_SilenceTimeoutS;
-		auto silentFor = Clock::now() - std::max(waitStart, s_LastHeardFrom);
-		if (s_PeerIsGone || silentFor > std::chrono::seconds(limitS)) {
-			s_Log << "Lockstep: the other player is gone, ending at update " << s_SimUpdate << "." << std::endl;
-			std::string reason = s_PeerIsGone ? StartOfSentence(s_PeerName) + " left the game." : "Lost the connection to " + s_PeerName + ".";
-			s_PeerIsGone = true;
-			s_WaitText.clear();
-			EndGame(reason);
+		if (!KeepWaiting(waitStart, lastWaitDraw, lastProgressLog)) {
 			return;
-		}
-		// A wait that the player gets to notice says who it is for and how long it can go on for, and the window is kept alive through it.
-		if (Clock::now() - waitStart > std::chrono::seconds(1) && Clock::now() - lastWaitDraw > std::chrono::milliseconds(50)) {
-			lastWaitDraw = Clock::now();
-			if (s_IncomingBlobID != 0 && s_BlobPartsLeft > 0) {
-				// The host's game can take a while to come in, and it keeps coming in until it has, so how much of it has is what the player gets told.
-				s_WaitText = std::format("Getting {}'s game: {}%\nPress [Esc] to leave the game", s_PeerName, 100 * (s_BlobPartsDone.size() - s_BlobPartsLeft) / s_BlobPartsDone.size());
-			} else {
-				s_WaitText = std::format("Waiting for {}{}... {}\nPress [Esc] to leave the game", s_PeerName, isLoading ? " to load" : "", limitS - std::chrono::duration_cast<std::chrono::seconds>(silentFor).count());
-			}
-			if (s_WaitCallback) {
-				s_WaitCallback();
-			}
-			if (System::IsSetToQuit()) {
-				s_WaitText.clear();
-				return;
-			}
-			if (s_LeaveIsWanted) {
-				s_WaitText.clear();
-				EndGame("You left the game.");
-				return;
-			}
 		}
 		// Both machines could be waiting on a message of the other's that got lost, so what the other one may be missing is sent again every so often.
 		if (Clock::now() - lastSend > std::chrono::milliseconds(c_ResendIntervalMS)) {
@@ -1013,6 +987,114 @@ std::vector<std::pair<std::optional<int>, std::optional<int>>> NetLockstep::GetP
 	return motions;
 }
 
+bool NetLockstep::KeepWaiting(Clock::time_point waitStart, Clock::time_point& lastWaitDraw, Clock::time_point& lastProgressLog) {
+	if (IsTimeToLogProgress(lastProgressLog)) {
+		std::string receiving = s_IncomingBlobID != 0 && s_BlobPartsLeft > 0 ? std::format(", receiving {} of {} parts of the host's game", s_BlobPartsDone.size() - s_BlobPartsLeft, s_BlobPartsDone.size()) : "";
+		s_Log << std::format("Lockstep: still waiting for {}'s input for update {} after {:.0f} s, last heard from {:.0f} s ago{}.", s_PeerName, s_SimUpdate, SecondsSince(waitStart), SecondsSince(s_LastHeardFrom), receiving) << std::endl;
+	}
+	// The other machine can't be heard from while it loads the game, which is why it gets longer before it has been.
+	bool isLoading = s_RemoteCompleteThrough <= 0;
+	int limitS = isLoading ? c_WaitTimeoutS : c_SilenceTimeoutS;
+	auto silentFor = Clock::now() - std::max(waitStart, s_LastHeardFrom);
+	if (s_PeerIsGone || silentFor > std::chrono::seconds(limitS)) {
+		s_Log << "Lockstep: the other player is gone, ending at update " << s_SimUpdate << "." << std::endl;
+		std::string reason = s_PeerIsGone ? StartOfSentence(s_PeerName) + " left the game." : "Lost the connection to " + s_PeerName + ".";
+		s_PeerIsGone = true;
+		s_WaitText.clear();
+		EndGame(reason);
+		return false;
+	}
+	// A wait that the player gets to notice says who it is for and how long it can go on for, and the window is kept alive through it.
+	if (Clock::now() - waitStart > std::chrono::seconds(1) && Clock::now() - lastWaitDraw > std::chrono::milliseconds(50)) {
+		lastWaitDraw = Clock::now();
+		if (s_IncomingBlobID != 0 && s_BlobPartsLeft > 0) {
+			// The host's game can take a while to come in, and it keeps coming in until it has, so how much of it has is what the player gets told.
+			s_WaitText = std::format("Getting {}'s game: {}%\nPress [Esc] to leave the game", s_PeerName, 100 * (s_BlobPartsDone.size() - s_BlobPartsLeft) / s_BlobPartsDone.size());
+		} else {
+			s_WaitText = std::format("Waiting for {}{}... {}\nPress [Esc] to leave the game", s_PeerName, isLoading ? " to load" : "", limitS - std::chrono::duration_cast<std::chrono::seconds>(silentFor).count());
+		}
+		if (s_WaitCallback) {
+			s_WaitCallback();
+		}
+		if (System::IsSetToQuit()) {
+			s_WaitText.clear();
+			return false;
+		}
+		if (s_LeaveIsWanted) {
+			s_WaitText.clear();
+			EndGame("You left the game.");
+			return false;
+		}
+	}
+	return true;
+}
+
+bool NetLockstep::MeetAtStart() {
+	// The machine that loads first would otherwise send its first input long before the other one is there to get it, so the other one would start as soon as it loaded, ahead by the time a message takes.
+	// Instead, both measure the ping while they wait for each other, and the host says when to send the first input: right away for the other machine, and after half the ping for itself, so that both get there at about the same moment.
+	// The wait for that first input then puts the machines in step, even when messages take longer one way than the other.
+	auto waitStart = Clock::now();
+	Clock::time_point lastWaitDraw{};
+	Clock::time_point lastProgressLog = waitStart;
+	Clock::time_point lastPing{};
+	std::optional<Clock::time_point> firstSampleAt;
+	std::optional<Clock::time_point> startAt;
+	bool startedOnInput = false;
+	s_MeetingAtStart = true;
+	while (true) {
+		if (!KeepWaiting(waitStart, lastWaitDraw, lastProgressLog)) {
+			s_MeetingAtStart = false;
+			return false;
+		}
+		if (Clock::now() - lastPing >= std::chrono::milliseconds(c_StartPingIntervalMS)) {
+			SendToPeer(std::format("{} p {}\n", s_SimUpdate, GetClockUS()));
+			lastPing = Clock::now();
+		}
+		NetSocket::WaitToReceive(s_Socket, 1);
+		Receive();
+		if (!firstSampleAt && !s_PingSamplesMS.empty()) {
+			firstSampleAt = Clock::now();
+		}
+		if (s_LocalPlayer == 0) {
+			if (!startAt && firstSampleAt && (s_PingSamplesMS.size() >= c_StartPingCount || Clock::now() - *firstSampleAt > std::chrono::milliseconds(c_StartPingTimeoutMS))) {
+				// It is sent more than once, since the other machine would otherwise only start once this one's input gets there.
+				for (int repeat = 0; repeat < 3; ++repeat) {
+					SendToPeer(std::format("{} s\n", s_SimUpdate));
+				}
+				// The measurements had two updates of reading added, which a message on its own doesn't take.
+				double oneWayMS = std::max(0.0, InputDelayRule::GetTypicalPingMS(s_PingSamplesMS) - 2.0 * g_TimerMan.GetDeltaTimeMS()) * 0.5;
+				startAt = Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double, std::milli>(oneWayMS));
+			}
+			if (startAt && Clock::now() >= *startAt) {
+				break;
+			}
+		} else if (s_StartLineReceived) {
+			break;
+		} else if (s_RemoteCompleteThrough >= 1) {
+			startedOnInput = true;
+			break;
+		}
+	}
+	s_MeetingAtStart = false;
+	if (!s_WaitText.empty()) {
+		s_ConfirmEnd = false;
+		s_WaitText.clear();
+	}
+	if (startedOnInput) {
+		s_Log << "Lockstep start: the host's start line didn't come, starting on its first input." << std::endl;
+	}
+	if (s_PingSamplesMS.empty()) {
+		s_Log << std::format("Lockstep start: no pings came back, input delay {} updates.", s_InputDelay) << std::endl;
+		return true;
+	}
+	// Nothing of this machine's input has been sent yet, so the delay can start out at whatever fits.
+	if (!s_InputDelayIsFixed) {
+		s_InputDelay = InputDelayRule::GetWantedDelay(s_PingSamplesMS, g_TimerMan.GetDeltaTimeMS(), s_StallAllowance, c_MaxInputDelay);
+	}
+	s_Log << std::format("Lockstep start: {} pings, typical ping {:.0f} ms, worst ping {:.0f} ms, input delay {} updates.", s_PingSamplesMS.size(), InputDelayRule::GetTypicalPingMS(s_PingSamplesMS), *std::max_element(s_PingSamplesMS.begin(), s_PingSamplesMS.end()), s_InputDelay) << std::endl;
+	return true;
+}
+
 std::string NetLockstep::AdaptInputDelay() {
 	// The ping is measured even when the delay is fixed, since it is shown to the player.
 	std::string pingLine;
@@ -1206,6 +1288,9 @@ void NetLockstep::PrepareGameStart() {
 		s_ReceivedBlob.clear();
 		s_PingSamplesMS.clear();
 		s_InputDelayRule.Reset();
+		s_MeetingAtStart = false;
+		s_FirstStartAnswerUS = -1;
+		s_StartLineReceived = false;
 		s_WaitedMS = 0.0;
 		s_WaitCountingStart.reset();
 		s_StallAllowance = 0;
@@ -1409,8 +1494,22 @@ void NetLockstep::HandleMessage(const std::string& text) {
 		} else if (content.starts_with("p ")) {
 			// Send the other machine's clock reading straight back, for it to tell how long that took.
 			SendToPeer(std::format("{} P {}\n", s_SimUpdate, std::atoll(content.c_str() + 2)));
+		} else if (content == "s") {
+			s_StartLineReceived = true;
 		} else if (content.starts_with("P ")) {
-			double pingMS = static_cast<double>(GetClockUS() - std::atoll(content.c_str() + 2)) / 1000.0;
+			long long sentUS = std::atoll(content.c_str() + 2);
+			double pingMS = static_cast<double>(GetClockUS() - sentUS) / 1000.0;
+			if (s_MeetingAtStart) {
+				// Measurements that waited for the other machine to finish loading say nothing about the connection.
+				if (s_FirstStartAnswerUS < 0) {
+					s_FirstStartAnswerUS = GetClockUS();
+				}
+				if (sentUS < s_FirstStartAnswerUS) {
+					continue;
+				}
+				// Both machines read all the time while they meet, where in the game each reads once per update, which the input delay allows for.
+				pingMS += 2.0 * g_TimerMan.GetDeltaTimeMS();
+			}
 			// A measurement this far off is the other machine having been busy with something like loading, and says nothing about the connection.
 			if (pingMS >= 0.0 && pingMS < 1000.0) {
 				s_PingSamplesMS.push_back(pingMS);

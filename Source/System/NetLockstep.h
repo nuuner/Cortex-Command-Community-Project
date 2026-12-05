@@ -3,6 +3,7 @@
 #include "SDL3/SDL_events.h"
 
 #include <algorithm>
+#include <chrono>
 #include <functional>
 #include <map>
 #include <optional>
@@ -225,6 +226,17 @@ namespace RTE {
 		/// Measures how long the connection takes, and fits the input delay of this machine to it. Each machine does this for its own input, without the other having to agree.
 		/// @return The line that asks the other machine to answer for the measurement, when it is time for one.
 		static std::string AdaptInputDelay();
+
+		/// Does what a wait for the other machine does each time round, besides receiving: says in the log what it is still waiting on, ends the game when the other machine is gone or this player leaves, and keeps the window alive with a message once the wait is long enough to notice.
+		/// @param waitStart When the wait began.
+		/// @param lastWaitDraw When the window was last kept alive during the wait. Set to now when it is.
+		/// @param lastProgressLog When the log was last told what this machine is waiting on. Set to now when it is.
+		/// @return Whether to keep waiting. When not, the game ended or the program is quitting.
+		static bool KeepWaiting(std::chrono::steady_clock::time_point waitStart, std::chrono::steady_clock::time_point& lastWaitDraw, std::chrono::steady_clock::time_point& lastProgressLog);
+
+		/// Measures the ping while the two machines wait for each other at the start of a game, sets the first input delay from it, and has both send their first input at about the same moment, so that they start in step.
+		/// @return Whether the game goes on. When not, it ended or the program is quitting.
+		static bool MeetAtStart();
 
 		/// Sends the other machine everything it may still be missing: the input it hasn't confirmed having, how far this machine has its input, and the latest state hashes.
 		/// @param extraLines Lines that only get sent this once, since nothing depends on them getting there.
