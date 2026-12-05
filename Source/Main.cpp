@@ -24,6 +24,7 @@
 #include <filesystem>
 #include <deque>
 #include <chrono>
+#include <cstring>
 #include <thread>
 #include <SDL3_image/SDL_image.h>
 
