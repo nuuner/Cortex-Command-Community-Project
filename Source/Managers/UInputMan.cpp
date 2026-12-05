@@ -1075,6 +1075,8 @@ void UInputMan::ResetLiveInput() {
 		mouse.relativeMotion.Reset();
 		mouse.analogAim.Reset();
 		mouse.wheelChange = 0.0F;
+		// The live input drives only the local buy menu, where the mouse is free. A copy of the simulation's trap would make every click there count as fire too.
+		mouse.relativeMode = false;
 	}
 	for (std::vector<Gamepad>* gamepads: {&m_LiveInput.PrevJoysticks, &m_LiveInput.ChangedJoysticks}) {
 		for (Gamepad& gamepad: *gamepads) {
@@ -1083,6 +1085,41 @@ void UInputMan::ResetLiveInput() {
 			std::fill(gamepad.m_Buttons.begin(), gamepad.m_Buttons.end(), false);
 		}
 	}
+}
+
+bool UInputMan::CheckLiveInput() {
+	bool allPassed = true;
+	auto expect = [&allPassed](const std::string& name, bool passed, const std::string& what) {
+		if (!passed) {
+			std::cerr << std::format("Live input case {}: expected {}.", name, what) << std::endl;
+			allPassed = false;
+		}
+	};
+	UInputMan& input = g_UInputMan;
+	const SDL_MouseID mouseID = 7;
+
+	InputScheme& scheme = input.m_ControlScheme[Players::PlayerOne];
+	scheme.ResetToPlayerDefaults(Players::PlayerOne);
+	DeviceID deviceID = scheme.GetDeviceID();
+	deviceID.mouseKeyboard.mouse = mouseID;
+	scheme.SetDeviceID(deviceID);
+	input.m_EnableMultiMouseKeyboard = true;
+	// The simulation has the mouse trapped, as in gameplay.
+	input.m_MouseStates[mouseID].relativeMode = true;
+	input.ResetLiveInput();
+
+	SDL_Event click{};
+	click.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+	click.button.which = mouseID;
+	click.button.button = SDL_BUTTON_LEFT;
+	click.button.down = true;
+	input.ApplyLiveInput(click);
+	{
+		LiveInputScope liveInput;
+		bool clicked = input.GetMouseButtonState(Players::PlayerOne, MouseButtons::MOUSE_LEFT, InputState::Pressed);
+		expect("trapped at reset", clicked && !input.ElementPressed(Players::PlayerOne, InputElements::INPUT_FIRE), "a left click in the local buy menu to show as a click and not as fire");
+	}
+	return allPassed;
 }
 
 void UInputMan::SwapLiveInput() {

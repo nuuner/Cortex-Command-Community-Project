@@ -199,7 +199,10 @@ void HandleEarlyMainArgs(int argCount, char** argValue) {
 			bool pendingInputPassed = PendingInput::Check();
 			bool instantInputPassed = InstantInput::Check();
 			bool inputDelayPassed = InputDelayRule::Check();
-			std::exit(turnsPassed && pendingInputPassed && instantInputPassed && inputDelayPassed ? 0 : 1);
+			// The managers aren't made yet at this point, and the live input check needs the input one.
+			UInputMan::Construct();
+			bool liveInputPassed = UInputMan::CheckLiveInput();
+			std::exit(turnsPassed && pendingInputPassed && instantInputPassed && inputDelayPassed && liveInputPassed ? 0 : 1);
 		} else if (!lastArg && currentArg == "-determinism-record") {
 			DeterminismChecker::StartRecording(argValue[++i]);
 		} else if (!lastArg && currentArg == "-determinism-verify") {

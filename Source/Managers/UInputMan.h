@@ -86,6 +86,10 @@ namespace RTE {
 		/// Sets the live input to this machine's devices as the simulation has them, with nothing held, for a new or rebuilt lockstep game.
 		void ResetLiveInput();
 
+		/// Checks that a click in the live input never counts as fire, whatever the simulation's mouse trap was when the live input was reset, for -check-instant-aim.
+		/// @return Whether every case passed. Each failing one is printed to stderr.
+		static bool CheckLiveInput();
+
 		/// While one of these lives, everything that reads input reads the live input instead of the simulation's. On the way out, what was pressed, released or moved in the live input is done with, as EndFrame does for the simulation's.
 		class LiveInputScope {
 		public:
