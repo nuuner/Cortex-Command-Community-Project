@@ -980,7 +980,7 @@ void MovableMan::WriteSyncObjects(const std::vector<bool>& wanted, std::string& 
 	}
 }
 
-bool MovableMan::ApplySyncObjects(std::string_view digest, std::string_view objects, int& recreatedCount, int& removedCount, std::string& changedObjects) {
+bool MovableMan::ApplySyncObjects(std::string_view digest, std::string_view objects, int& recreatedCount, int& removedCount, std::string& changedObjects, std::string& refusal) {
 	recreatedCount = 0;
 	removedCount = 0;
 	std::map<std::string, int> recreatedNames;
@@ -988,7 +988,7 @@ bool MovableMan::ApplySyncObjects(std::string_view digest, std::string_view obje
 	auto nameOf = [](const MovableObject* movableObject) { return movableObject->GetClassName() + " " + movableObject->GetPresetName(); };
 	std::vector<SyncDigestEntry> entries = ReadSyncDigest(digest);
 
-	std::string refusal;
+	refusal.clear();
 	std::map<uint32_t, std::string> texts;
 	while (!objects.empty()) {
 		uint32_t index = 0;

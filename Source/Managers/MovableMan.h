@@ -359,8 +359,9 @@ namespace RTE {
 		/// @param recreatedCount How many MOs were recreated.
 		/// @param removedCount How many MOs were removed.
 		/// @param changedObjects Which MOs were recreated and removed, by class and preset name, which tells what the machines played out differently.
+		/// @param refusal Set to why a copy couldn't be read, if one couldn't, which can leave the MO in its place half read; empty otherwise.
 		/// @return Whether that worked out, and this machine now has the MOs of the digest.
-		bool ApplySyncObjects(std::string_view digest, std::string_view objects, int& recreatedCount, int& removedCount, std::string& changedObjects);
+		bool ApplySyncObjects(std::string_view digest, std::string_view objects, int& recreatedCount, int& removedCount, std::string& changedObjects, std::string& refusal);
 
 		/// Gets the global setting for how much splash MOPixels should be created
 		/// an MO penetrates the terrain deeply.

@@ -1674,7 +1674,7 @@ namespace {
 		std::string addition;
 		if (attack == "copy-script-path") {
 			addition = "\n\tScriptPath = Base.rte/../../attack-test/attack.lua";
-		} else if (attack == "copy-include") {
+		} else if (attack == "copy-include" || attack == "copy-then-play") {
 			addition = "\n\tIncludeFile = Base.rte/../../attack-test/attack.ini";
 		} else if (attack == "copy-script-not-lua") {
 			addition = "\n\tScriptPath = Base.rte/attack-payload.txt";
@@ -1706,7 +1706,10 @@ namespace {
 		}
 		uint32_t size = 0;
 		std::memcpy(&size, objects.data() + chosen + sizeof(uint32_t), sizeof(size));
-		objects.insert(chosen + 2 * sizeof(uint32_t) + size, addition);
+		// Straight after the class name, the read stops before the object has copied anything from its preset.
+		size_t firstLineEnd = std::string_view(objects.data() + chosen + 2 * sizeof(uint32_t), size).find('\n');
+		size_t insertAt = attack == "copy-then-play" && firstLineEnd != std::string_view::npos ? firstLineEnd : size;
+		objects.insert(chosen + 2 * sizeof(uint32_t) + insertAt, addition);
 		size += static_cast<uint32_t>(addition.size());
 		std::memcpy(objects.data() + chosen + sizeof(uint32_t), &size, sizeof(size));
 		return true;
@@ -1802,7 +1805,8 @@ bool NetLockstep::CorrectOtherMachine() {
 			std::string changedObjects;
 			// Creating objects takes random numbers, so those have to match before rather than after.
 			SeedSimRandomGenerators(seed);
-			bool applied = g_MovableMan.ApplySyncObjects(digest, objects, recreatedCount, removedCount, changedObjects);
+			std::string refusal;
+			bool applied = g_MovableMan.ApplySyncObjects(digest, objects, recreatedCount, removedCount, changedObjects, refusal);
 			s_Log << std::format("Lockstep: the other player had these objects differently at update {}: {}.", s_SimUpdate, changedObjects) << std::endl;
 			if (applied) {
 				std::string objectsBlob(1, c_ObjectsBlob);
@@ -1822,6 +1826,8 @@ bool NetLockstep::CorrectOtherMachine() {
 					return false;
 				}
 				matching = s_VerdictBlobID == s_LastBlobID && s_Verdict;
+				// A host that carries on as if the copy had taken, rather than rebuilding both games.
+				matching = matching || s_Attack == "copy-then-play";
 			}
 		}
 	}
@@ -1965,7 +1971,16 @@ bool NetLockstep::UseReceivedBlob() {
 		// The objects that get recreated get new unique IDs, which have to come out the same as they did on the host.
 		MovableObject::SetUniqueIDCounters(uniqueIDCounters);
 		SeedSimRandomGenerators(seed);
-		matching = g_MovableMan.ApplySyncObjects(s_SyncDigest, blob.substr(0, objectsSize), recreatedCount, removedCount, changedObjects) && GetStateHash() == hostStateHash;
+		std::string refusal;
+		matching = g_MovableMan.ApplySyncObjects(s_SyncDigest, blob.substr(0, objectsSize), recreatedCount, removedCount, changedObjects, refusal) && GetStateHash() == hostStateHash;
+		// An MO whose copy couldn't be read can be left half read in its place, which the game can't go on with.
+		if (!refusal.empty()) {
+			s_ReceivedBlob.clear();
+			s_Log << std::format("Lockstep: recreating objects from the host's at update {}: {}.", s_SimUpdate, changedObjects) << std::endl;
+			s_Desynced = true;
+			EndGame("The host sent an object that couldn't be read.");
+			return true;
+		}
 		// What is left are the terrain tiles that this machine asked for, each as its number and then its pixels.
 		blob.remove_prefix(objectsSize);
 		uint32_t hostTile = 0;
