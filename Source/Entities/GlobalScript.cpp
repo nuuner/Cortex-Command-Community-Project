@@ -1,6 +1,7 @@
 #include "GlobalScript.h"
 
 #include "LuaMan.h"
+#include "UntrustedInput.h"
 #include "MovableMan.h"
 #include "PresetMan.h"
 
@@ -85,6 +86,10 @@ int GlobalScript::ReloadScripts() {
 	int error = 0;
 
 	if (!m_ScriptPath.empty()) {
+		// The other calls paste the name only after this took it, as they go by m_IsActive and m_HasStarted.
+		if (!UntrustedInput::IsRunnableLuaClassName(m_LuaClassName)) {
+			return -1;
+		}
 		if (!g_LuaMan.GetMasterScriptState().GlobalIsDefined(m_LuaClassName)) {
 			g_LuaMan.GetMasterScriptState().SetTempEntity(this);
 			error = g_LuaMan.GetMasterScriptState().RunScriptString(m_LuaClassName + " = ToGlobalScript(LuaMan.TempEntity);");

@@ -66,6 +66,7 @@
 #include "InstantInput.h"
 #include "InputDelayRule.h"
 #include "NetLobby.h"
+#include "SecurityCheck.h"
 
 #include "RenderTarget.h"
 #include "tracy/Tracy.hpp"
@@ -200,6 +201,8 @@ void HandleEarlyMainArgs(int argCount, char** argValue) {
 			bool instantInputPassed = InstantInput::Check();
 			bool inputDelayPassed = InputDelayRule::Check();
 			std::exit(turnsPassed && pendingInputPassed && instantInputPassed && inputDelayPassed ? 0 : 1);
+		} else if (currentArg == "-check-security") {
+			SecurityCheck::Request();
 		} else if (!lastArg && currentArg == "-determinism-record") {
 			DeterminismChecker::StartRecording(argValue[++i]);
 		} else if (!lastArg && currentArg == "-determinism-verify") {
@@ -749,6 +752,11 @@ int main(int argc, char** argv) {
 	HandleMainArgs(argc, argv);
 
 	g_PresetMan.LoadAllDataModules();
+
+	// The security checks need the data modules, and run instead of the game.
+	if (SecurityCheck::IsRequested()) {
+		std::exit(SecurityCheck::Run() ? 0 : 1);
+	}
 
 	if (!System::IsInExternalModuleValidationMode()) {
 		// Load the different input device icons. This can't be done during UInputMan::Create() because the icon presets don't exist so we need to do this after modules are loaded.

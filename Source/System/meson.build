@@ -26,6 +26,8 @@ sources += files(
 'InstantAim.cpp',
 'PendingInput.cpp',
 'InputDelayRule.cpp',
+'UntrustedInput.cpp',
+'SecurityCheck.cpp',
 'InstantInput.cpp',
 'InputMapping.cpp',
 'PathFinder.cpp',

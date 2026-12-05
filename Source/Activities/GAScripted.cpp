@@ -16,6 +16,7 @@
 #include "Actor.h"
 #include "PieMenu.h"
 #include "LuaMan.h"
+#include "UntrustedInput.h"
 
 #include "GUI.h"
 #include "GUIFont.h"
@@ -145,6 +146,9 @@ int GAScripted::ReloadScripts() {
 	if (m_ScriptPath.empty()) {
 		return 0;
 	}
+	if (!UntrustedInput::IsRunnableLuaClassName(m_LuaClassName)) {
+		return -1;
+	}
 
 	int error = 0;
 
@@ -216,7 +220,7 @@ bool GAScripted::SceneIsCompatible(Scene* pScene, int teams) {
 void GAScripted::HandleCraftEnteringOrbit(ACraft* orbitedCraft) {
 	GameActivity::HandleCraftEnteringOrbit(orbitedCraft);
 
-	if (orbitedCraft && g_MovableMan.IsActor(orbitedCraft)) {
+	if (orbitedCraft && g_MovableMan.IsActor(orbitedCraft) && UntrustedInput::IsRunnableLuaClassName(m_LuaClassName)) {
 		g_LuaMan.GetMasterScriptState().RunScriptFunctionString(m_LuaClassName + ".CraftEnteredOrbit", m_LuaClassName, {m_LuaClassName, m_LuaClassName + ".CraftEnteredOrbit"}, {orbitedCraft});
 		for (GlobalScript* globalScript: m_GlobalScriptsList) {
 			globalScript->HandleCraftEnteringOrbit(orbitedCraft);
@@ -230,6 +234,10 @@ int GAScripted::Start() {
 	int error = GameActivity::Start();
 	if (error < 0) {
 		return error;
+	}
+
+	if (!UntrustedInput::IsRunnableLuaClassName(m_LuaClassName)) {
+		return -1;
 	}
 
 	// Temporarily store this Activity so the Lua state can access it
