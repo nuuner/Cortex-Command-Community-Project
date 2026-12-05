@@ -87,6 +87,10 @@ namespace RTE {
 		/// @param simUpdate The simulation update to do it at.
 		static void SetForcedDesyncUpdate(long long simUpdate) { s_ForcedDesyncUpdate = simUpdate; }
 
+		/// Sets the host to put an attack into what it sends the other machine when it corrects it, as a modified game could. This is for testing that the other machine stops it.
+		/// @param kind Which attack: rebuild-class-name, copy-script-path, copy-include, copy-script-not-lua, copy-script-value or copy-huge-rotation.
+		static void SetAttack(const std::string& kind) { s_Attack = kind; }
+
 		/// Makes the connection that was asked for with SetHostPort or SetJoinAddress, if any. This doesn't return until the other machine is there.
 		static void Connect();
 
@@ -235,6 +239,7 @@ namespace RTE {
 		static int s_LocalPlayer; //!< Which player this machine is.
 		static long long s_ForcedResyncUpdate; //!< The simulation update at which the host rebuilds the machines from its own game for testing, or -1.
 		static long long s_ForcedDesyncUpdate; //!< The simulation update at which this machine throws its simulation off for testing, or -1.
+		static std::string s_Attack; //!< The attack the host puts into its corrections for testing, or empty.
 		static std::string s_LastGameEnding; //!< Why the last game that was set up in the menus ended.
 
 		/// Gets whether what this machine sends is held back at all, for the artificial latency, jitter, spike or bandwidth.

@@ -218,6 +218,8 @@ void HandleEarlyMainArgs(int argCount, char** argValue) {
 			NetLockstep::SetForcedResyncUpdate(std::atoll(argValue[++i]));
 		} else if (!lastArg && currentArg == "-net-force-desync") {
 			NetLockstep::SetForcedDesyncUpdate(std::atoll(argValue[++i]));
+		} else if (!lastArg && currentArg == "-net-attack") {
+			NetLockstep::SetAttack(argValue[++i]);
 		} else if (!lastArg && currentArg == "-net-loss") {
 			NetLockstep::SetArtificialLoss(std::atoi(argValue[++i]));
 		} else if (!lastArg && currentArg == "-net-bandwidth") {

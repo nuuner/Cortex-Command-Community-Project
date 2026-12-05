@@ -87,6 +87,10 @@ namespace RTE {
 		/// @return A string with the friendly-formatted Lua type name of this object.
 		const std::string& GetLuaClassName() const { return m_LuaClassName; }
 
+		/// Sets the class name of the Lua-derived class defined in this' script. This is for testing what the other machine does with a bad one.
+		/// @param luaClassName The class name.
+		void SetLuaClassName(const std::string& luaClassName) { m_LuaClassName = luaClassName; }
+
 		/// Tells if a particular Scene supports this specific Activity on it.
 		/// Usually that means certain Area:s need to be defined in the Scene.
 		/// @param pScene The Scene to check if it supports this Activiy. Ownership IS NOT TRANSFERRED!

@@ -4,6 +4,7 @@
 #include "ActivityMan.h"
 #include "BuyMenuGUI.h"
 #include "GameActivity.h"
+#include "GAScripted.h"
 #include "LuaMan.h"
 #include "MovableMan.h"
 #include "PresetMan.h"
@@ -23,6 +24,7 @@
 #include "UInputMan.h"
 #include "RTETools.h"
 #include "System.h"
+#include "Base64/base64.h"
 
 #include <algorithm>
 #include <atomic>
@@ -70,6 +72,7 @@ int NetLockstep::s_LocalPlayer = 0;
 std::string NetLockstep::s_LastGameEnding;
 long long NetLockstep::s_ForcedResyncUpdate = -1;
 long long NetLockstep::s_ForcedDesyncUpdate = -1;
+std::string NetLockstep::s_Attack;
 
 namespace {
 	using Clock = std::chrono::steady_clock;
@@ -1614,6 +1617,61 @@ void NetLockstep::StartEpoch(int epoch) {
 	s_InputDelayRule.Reset();
 }
 
+namespace {
+	// What each attack tries on the other machine: leave a file behind, which the test looks for.
+	const char* const c_AttackLines[] = {
+	    R"(pcall(function() local f = io.open("attack-test/marker-io.txt", "w") f:write("x") f:close() end))",
+	    R"(pcall(function() os.execute("echo x > attack-test/marker-os.txt") end))",
+	    R"(pcall(function() local i = LuaMan:FileOpen("Base.rte/attack-marker.txt", "w") LuaMan:FileWriteLine(i, "x") LuaMan:FileClose(i) end))"};
+
+	std::string AttackLines() {
+		return std::format("{} {} {}", c_AttackLines[0], c_AttackLines[1], c_AttackLines[2]);
+	}
+
+	// Adds an attack to one of the object copies, framed as [uint32 index][uint32 size][text], and returns whether there was one to add it to.
+	bool AddAttackToObjects(std::string& objects, const std::string& attack) {
+		std::string addition;
+		if (attack == "copy-script-path") {
+			addition = "\n\tScriptPath = Base.rte/../../attack-test/attack.lua";
+		} else if (attack == "copy-include") {
+			addition = "\n\tIncludeFile = Base.rte/../../attack-test/attack.ini";
+		} else if (attack == "copy-script-not-lua") {
+			addition = "\n\tScriptPath = Base.rte/attack-payload.txt";
+		} else if (attack == "copy-script-value") {
+			addition = "\n\tScriptPath = Base.rte/Activities/Utility/TacticsActorInvalidator.lua\n\tAddCustomValue = StringValue\n\t\ttacticsActorInvalidatorSquadInfo = " + base64_encode("(function() " + AttackLines() + " return {} end)()", true);
+		} else if (attack == "copy-huge-rotation") {
+			addition = "\n\tRotation = Matrix\n\t\tAngleRadians = 1e30";
+		} else {
+			return false;
+		}
+		size_t chosen = std::string::npos;
+		for (size_t position = 0; position + 2 * sizeof(uint32_t) <= objects.size();) {
+			uint32_t size = 0;
+			std::memcpy(&size, objects.data() + position + sizeof(uint32_t), sizeof(size));
+			std::string_view text(objects.data() + position + 2 * sizeof(uint32_t), size);
+			if (!text.starts_with('!')) {
+				if (text.starts_with("AHuman\n") || text.starts_with("AHuman\r")) {
+					chosen = position;
+					break;
+				}
+				if (chosen == std::string::npos) {
+					chosen = position;
+				}
+			}
+			position += 2 * sizeof(uint32_t) + size;
+		}
+		if (chosen == std::string::npos) {
+			return false;
+		}
+		uint32_t size = 0;
+		std::memcpy(&size, objects.data() + chosen + sizeof(uint32_t), sizeof(size));
+		objects.insert(chosen + 2 * sizeof(uint32_t) + size, addition);
+		size += static_cast<uint32_t>(addition.size());
+		std::memcpy(objects.data() + chosen + sizeof(uint32_t), &size, sizeof(size));
+		return true;
+	}
+} // namespace
+
 bool NetLockstep::CorrectOtherMachine() {
 	auto correctionStart = Clock::now();
 	bool matching = false;
@@ -1701,6 +1759,8 @@ bool NetLockstep::CorrectOtherMachine() {
 			int recreatedCount = 0;
 			int removedCount = 0;
 			std::string changedObjects;
+			// A value that breaks the simulation only shows if the two still match after it, so this machine takes that one too.
+			bool attackSent = s_Attack == "copy-huge-rotation" && AddAttackToObjects(objects, s_Attack);
 			// Creating objects takes random numbers, so those have to match before rather than after.
 			SeedSimRandomGenerators(seed);
 			bool applied = g_MovableMan.ApplySyncObjects(digest, objects, recreatedCount, removedCount, changedObjects);
@@ -1714,6 +1774,11 @@ bool NetLockstep::CorrectOtherMachine() {
 					AppendValue(objectsBlob, uniqueIDCounter);
 				}
 				AppendValue(objectsBlob, GetStateHash());
+				// The other attacks change only the copies sent, after this machine has made its own from them.
+				attackSent = attackSent || (!s_Attack.empty() && s_Attack != "copy-huge-rotation" && AddAttackToObjects(objects, s_Attack));
+				if (attackSent) {
+					s_Log << std::format("Lockstep attack: sent {} at update {}.", s_Attack, s_SimUpdate) << std::endl;
+				}
 				AppendValue(objectsBlob, static_cast<uint32_t>(objects.size()));
 				if (!SendBlob(objectsBlob + objects + tiles) || !waitForAnswer()) {
 					return false;
@@ -1735,12 +1800,22 @@ bool NetLockstep::CorrectOtherMachine() {
 	}
 
 	// The other machine doesn't have the same objects anymore, so both machines get their game rebuilt from this one's.
-	if (s_Epoch >= c_MaxReloadCount || !g_ActivityMan.SaveCurrentGame(GetReloadSaveName())) {
-		return false;
+	GAScripted* attackedActivity = s_Attack == "rebuild-class-name" ? dynamic_cast<GAScripted*>(g_ActivityMan.GetActivity()) : nullptr;
+	std::string realClassName = attackedActivity ? attackedActivity->GetLuaClassName() : "";
+	if (attackedActivity) {
+		attackedActivity->SetLuaClassName("Atk = 1; " + AttackLines() + "; Atk");
 	}
+	bool saved = s_Epoch < c_MaxReloadCount && g_ActivityMan.SaveCurrentGame(GetReloadSaveName());
 	// The save gets written in the background, and has to be all there before it can be read back.
-	if (g_ActivityMan.GetSaveGameTask().valid()) {
+	if (saved && g_ActivityMan.GetSaveGameTask().valid()) {
 		g_ActivityMan.GetSaveGameTask().wait();
+	}
+	if (attackedActivity) {
+		attackedActivity->SetLuaClassName(realClassName);
+		s_Log << std::format("Lockstep attack: sent {} at update {}.", s_Attack, s_SimUpdate) << std::endl;
+	}
+	if (!saved) {
+		return false;
 	}
 	std::string reload(1, c_ReloadBlob);
 	AppendValue(reload, s_SimUpdate);

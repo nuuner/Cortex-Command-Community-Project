@@ -13,13 +13,68 @@ Run this from the game's working directory. For example:
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from determinism_test import write_random_input, write_test_settings
 from lockstep_delay_report import report_lines
+
+
+# After the game has crashed, macOS asks on its next start whether to reopen its windows, which holds up a headless game for good. This keeps it from asking.
+MACOS_ARGS = ["-ApplePersistenceIgnoreState", "YES"] if sys.platform == "darwin" else []
+ATTACKS = ["rebuild-class-name", "copy-script-path", "copy-include", "copy-script-not-lua", "copy-script-value", "copy-huge-rotation"]
+ATTACK_DIR = Path("attack-test")
+# Each line tries a different way to leave a file behind, and the test looks for any of them.
+ATTACK_LUA = """pcall(function() local f = io.open("attack-test/marker-io.txt", "w") f:write("x") f:close() end)
+pcall(function() os.execute("echo x > attack-test/marker-os.txt") end)
+pcall(function() local i = LuaMan:FileOpen("Base.rte/attack-marker.txt", "w") LuaMan:FileWriteLine(i, "x") LuaMan:FileClose(i) end)
+"""
+PLANTED_PAYLOAD = Path("Data/Base.rte/attack-payload.txt")
+LUA_MARKER = Path("Data/Base.rte/attack-marker.txt")
+
+
+def set_up_attack():
+    clean_up_attack()
+    ATTACK_DIR.mkdir()
+    (ATTACK_DIR / "attack.lua").write_text(ATTACK_LUA)
+    (ATTACK_DIR / "attack.ini").write_text("\tScriptPath = Base.rte/../../attack-test/attack.lua\n")
+    # On macOS the game only takes a path that isn't spelled as in its list of files from the start if the file is newer than the game, where Linux and Windows take any file that is there.
+    for attack_file in ATTACK_DIR.iterdir():
+        later = time.time() + 3600
+        os.utime(attack_file, (later, later))
+    # Stands in for a file put there earlier, which isn't a script but holds one.
+    PLANTED_PAYLOAD.write_text(ATTACK_LUA)
+
+
+def clean_up_attack():
+    shutil.rmtree(ATTACK_DIR, ignore_errors=True)
+    PLANTED_PAYLOAD.unlink(missing_ok=True)
+    LUA_MARKER.unlink(missing_ok=True)
+
+
+def attack_verdict(attack, processes, timed_out, logs, log_starts):
+    markers = [str(marker) for marker in [*ATTACK_DIR.glob("marker-*.txt"), LUA_MARKER] if marker.exists()]
+    host_log = logs["host"].read_bytes()[log_starts["host"]:].decode(errors="replace") if logs["host"].exists() else ""
+    failed = False
+    if markers:
+        print(f"The attack left files behind: {', '.join(markers)}.")
+        failed = True
+    if timed_out:
+        print("A game was still going at the timeout.")
+        failed = True
+    if any(process.returncode not in (0, 1) for process in processes):
+        print("A game ended some other way than by finishing or by the two stopping matching.")
+        failed = True
+    if f"Lockstep attack: sent {attack}" not in host_log:
+        print("The host never sent the attack.")
+        failed = True
+    clean_up_attack()
+    print("FAILED" if failed else "The attack was stopped.")
+    return 1 if failed else 0
 
 
 def main():
@@ -48,8 +103,15 @@ def main():
     parser.add_argument("--real-time", action="store_true", help="keep both to real time without a window, so that how long they wait for each other means something, and report on their input delay and waits")
     parser.add_argument("--trace-dir", type=Path, help="where to keep the inputs and traces, instead of a temporary directory")
     parser.add_argument("--timeout", type=int, default=600, help="how many seconds the two can take before they are given up on (default: %(default)s)")
+    parser.add_argument("--attack", choices=ATTACKS, help="have the host attack the joiner through a correction, as a modified game could, and check that the attack leaves no file behind instead of comparing the traces")
     options = parser.parse_args()
     exe = str(Path(options.exe).resolve())
+    if options.attack:
+        set_up_attack()
+        if options.attack.startswith("rebuild-"):
+            options.force_resync = options.force_resync or 300
+        else:
+            options.force_desync = options.force_desync or 300
 
     with tempfile.TemporaryDirectory() as temp_dir:
         trace_dir = (options.trace_dir or Path(temp_dir)).resolve()
@@ -91,6 +153,8 @@ def main():
                 args += ["-net-slow", str(options.host_slow)]
             if options.receive_buffer:
                 args += ["-net-receive-buffer", str(options.receive_buffer)]
+            if options.attack and name == "host":
+                args += ["-net-attack", options.attack]
             if options.force_resync and name == "host":
                 args += ["-net-force-resync", str(options.force_resync)]
             if options.force_desync and name == "joiner":
@@ -99,6 +163,7 @@ def main():
                 args.append("-fog-of-war")
             if not options.windowed:
                 args.append("-headless")
+            args += MACOS_ARGS
             if options.real_time:
                 args.append("-real-time")
             # The detail log lets through the waits over 25 ms, which the report on the delay goes by.
@@ -106,16 +171,21 @@ def main():
             processes.append(subprocess.Popen(args, stderr=subprocess.PIPE, text=True, env={**os.environ, "CCCP_SETTINGSPATH": str(settings), **net_log}))
 
         failed = False
+        timed_out = False
         for name, process in zip(("host", "joiner"), processes):
             try:
                 report = process.communicate(timeout=options.timeout)[1]
             except subprocess.TimeoutExpired:
                 process.kill()
                 report = process.communicate()[1] + f"\nIt was still going after {options.timeout} seconds."
+                timed_out = True
             detail = ("Lockstep timing", "Lockstep wait", "Lockstep delay")
             report = "\n".join(line for line in report.splitlines() if ("Lockstep" in line or "break" in line or "seconds" in line) and not any(kind in line for kind in detail))
             print(f"{name}: exit code {process.returncode}\n{report}")
             failed = failed or process.returncode != 0
+
+        if options.attack:
+            return attack_verdict(options.attack, processes, timed_out, logs, log_starts)
 
         # Players send these in when something goes wrong, so each machine has to have written its own, with this game last in it.
         for name, log in logs.items():

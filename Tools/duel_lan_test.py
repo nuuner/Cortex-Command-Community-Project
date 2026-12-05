@@ -15,6 +15,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from lockstep_test import MACOS_ARGS
+
 HOST = """wait 5500
 shot main
 click 480 158
@@ -286,7 +288,7 @@ def test(exe, output):
                        SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT="0xFFFF/0xFFFF",
                        CCCP_LAN_TEST_PORT=port, CCCP_SETTINGSPATH=str(run / "Userdata/Settings.ini"))
             with (run / "process.log").open("w") as log:
-                processes.append(subprocess.Popen([exe], cwd=run, env=env, stdout=log, stderr=subprocess.STDOUT))
+                processes.append(subprocess.Popen([exe, *MACOS_ARGS], cwd=run, env=env, stdout=log, stderr=subprocess.STDOUT))
         deadline = time.monotonic() + 200
         # A silent peer exercises the timeout path independently of a clean UDP goodbye.
         for flag, action in (("LAST", signal.SIGSTOP), ("FINISHED", signal.SIGCONT)):
