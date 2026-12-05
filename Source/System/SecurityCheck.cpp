@@ -100,7 +100,9 @@ bool SecurityCheck::CheckStrictReading() {
 	expect("script outside", outside.failed && outside.failure.find("inside a loaded module") != std::string::npos && outsideObject && !outsideObject->HasScript(g_PresetMan.GetFullModulePath(outsidePath)) && !outsideObject->HasScript(outsidePath));
 	expect("script not Lua", failsWith(pixel + "\n\tScriptPath = Base.rte/Index.ini", ".lua inside a loaded module"));
 	expect("sprite outside", failsWith(rotating + "\n\tSpriteFile = ContentFile\n\t\tFilePath = Base.rte/../../a.png", "inside a loaded module"));
-	expect("sound outside", failsWith(rotating + "\n\tGibSound = SoundContainer\n\t\tAddSound = Base.rte/../../a.ogg", "inside a loaded module"));
+	ReadCopyResult woundCopy = ReadCopy(rotating + "\n\tEntryWound = AEmitter\n\t\tCopyOf = Dent Metal Light\n\t\tPresetName = Security Check Wound", true);
+	expect("wound not a preset", !woundCopy.failed && !g_PresetMan.GetEntityPreset("AEmitter", "Security Check Wound"));
+	expect("sound outside",failsWith(rotating + "\n\tGibSound = SoundContainer\n\t\tAddSound = Base.rte/../../a.ogg", "inside a loaded module"));
 	expect("sound file outside", failsWith(rotating + "\n\tGibSound = SoundContainer\n\t\tAddSound = ContentFile\n\t\t\tFilePath = Base.rte/../../a.ogg", "inside a loaded module"));
 	const std::string hugeNumber = pixel + "\n\tPosition = Vector\n\t\tX = 1e30\n\t\tY = 0";
 	expect("huge number", failsWith(hugeNumber, "out of bounds"));

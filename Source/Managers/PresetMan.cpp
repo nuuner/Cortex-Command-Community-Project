@@ -360,12 +360,18 @@ const Entity* PresetMan::GetEntityPreset(Reader& reader) {
 
 		// Try to read in the preset instance's data from the reader
 		if (pNewInstance && pNewInstance->Create(reader, false) < 0) {
-			// Abort loading if we can't create entity and it's not in a module that allows ignoring missing items.
-			if (!g_PresetMan.GetDataModule(whichModule)->GetIgnoreMissingItems())
+			// What the other machine sent fails the read instead of ending the game.
+			if (reader.IsStrict()) {
+				reader.ReportError("Reading of a preset instance of class " + pNewInstance->GetClassName() + " failed");
+			} else if (!g_PresetMan.GetDataModule(whichModule)->GetIgnoreMissingItems()) {
+				// Abort loading if we can't create entity and it's not in a module that allows ignoring missing items.
 				RTEAbort("Reading of a preset instance \"" + pNewInstance->GetPresetName() + "\" of class " + pNewInstance->GetClassName() + " failed in file " + reader.GetCurrentFilePath() + ", shortly before line #" + reader.GetCurrentFileLine());
+			}
 		} else if (pNewInstance) {
-			// Try to add the instance to the collection
-			m_pDataModules[whichModule]->AddEntityPreset(pNewInstance, reader.GetPresetOverwriting(), entityFilePath);
+			// Try to add the instance to the collection. What the other machine sent only names a preset that is here, and doesn't become or replace one.
+			if (!reader.IsStrict()) {
+				m_pDataModules[whichModule]->AddEntityPreset(pNewInstance, reader.GetPresetOverwriting(), entityFilePath);
+			}
 
 			// Regardless of whether there was a collision or not, use whatever now exists in the instance map of that class and name
 			pReturnPreset = m_pDataModules[whichModule]->GetEntityPreset(pNewInstance->GetClassName(), pNewInstance->GetPresetName());
