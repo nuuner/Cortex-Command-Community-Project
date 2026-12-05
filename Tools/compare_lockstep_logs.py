@@ -121,6 +121,9 @@ def compare_actors(host_dump, joiner_dump):
         return ["Actors: not logged."]
     if not host_dump or not joiner_dump:
         return [f"Actors at update {(host_dump or joiner_dump)['update']}: only the {'host' if host_dump else 'joiner'} logged them."]
+    if host_dump["update"] != joiner_dump["update"]:
+        # The actors move every update, so dumps of different updates would differ in all that do.
+        return [f"Actors: the two logged different updates, {host_dump['update']} on the host and {joiner_dump['update']} on the joiner."]
     host, joiner = host_dump["actors"], joiner_dump["actors"]
     lines = []
     for unique_id in sorted(set(host) | set(joiner)):
@@ -198,11 +201,11 @@ def self_check():
         labels = ["Buy menu order", "Buy menu order", "Activity updated - RNG", "Activity updated - Actors", "MOs travelled - RNG", "MOs travelled - Actors", "MOs travelled - Particles"]
         return [f"10:00:03 Lockstep checkpoint at update {update}: {label} {value:016x}" for label, value in zip(labels, values)]
 
-    def log(player, objects, gold, hashes, actors, steps=()):
+    def log(player, objects, gold, hashes, actors, steps=(), dump_update=331):
         lines = [game_start]
         for update in (60, 120):
             lines += [timing.format(update), (own_input if player == 1 else other_input).format(1), (other_input if player == 1 else own_input).format(2)]
-        lines += [desync.format(hashes[0], objects, gold, hashes[1]), *steps, f"10:00:04 Lockstep dump at update 331: {len(actors)} actors."]
+        lines += [desync.format(hashes[0], objects, gold, hashes[1]), *steps, f"10:00:04 Lockstep dump at update {dump_update}: {len(actors)} actors."]
         lines += [actor.format(*fields) for fields in actors]
         lines += ["10:00:04 Lockstep text of 12:", "10:00:04 AHuman", "10:00:04 \tPresetName = Soldier Light", "10:00:04 Lockstep end of text."]
         lines += [game_start.replace("10:", "11:"), timing.format(60), other_input.format(1), other_input.format(2)]
@@ -238,6 +241,9 @@ def self_check():
     for joiner_steps, line in other_joiners:
         other_report = "\n".join(compare(host, log(*joiner_args, joiner_steps)))
         assert line in other_report, f"missing {line!r} from:\n{other_report}"
+    # Each machine dumps its actors at the update it found the desync at, which differ when a hash got lost.
+    late_joiner = "\n".join(compare(host, log(*joiner_args, dump_update=332)))
+    assert "Actors: the two logged different updates, 331 on the host and 332 on the joiner." in late_joiner and "Actors at update" not in late_joiner, late_joiner
     no_desync = game_start + "\n" + timing.format(60) + "\n" + other_input.format(1) + "\n"
     assert "No desyncs, no actor dumps." in compare(no_desync, no_desync)[1], compare(no_desync, no_desync)
     print("Self-check passed.")
