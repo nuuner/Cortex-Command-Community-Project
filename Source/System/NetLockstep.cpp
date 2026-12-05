@@ -13,6 +13,7 @@
 #include "TimerMan.h"
 
 #include "DeterminismChecker.h"
+#include "Fuzzing.h"
 #include "GameVersion.h"
 #include "ConsoleMan.h"
 #include "InputRecorder.h"
@@ -1270,6 +1271,7 @@ void NetLockstep::SetUpControlSchemes() {
 			s_OwnControlSchemes[player].Create(*controlScheme);
 		}
 		// Both machines read the same line, so the player's controls work the same on both, whatever each has in its own settings.
+		Fuzzing::SaveSeed("control-scheme", s_ControlSchemeTexts[player]);
 		if (!controlScheme->FromFixedFields(s_ControlSchemeTexts[player])) {
 			controlScheme->Reset();
 			controlScheme->SetDevice(InputDevice::DEVICE_MOUSE_KEYB);
@@ -1451,27 +1453,44 @@ void NetLockstep::Receive() {
 			break;
 		}
 		std::string text(buffer, static_cast<size_t>(received));
-		// What the other machine says about another game than this one's, from before or after a rebuild, doesn't count as hearing from it, or two machines that ended up in different games would wait on each other for good.
-		long long epoch = 0;
-		int epochLength = 0;
-		if (std::sscanf(text.c_str(), "%lld e%n", &epoch, &epochLength) < 1 || epochLength == 0 || epoch == s_Epoch) {
-			s_LastHeardFrom = Clock::now();
+		Fuzzing::SaveSeed(text.starts_with("S ") || text.starts_with("K ") ? "blob-part" : "lockstep-message", text);
+		HandleDatagram(text);
+	}
+}
+
+void NetLockstep::FuzzDatagram(std::string_view text) {
+	s_LocalPlayer = 1;
+	HandleDatagram(std::string(text));
+}
+
+bool NetLockstep::FuzzBlob(char kind, std::string_view payload) {
+	s_ReceivedBlob = std::string(1, kind);
+	AppendValue(s_ReceivedBlob, s_SimUpdate);
+	s_ReceivedBlob += payload;
+	return UseReceivedBlob();
+}
+
+void NetLockstep::HandleDatagram(const std::string& text) {
+	// What the other machine says about another game than this one's, from before or after a rebuild, doesn't count as hearing from it, or two machines that ended up in different games would wait on each other for good.
+	long long epoch = 0;
+	int epochLength = 0;
+	if (std::sscanf(text.c_str(), "%lld e%n", &epoch, &epochLength) < 1 || epochLength == 0 || epoch == s_Epoch) {
+		s_LastHeardFrom = Clock::now();
+	}
+	if (text == "hello") {
+		// The answer to the joiner's hello got lost, so it is still asking.
+		SendNow("welcome");
+	} else if (text == "bye") {
+		s_PeerIsGone = true;
+	} else if (text.starts_with("L ")) {
+		// The host keeps saying to start the game until it hears that this machine has, and that got lost.
+		if (text.starts_with("L start") && s_LocalPlayer != 0) {
+			SendNow("L started");
 		}
-		if (text == "hello") {
-			// The answer to the joiner's hello got lost, so it is still asking.
-			SendNow("welcome");
-		} else if (text == "bye") {
-			s_PeerIsGone = true;
-		} else if (text.starts_with("L ")) {
-			// The host keeps saying to start the game until it hears that this machine has, and that got lost.
-			if (text.starts_with("L start") && s_LocalPlayer != 0) {
-				SendNow("L started");
-			}
-		} else if (text.starts_with("S ") || text.starts_with("K ")) {
-			HandleBlobPart(text);
-		} else if (text != "welcome") {
-			HandleMessage(text);
-		}
+	} else if (text.starts_with("S ") || text.starts_with("K ")) {
+		HandleBlobPart(text);
+	} else if (text != "welcome") {
+		HandleMessage(text);
 	}
 }
 
@@ -1851,6 +1870,9 @@ bool NetLockstep::UseReceivedBlob() {
 		return true;
 	}
 
+	if (kind == c_DigestBlob || kind == c_ObjectsBlob) {
+		Fuzzing::SaveSeed(kind == c_DigestBlob ? "digest" : "objects", blob);
+	}
 	if (kind == c_DigestBlob) {
 		// The host is told which of its objects this machine doesn't have the way it does, or that there is no matching it by recreating objects.
 		DumpActorsForCorrection();
@@ -1958,6 +1980,9 @@ bool NetLockstep::RebuildGame(std::string_view packed) {
 	std::vector<RebuildPacket::Layer> layers;
 	std::string failure = "it didn't unpack";
 	bool unpacked = RebuildPacket::Unpack(packed, expected, c_MaxRebuildTextSize, gameText, layers);
+	if (unpacked) {
+		Fuzzing::SaveSeed("rebuild", gameText);
+	}
 	// Everything that the simulation goes by and that isn't in the save has to end up the same on both machines: how much time has passed, which unique IDs get handed out next, and the random numbers.
 	// Each rebuild hands out unique IDs from a range of its own, so that none of them can be one that an object from before still has.
 	static_assert((int64_t(c_MaxReloadCount) + 1) << 32 < int64_t(1) << MovableObject::c_UniqueIDCountBits, "The last rebuild has to have unique IDs left to hand out.");

@@ -155,6 +155,14 @@ elif compiler.get_argument_syntax()== 'msvc'
 else
   error('Using unknown compiler, please use gcc or msvc compatible compilers')
 endif
+if get_option('fuzzing')
+  # libFuzzer without its main, which -fuzz starts from inside the game. The sanitizers come from -Db_sanitize.
+  # shortcut: only the macOS runtime is named here; add the Linux one if fuzzing moves there.
+  resource_dir = run_command(meson.get_compiler('cpp').cmd_array() + ['-print-resource-dir'], check: true).stdout().strip()
+  preprocessor_flags += ['-DCCCP_FUZZING']
+  extra_args += ['-fsanitize=fuzzer-no-link']
+  link_args += [resource_dir / 'lib' / 'darwin' / 'libclang_rt.fuzzer_no_main_osx.a']
+endif
 add_project_arguments(preprocessor_flags, extra_args, language:'cpp')
 add_project_link_arguments(link_args, language:'cpp')
 

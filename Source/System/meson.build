@@ -29,6 +29,7 @@ sources += files(
 'UntrustedInput.cpp',
 'SecurityCheck.cpp',
 'RebuildPacket.cpp',
+'Fuzzing.cpp',
 'InstantInput.cpp',
 'InputMapping.cpp',
 'PathFinder.cpp',

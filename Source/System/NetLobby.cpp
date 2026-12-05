@@ -9,6 +9,7 @@
 #include "Scene.h"
 #include "SceneMan.h"
 #include "DataModule.h"
+#include "Fuzzing.h"
 #include "GameVersion.h"
 #include "MovableMan.h"
 #include "SettingsMan.h"
@@ -361,6 +362,117 @@ void NetLobby::StartGame(const Setup& setup) {
 	}
 }
 
+void NetLobby::HandleAnnouncement(const std::string& text, const sockaddr_in& sender) {
+	std::vector<std::string> lines = SplitLines(text);
+	if (lines.size() < 6 || lines[0] != c_AnnounceMark) {
+		return;
+	}
+	char address[INET_ADDRSTRLEN] = {};
+	inet_ntop(AF_INET, &sender.sin_addr, address, sizeof(address));
+	Game game{address, std::atoi(lines[1].c_str()), lines[3].substr(0, 32), lines[4].substr(0, 64), lines[5].substr(0, 64), lines[2] == "1"};
+	// A host on this same machine is heard both directly and over the network, and only has to be listed once.
+	size_t index = 0;
+	while (index < s_Games.size() && (s_Games[index].Port != game.Port || s_Games[index].HostName != game.HostName)) {
+		++index;
+	}
+	if (index == s_Games.size() && s_Games.size() < 32) {
+		s_Games.emplace_back();
+		s_GamesLastHeardFrom.emplace_back();
+	}
+	if (index < s_Games.size()) {
+		// The direct way to a host on this machine is the one that is sure to work.
+		if (s_Games[index].Address == "127.0.0.1") {
+			game.Address = s_Games[index].Address;
+		}
+		s_Games[index] = game;
+		s_GamesLastHeardFrom[index] = Clock::now();
+	}
+}
+
+void NetLobby::HandleHostSide(const std::string& received, const sockaddr_in& sender) {
+	std::string message = received;
+	std::string extras = TakePart(message, c_ExtrasMark);
+	std::string agreement = TakePart(message, c_AgreementMark);
+	std::string controlScheme = TakePart(message, c_ControlSchemeMark);
+	std::vector<std::string> lines = SplitLines(message);
+	bool fromPeer = s_HasPeer && sender.sin_addr.s_addr == s_PeerAddress.sin_addr.s_addr && sender.sin_port == s_PeerAddress.sin_port;
+	if (lines.empty()) {
+		return;
+	} else if (lines[0] == "L join" && lines.size() >= 3 && (fromPeer || !s_HasPeer)) {
+		// The device, the request number and the request are a line each, and the setup that the player is ready for is the rest.
+		std::vector<std::string> extraLines = SplitLines(extras);
+		extraLines.resize(std::max<size_t>(extraLines.size(), 3));
+		size_t readySetupStart = 0;
+		for (int line = 0; line < 3 && readySetupStart != std::string::npos; ++line) {
+			readySetupStart = extras.find('\n', readySetupStart);
+			readySetupStart += readySetupStart == std::string::npos ? 0 : 1;
+		}
+		s_PeerDevice = std::atoi(extraLines[0].c_str());
+		s_PeerReadySetup = readySetupStart == std::string::npos ? "" : extras.substr(readySetupStart);
+		int requestCount = std::atoi(extraLines[1].c_str());
+		if (s_HasPeer && requestCount != s_PeerRequestCount) {
+			s_PeerRequest = extraLines[2].substr(0, 80);
+		}
+		s_PeerRequestCount = requestCount;
+		// A player who stops being ready while the game is being started calls the start off.
+		if (lines[1] != "1") {
+			s_Starting = false;
+		}
+		s_HasPeer = true;
+		s_PeerAddress = sender;
+		s_PeerLastHeardFrom = Clock::now();
+		s_PeerReady = lines[1] == "1";
+		s_PeerName = lines[2].substr(0, 32);
+		s_PeerControlScheme = controlScheme;
+		s_PeerAgreement = agreement;
+	} else if (lines[0] == "L join") {
+		std::string_view full = "L full";
+		sendto(s_GameSocket, full.data(), full.size(), 0, reinterpret_cast<const sockaddr*>(&sender), sizeof(sender));
+	} else if (fromPeer && lines[0] == "L leave") {
+		s_HasPeer = false;
+		s_Starting = false;
+		s_PeerRequest.clear();
+	} else if (fromPeer && lines[0] == "L started" && s_Starting) {
+		s_GameIsToStart = true;
+	}
+}
+
+void NetLobby::HandleJoinerSide(const std::string& received) {
+	std::string text = received;
+	std::string extras = TakePart(text, c_ExtrasMark);
+	std::string agreement = TakePart(text, c_AgreementMark);
+	std::string controlScheme = TakePart(text, c_ControlSchemeMark);
+	size_t nameStart = text.find('\n');
+	size_t setupStart = nameStart == std::string::npos ? nameStart : text.find('\n', nameStart + 1);
+	bool isStart = text.starts_with("L start\n");
+	if (text == "L full" || text == "L leave") {
+		s_Error = text == "L full" ? s_PeerName + "'s game is full." : s_PeerName + " closed the game.";
+		std::string error = s_Error;
+		Leave();
+		s_Error = error;
+	} else if ((isStart || text.starts_with("L lobby\n")) && setupStart != std::string::npos && !s_GameIsToStart) {
+		Setup setup;
+		if (setup.FromText(text.substr(setupStart + 1))) {
+			s_HasPeer = true;
+			s_PeerLastHeardFrom = Clock::now();
+			s_PeerName = text.substr(nameStart + 1, setupStart - nameStart - 1).substr(0, 32);
+			// Being ready was for the game as it was set up then. The game that starts is that one with its random techs settled, so it differing is as it should be.
+			if (!isStart && s_Ready && setup.ToText() != s_ReadySetup) {
+				Setup readySetup;
+				readySetup.FromText(s_ReadySetup);
+				s_ChangeSinceReady = DescribeChange(readySetup, setup);
+				s_Ready = false;
+			}
+			s_Setup = setup;
+			s_PeerDevice = std::atoi(extras.c_str());
+			s_PeerControlScheme = controlScheme;
+			s_PeerAgreement = agreement;
+			// The host only starts a game that this machine said it was ready for, but it may have changed its mind and that not have got there yet.
+			s_GameIsToStart = isStart && s_Ready && setup.HasPlayersOnTeams() && HasContentFor(setup) && GetDisagreement().empty();
+		}
+	}
+}
+
 void NetLobby::Update() {
 	auto now = Clock::now();
 	char buffer[16384];
@@ -369,30 +481,9 @@ void NetLobby::Update() {
 		sockaddr_in sender{};
 		socklen_t senderSize = sizeof(sender);
 		for (int received; (received = NetSocket::ReceiveNow(s_AnnounceSocket, buffer, sizeof(buffer), reinterpret_cast<sockaddr*>(&sender), &senderSize)) > 0; senderSize = sizeof(sender)) {
-			std::vector<std::string> lines = SplitLines(std::string(buffer, static_cast<size_t>(received)));
-			if (lines.size() < 6 || lines[0] != c_AnnounceMark) {
-				continue;
-			}
-			char address[INET_ADDRSTRLEN] = {};
-			inet_ntop(AF_INET, &sender.sin_addr, address, sizeof(address));
-			Game game{address, std::atoi(lines[1].c_str()), lines[3].substr(0, 32), lines[4].substr(0, 64), lines[5].substr(0, 64), lines[2] == "1"};
-			// A host on this same machine is heard both directly and over the network, and only has to be listed once.
-			size_t index = 0;
-			while (index < s_Games.size() && (s_Games[index].Port != game.Port || s_Games[index].HostName != game.HostName)) {
-				++index;
-			}
-			if (index == s_Games.size() && s_Games.size() < 32) {
-				s_Games.emplace_back();
-				s_GamesLastHeardFrom.emplace_back();
-			}
-			if (index < s_Games.size()) {
-				// The direct way to a host on this machine is the one that is sure to work.
-				if (s_Games[index].Address == "127.0.0.1") {
-					game.Address = s_Games[index].Address;
-				}
-				s_Games[index] = game;
-				s_GamesLastHeardFrom[index] = now;
-			}
+			std::string text(buffer, static_cast<size_t>(received));
+			Fuzzing::SaveSeed("lobby-announce", text);
+			HandleAnnouncement(text, sender);
 		}
 		for (size_t index = s_Games.size(); index-- > 0;) {
 			if (now - s_GamesLastHeardFrom[index] > c_Timeout) {
@@ -405,50 +496,8 @@ void NetLobby::Update() {
 		socklen_t senderSize = sizeof(sender);
 		for (int received; (received = NetSocket::ReceiveNow(s_GameSocket, buffer, sizeof(buffer), reinterpret_cast<sockaddr*>(&sender), &senderSize)) > 0; senderSize = sizeof(sender)) {
 			std::string message(buffer, static_cast<size_t>(received));
-			std::string extras = TakePart(message, c_ExtrasMark);
-			std::string agreement = TakePart(message, c_AgreementMark);
-			std::string controlScheme = TakePart(message, c_ControlSchemeMark);
-			std::vector<std::string> lines = SplitLines(message);
-			bool fromPeer = s_HasPeer && sender.sin_addr.s_addr == s_PeerAddress.sin_addr.s_addr && sender.sin_port == s_PeerAddress.sin_port;
-			if (lines.empty()) {
-				continue;
-			} else if (lines[0] == "L join" && lines.size() >= 3 && (fromPeer || !s_HasPeer)) {
-				// The device, the request number and the request are a line each, and the setup that the player is ready for is the rest.
-				std::vector<std::string> extraLines = SplitLines(extras);
-				extraLines.resize(std::max<size_t>(extraLines.size(), 3));
-				size_t readySetupStart = 0;
-				for (int line = 0; line < 3 && readySetupStart != std::string::npos; ++line) {
-					readySetupStart = extras.find('\n', readySetupStart);
-					readySetupStart += readySetupStart == std::string::npos ? 0 : 1;
-				}
-				s_PeerDevice = std::atoi(extraLines[0].c_str());
-				s_PeerReadySetup = readySetupStart == std::string::npos ? "" : extras.substr(readySetupStart);
-				int requestCount = std::atoi(extraLines[1].c_str());
-				if (s_HasPeer && requestCount != s_PeerRequestCount) {
-					s_PeerRequest = extraLines[2].substr(0, 80);
-				}
-				s_PeerRequestCount = requestCount;
-				// A player who stops being ready while the game is being started calls the start off.
-				if (lines[1] != "1") {
-					s_Starting = false;
-				}
-				s_HasPeer = true;
-				s_PeerAddress = sender;
-				s_PeerLastHeardFrom = now;
-				s_PeerReady = lines[1] == "1";
-				s_PeerName = lines[2].substr(0, 32);
-				s_PeerControlScheme = controlScheme;
-				s_PeerAgreement = agreement;
-			} else if (lines[0] == "L join") {
-				std::string_view full = "L full";
-				sendto(s_GameSocket, full.data(), full.size(), 0, reinterpret_cast<sockaddr*>(&sender), senderSize);
-			} else if (fromPeer && lines[0] == "L leave") {
-				s_HasPeer = false;
-				s_Starting = false;
-				s_PeerRequest.clear();
-			} else if (fromPeer && lines[0] == "L started" && s_Starting) {
-				s_GameIsToStart = true;
-			}
+			Fuzzing::SaveSeed("lobby-host", message);
+			HandleHostSide(message, sender);
 		}
 		// Once the game is starting, the machine that joined only answers again when it has loaded the game, if its one "L started" got lost.
 		if (s_HasPeer && now - s_PeerLastHeardFrom > (s_Starting ? c_StartTimeout : c_Timeout) && !s_GameIsToStart) {
@@ -467,38 +516,10 @@ void NetLobby::Update() {
 	} else if (s_State == State::Joined) {
 		for (int received; (received = NetSocket::ReceiveNow(s_GameSocket, buffer, sizeof(buffer))) > 0;) {
 			std::string text(buffer, static_cast<size_t>(received));
-			std::string extras = TakePart(text, c_ExtrasMark);
-			std::string agreement = TakePart(text, c_AgreementMark);
-			std::string controlScheme = TakePart(text, c_ControlSchemeMark);
-			size_t nameStart = text.find('\n');
-			size_t setupStart = nameStart == std::string::npos ? nameStart : text.find('\n', nameStart + 1);
-			bool isStart = text.starts_with("L start\n");
-			if (text == "L full" || text == "L leave") {
-				s_Error = text == "L full" ? s_PeerName + "'s game is full." : s_PeerName + " closed the game.";
-				std::string error = s_Error;
-				Leave();
-				s_Error = error;
+			Fuzzing::SaveSeed("lobby-joiner", text);
+			HandleJoinerSide(text);
+			if (s_State != State::Joined) {
 				return;
-			} else if ((isStart || text.starts_with("L lobby\n")) && setupStart != std::string::npos && !s_GameIsToStart) {
-				Setup setup;
-				if (setup.FromText(text.substr(setupStart + 1))) {
-					s_HasPeer = true;
-					s_PeerLastHeardFrom = now;
-					s_PeerName = text.substr(nameStart + 1, setupStart - nameStart - 1).substr(0, 32);
-					// Being ready was for the game as it was set up then. The game that starts is that one with its random techs settled, so it differing is as it should be.
-					if (!isStart && s_Ready && setup.ToText() != s_ReadySetup) {
-						Setup readySetup;
-						readySetup.FromText(s_ReadySetup);
-						s_ChangeSinceReady = DescribeChange(readySetup, setup);
-						s_Ready = false;
-					}
-					s_Setup = setup;
-					s_PeerDevice = std::atoi(extras.c_str());
-					s_PeerControlScheme = controlScheme;
-					s_PeerAgreement = agreement;
-					// The host only starts a game that this machine said it was ready for, but it may have changed its mind and that not have got there yet.
-					s_GameIsToStart = isStart && s_Ready && setup.HasPlayersOnTeams() && HasContentFor(setup) && GetDisagreement().empty();
-				}
 			}
 		}
 		if (now - s_PeerLastHeardFrom > c_Timeout && !s_GameIsToStart) {

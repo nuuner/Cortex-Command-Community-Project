@@ -836,6 +836,7 @@
     <ClInclude Include="Source\System\InputDelayRule.h" />
     <ClInclude Include="Source\System\UntrustedInput.h" />
     <ClInclude Include="Source\System\SecurityCheck.h" />
+    <ClInclude Include="Source\System\Fuzzing.h" />
     <ClInclude Include="Source\System\RebuildPacket.h" />
     <ClInclude Include="Source\System\InstantInput.h" />
     <ClInclude Include="Source\System\NetSocket.h" />
@@ -1389,6 +1390,7 @@
     <ClCompile Include="Source\System\InputDelayRule.cpp" />
     <ClCompile Include="Source\System\UntrustedInput.cpp" />
     <ClCompile Include="Source\System\SecurityCheck.cpp" />
+    <ClCompile Include="Source\System\Fuzzing.cpp" />
     <ClCompile Include="Source\System\RebuildPacket.cpp" />
     <ClCompile Include="Source\System\InstantInput.cpp" />
     <ClCompile Include="Source\System\System.cpp" />

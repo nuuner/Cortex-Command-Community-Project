@@ -67,6 +67,7 @@
 #include "InputDelayRule.h"
 #include "NetLobby.h"
 #include "SecurityCheck.h"
+#include "Fuzzing.h"
 
 #include "RenderTarget.h"
 #include "tracy/Tracy.hpp"
@@ -203,6 +204,23 @@ void HandleEarlyMainArgs(int argCount, char** argValue) {
 			std::exit(turnsPassed && pendingInputPassed && instantInputPassed && inputDelayPassed ? 0 : 1);
 		} else if (currentArg == "-check-security") {
 			SecurityCheck::Request();
+		} else if (!lastArg && currentArg == "-fuzz") {
+			// libFuzzer gets the folders and -flag=value arguments that follow the target, up to the next of the game's own options.
+			// A job that libFuzzer's -fork starts has libFuzzer's arguments in front instead, up to -ignore_remaining_args=1, and the game's own after.
+			char** marker = std::find_if(argValue + 1, argValue + argCount, [](const char* arg) { return std::string_view(arg) == "-ignore_remaining_args=1"; });
+			int gameArgsStart = marker == argValue + argCount ? 1 : static_cast<int>(marker - argValue) + 1;
+			std::vector<std::string> fuzzerArgs(argValue + 1, argValue + gameArgsStart - (gameArgsStart > 1 ? 1 : 0));
+			int targetIndex = ++i;
+			while (i + 1 < argCount && (argValue[i + 1][0] != '-' || std::strchr(argValue[i + 1], '='))) {
+				fuzzerArgs.emplace_back(argValue[++i]);
+			}
+			std::vector<std::string> command{argValue[0]};
+			command.insert(command.end(), argValue + gameArgsStart, argValue + targetIndex + 1);
+			command.insert(command.end(), argValue + i + 1, argValue + argCount);
+			Fuzzing::Request(argValue[targetIndex], std::move(fuzzerArgs), false, std::move(command));
+		} else if (i + 2 < argCount && currentArg == "-fuzz-replay") {
+			std::string target = argValue[++i];
+			Fuzzing::Request(target, {argValue[++i]}, true);
 		} else if (!lastArg && currentArg == "-determinism-record") {
 			DeterminismChecker::StartRecording(argValue[++i]);
 		} else if (!lastArg && currentArg == "-determinism-verify") {
@@ -613,6 +631,7 @@ void RunGameLoop() {
 
 			InputRecorder::BeginSimUpdate();
 			NetLockstep::BeginSimUpdate();
+			Fuzzing::BeginSimUpdate();
 			updateLocalBuyMenu();
 			if (!lockstepWasPaused && !NetLockstep::IsPaused()) {
 				g_UInputMan.Update();
@@ -756,6 +775,12 @@ int main(int argc, char** argv) {
 	// The security checks need the data modules, and run instead of the game.
 	if (SecurityCheck::IsRequested()) {
 		std::exit(SecurityCheck::Run() ? 0 : 1);
+	}
+	// So does fuzzing, except for the targets that need a game, which starts as usual.
+	if (Fuzzing::IsRequested()) {
+		if (int exitCode = Fuzzing::RunAfterDataLoad(); exitCode >= 0) {
+			std::exit(exitCode);
+		}
 	}
 
 	if (!System::IsInExternalModuleValidationMode()) {

@@ -216,6 +216,16 @@ namespace RTE {
 		/// Gets what to show the player in the middle of the screen: who is being waited for, or that the game is paused. Empty when there is nothing to say.
 		static std::string GetOverlayText();
 
+		/// Takes in one message as if it had arrived from the host, as the joiner, for fuzzing.
+		/// @param text The message.
+		static void FuzzDatagram(std::string_view text);
+
+		/// Uses one blob as if it had arrived in full from the host for the current simulation update, for fuzzing.
+		/// @param kind What kind of blob it is, as its first byte says.
+		/// @param payload The rest of it, after the simulation update.
+		/// @return Whether the game was rebuilt.
+		static bool FuzzBlob(char kind, std::string_view payload);
+
 	private:
 		static constexpr long long c_MaxInputDelay = 30; //!< The most simulation updates that input can be held back for.
 		static constexpr Uint32 c_VirtualDeviceBase = 1000; //!< The mouse and keyboard ID of the first player. Each player gets a made up device, which is the same on both machines.
@@ -275,6 +285,10 @@ namespace RTE {
 
 		/// Reads the messages that have arrived from the other machine.
 		static void Receive();
+
+		/// Handles one message that arrived from the other machine.
+		/// @param text The message.
+		static void HandleDatagram(const std::string& text);
 
 		/// Handles a message from the other machine.
 		/// @param text The message.
