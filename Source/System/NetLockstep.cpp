@@ -1266,14 +1266,11 @@ void NetLockstep::SetUpControlSchemes() {
 		if (!s_ControlSchemesAreTakenOver) {
 			s_OwnControlSchemes[player].Create(*controlScheme);
 		}
-		if (s_ControlSchemeTexts[player].empty()) {
+		// Both machines read the same line, so the player's controls work the same on both, whatever each has in its own settings.
+		if (!controlScheme->FromFixedFields(s_ControlSchemeTexts[player])) {
+			controlScheme->Reset();
 			controlScheme->SetDevice(InputDevice::DEVICE_MOUSE_KEYB);
 			controlScheme->SetPreset(InputScheme::InputPreset::PresetMouseWASDKeys);
-		} else {
-			// Both machines read the same text, so the player's controls work the same on both, whatever each has in its own settings.
-			Reader reader(std::make_unique<std::istringstream>(s_ControlSchemeTexts[player]), "the other machine's control scheme", true, nullptr, false);
-			controlScheme->Reset();
-			reader >> *controlScheme;
 		}
 		// Whichever device it is for, the player's input arrives on a made up one, which is the same on both machines.
 		if (controlScheme->GetDevice() >= InputDevice::DEVICE_GAMEPAD_1) {

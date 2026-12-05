@@ -31,5 +31,9 @@ namespace RTE {
 		/// Checks that strict reading refuses what the other machine shouldn't be able to send, and still reads a real copy.
 		/// @return Whether all the cases passed.
 		static bool CheckStrictReading();
+
+		/// Checks that a control scheme survives being written as fixed fields and read back, and that lines out of range are refused.
+		/// @return Whether all the cases passed.
+		static bool CheckControlSchemeFields();
 	};
 } // namespace RTE

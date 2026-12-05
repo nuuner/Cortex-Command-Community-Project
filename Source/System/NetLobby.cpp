@@ -97,11 +97,7 @@ namespace {
 	std::string s_ReadySetup; //!< The setup that this machine's player said to be ready for, as text.
 	std::string s_PeerReadySetup; //!< The setup that the machine that joined said to be ready for.
 	std::string GetOwnControlSchemeText() {
-		auto stream = std::make_unique<std::ostringstream>();
-		std::ostringstream* text = stream.get();
-		Writer writer(std::move(stream));
-		writer << (s_LobbyControls ? *s_LobbyControls : *g_UInputMan.GetControlScheme(0));
-		return text->str();
+		return (s_LobbyControls ? *s_LobbyControls : *g_UInputMan.GetControlScheme(0)).ToFixedFields();
 	}
 
 	int s_RequestCount = 0; //!< How many requests this machine has made of the host.
@@ -614,7 +610,14 @@ std::string NetLobby::DescribeDisagreement(const std::string& ownText, const std
 }
 
 std::string NetLobby::GetDisagreement() {
-	return s_HasPeer ? DescribeDisagreement(GetAgreementText(), s_PeerAgreement, s_PeerName) : "";
+	if (!s_HasPeer) {
+		return "";
+	}
+	std::string disagreement = DescribeDisagreement(GetAgreementText(), s_PeerAgreement, s_PeerName);
+	if (disagreement.empty() && !s_PeerControlScheme.empty() && !InputScheme().FromFixedFields(s_PeerControlScheme)) {
+		disagreement = s_PeerName + "'s controls can't be read.";
+	}
+	return disagreement;
 }
 
 int NetLobby::GetOwnDevice() {

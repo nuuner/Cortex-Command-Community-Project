@@ -81,6 +81,15 @@ namespace RTE {
 		/// @param schemePreset The preset number to set the scheme to match. See InputPreset enumeration.
 		void SetPreset(InputPreset schemePreset = InputPreset::NoPreset);
 
+		/// Writes this scheme as one line of numbers, for the other machine in a multiplayer game: the device, preset, deadzone type, deadzone and digital aim speed, then each input element's key, mouse button, gamepad button, axis, direction and whether the direction is mapped. Floats are written as their bits.
+		/// @return The line.
+		std::string ToFixedFields() const;
+
+		/// Sets this scheme from a line written by ToFixedFields, which can come from the other machine.
+		/// @param fields The line.
+		/// @return Whether it had exactly the fields, each in range. Nothing changes if not.
+		bool FromFixedFields(std::string_view fields);
+
 		/// Gets the InputMappings for this.
 		/// @return The input mappings array, which is INPUT_COUNT large.
 		std::array<InputMapping, InputElements::INPUT_COUNT>* GetInputMappings() { return &m_InputMappings; }
