@@ -66,6 +66,8 @@
 #include "InstantInput.h"
 #include "InputDelayRule.h"
 #include "NetLobby.h"
+#include "SecurityCheck.h"
+#include "Fuzzing.h"
 
 #include "RenderTarget.h"
 #include "tracy/Tracy.hpp"
@@ -199,10 +201,30 @@ void HandleEarlyMainArgs(int argCount, char** argValue) {
 			bool pendingInputPassed = PendingInput::Check();
 			bool instantInputPassed = InstantInput::Check();
 			bool inputDelayPassed = InputDelayRule::Check();
+			bool historyPassed = DeterminismChecker::CheckHistory();
 			// The managers aren't made yet at this point, and the live input check needs the input one.
 			UInputMan::Construct();
 			bool liveInputPassed = UInputMan::CheckLiveInput();
-			std::exit(turnsPassed && pendingInputPassed && instantInputPassed && inputDelayPassed && liveInputPassed ? 0 : 1);
+			std::exit(turnsPassed && pendingInputPassed && instantInputPassed && inputDelayPassed && historyPassed && liveInputPassed ? 0 : 1);
+		} else if (currentArg == "-check-security") {
+			SecurityCheck::Request();
+		} else if (!lastArg && currentArg == "-fuzz") {
+			// libFuzzer gets the folders and -flag=value arguments that follow the target, up to the next of the game's own options.
+			// A job that libFuzzer's -fork starts has libFuzzer's arguments in front instead, up to -ignore_remaining_args=1, and the game's own after.
+			char** marker = std::find_if(argValue + 1, argValue + argCount, [](const char* arg) { return std::string_view(arg) == "-ignore_remaining_args=1"; });
+			int gameArgsStart = marker == argValue + argCount ? 1 : static_cast<int>(marker - argValue) + 1;
+			std::vector<std::string> fuzzerArgs(argValue + 1, argValue + gameArgsStart - (gameArgsStart > 1 ? 1 : 0));
+			int targetIndex = ++i;
+			while (i + 1 < argCount && (argValue[i + 1][0] != '-' || std::strchr(argValue[i + 1], '='))) {
+				fuzzerArgs.emplace_back(argValue[++i]);
+			}
+			std::vector<std::string> command{argValue[0]};
+			command.insert(command.end(), argValue + gameArgsStart, argValue + targetIndex + 1);
+			command.insert(command.end(), argValue + i + 1, argValue + argCount);
+			Fuzzing::Request(argValue[targetIndex], std::move(fuzzerArgs), false, std::move(command));
+		} else if (i + 2 < argCount && currentArg == "-fuzz-replay") {
+			std::string target = argValue[++i];
+			Fuzzing::Request(target, {argValue[++i]}, true, std::vector<std::string>(argValue, argValue + argCount));
 		} else if (!lastArg && currentArg == "-determinism-record") {
 			DeterminismChecker::StartRecording(argValue[++i]);
 		} else if (!lastArg && currentArg == "-determinism-verify") {
@@ -221,6 +243,8 @@ void HandleEarlyMainArgs(int argCount, char** argValue) {
 			NetLockstep::SetForcedResyncUpdate(std::atoll(argValue[++i]));
 		} else if (!lastArg && currentArg == "-net-force-desync") {
 			NetLockstep::SetForcedDesyncUpdate(std::atoll(argValue[++i]));
+		} else if (!lastArg && currentArg == "-net-attack") {
+			NetLockstep::SetAttack(argValue[++i]);
 		} else if (!lastArg && currentArg == "-net-loss") {
 			NetLockstep::SetArtificialLoss(std::atoi(argValue[++i]));
 		} else if (!lastArg && currentArg == "-net-bandwidth") {
@@ -611,6 +635,7 @@ void RunGameLoop() {
 
 			InputRecorder::BeginSimUpdate();
 			NetLockstep::BeginSimUpdate();
+			Fuzzing::BeginSimUpdate();
 			updateLocalBuyMenu();
 			if (!lockstepWasPaused && !NetLockstep::IsPaused()) {
 				g_UInputMan.Update();
@@ -621,6 +646,8 @@ void RunGameLoop() {
 
 				g_ConsoleMan.Update();
 				g_ActivityMan.Update();
+				// The activity's scripts run between the lockstep hash and the first step MovableMan checks.
+				DeterminismCheckSimState("Activity updated");
 
 				if (g_SceneMan.GetScene()) {
 					g_SceneMan.GetScene()->Update();
@@ -750,6 +777,17 @@ int main(int argc, char** argv) {
 	HandleMainArgs(argc, argv);
 
 	g_PresetMan.LoadAllDataModules();
+
+	// The security checks need the data modules, and run instead of the game.
+	if (SecurityCheck::IsRequested()) {
+		std::exit(SecurityCheck::Run() ? 0 : 1);
+	}
+	// So does fuzzing, except for the targets that need a game, which starts as usual.
+	if (Fuzzing::IsRequested()) {
+		if (int exitCode = Fuzzing::RunAfterDataLoad(); exitCode >= 0) {
+			std::exit(exitCode);
+		}
+	}
 
 	if (!System::IsInExternalModuleValidationMode()) {
 		// Load the different input device icons. This can't be done during UInputMan::Create() because the icon presets don't exist so we need to do this after modules are loaded.

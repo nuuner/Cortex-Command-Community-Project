@@ -5,6 +5,7 @@
 #include <memory>
 #include <stack>
 #include <istream>
+#include <string_view>
 
 namespace RTE {
 
@@ -132,6 +133,40 @@ namespace RTE {
 		/// Makes an error message box pop up for the user that tells them something went wrong with the reading, and where.
 		/// @param errorDesc The message describing what's wrong.
 		void ReportError(const std::string& errorDesc) const;
+
+		/// Makes this read what came from the other machine in a multiplayer game: an error fails the read instead of aborting, no other file is included, and every number has to read as one and be in bounds.
+		void SetStrict() { m_Strict = true; }
+
+		/// Tells whether this reads strictly, as for what came from the other machine.
+		/// @return Whether it does.
+		bool IsStrict() const { return m_Strict; }
+
+		/// Tells whether a strict read has failed. What was read then can't be used.
+		/// @return Whether it has.
+		bool HasFailed() const { return !m_Failure.empty(); }
+
+		/// Gets why a strict read failed: the first error, with where it was.
+		/// @return The error, or empty if there was none.
+		const std::string& GetFailure() const { return m_Failure; }
+
+		/// In a strict read, fails the read unless a path names a file inside a loaded module.
+		/// @param path The path, as read.
+		/// @param requiredExtension What the path has to end in, or empty for anything.
+		/// @return Whether the path can be used.
+		bool CheckPath(const std::string& path, std::string_view requiredExtension = {});
+
+		/// In a strict read, fails the read unless a name can be pasted into Lua as a name and nothing else.
+		/// @param name The name, as read.
+		/// @return Whether the name can be used.
+		bool CheckLuaName(const std::string& name);
+
+		/// In a strict read, fails the read unless a number is in a range.
+		/// @param value The number, as read.
+		/// @param min The smallest it can be.
+		/// @param end What it has to be below.
+		/// @param what What the number is, for the error.
+		/// @return Whether the number can be used.
+		bool CheckRange(long long value, long long min, long long end, std::string_view what);
 #pragma endregion
 
 #pragma region Operator Overloads
@@ -153,46 +188,55 @@ namespace RTE {
 			int temp;
 			*m_Stream >> temp;
 			var = temp;
+			CheckStrictNumber();
 			return *this;
 		}
 		Reader& operator>>(short& var) {
 			DiscardEmptySpace();
 			*m_Stream >> var;
+			CheckStrictNumber();
 			return *this;
 		}
 		Reader& operator>>(unsigned short& var) {
 			DiscardEmptySpace();
 			*m_Stream >> var;
+			CheckStrictNumber();
 			return *this;
 		}
 		Reader& operator>>(int& var) {
 			DiscardEmptySpace();
 			*m_Stream >> var;
+			CheckStrictNumber();
 			return *this;
 		}
 		Reader& operator>>(unsigned int& var) {
 			DiscardEmptySpace();
 			*m_Stream >> var;
+			CheckStrictNumber();
 			return *this;
 		}
 		Reader& operator>>(long& var) {
 			DiscardEmptySpace();
 			*m_Stream >> var;
+			CheckStrictNumber();
 			return *this;
 		}
 		Reader& operator>>(unsigned long& var) {
 			DiscardEmptySpace();
 			*m_Stream >> var;
+			CheckStrictNumber();
 			return *this;
 		}
 		Reader& operator>>(long long& var) {
 			DiscardEmptySpace();
 			*m_Stream >> var;
+			CheckStrictNumber();
 			return *this;
 		}
 		Reader& operator>>(unsigned long long& var) {
 			DiscardEmptySpace();
 			*m_Stream >> var;
+			CheckStrictNumber();
 			return *this;
 		}
 		// Yeah, this is dumb - read as double and cast.
@@ -201,12 +245,15 @@ namespace RTE {
 			DiscardEmptySpace();
 			double var2;
 			*m_Stream >> var2;
-			var = static_cast<float>(var2);
+			var = CheckStrictNumber(var2, c_StrictFloatLimit) ? static_cast<float>(var2) : 0.0F;
 			return *this;
 		}
 		Reader& operator>>(double& var) {
 			DiscardEmptySpace();
 			*m_Stream >> var;
+			if (!CheckStrictNumber(var, c_StrictDoubleLimit)) {
+				var = 0.0;
+			}
 			return *this;
 		}
 		Reader& operator>>(std::string& var) {
@@ -250,6 +297,8 @@ namespace RTE {
 		bool m_SkipIncludes; //!< Indicates whether reader should skip included files.
 		bool m_CanFail; //!< Whether it's ok for the Reader to fail reading a file and fail silently instead of aborting.
 		bool m_NonModulePath; //!< Whether this Reader is reading from path that is not a DataModule and should just read it as provided.
+		bool m_Strict = false; //!< Whether this reads what came from the other machine, which fails on any error and takes no includes or numbers out of bounds.
+		mutable std::string m_Failure; //!< The first error of a strict read, or empty.
 
 		std::stack<int> m_BlockCommentOpenTagLines; //<! Stores lines on which block comment open tags are encountered. Used for error reporting when a file stream ends with an open block comment.
 
@@ -258,6 +307,18 @@ namespace RTE {
 		int m_ObjectEndings;
 
 	private:
+		static constexpr double c_StrictFloatLimit = 1.0e7; //!< The biggest float a strict read takes, as UntrustedInput::c_FloatLimit.
+		static constexpr double c_StrictDoubleLimit = 1.0e15; //!< The biggest double a strict read takes, as UntrustedInput::c_DoubleLimit.
+
+		/// In a strict read, fails the read if the last number didn't read as one.
+		void CheckStrictNumber();
+
+		/// In a strict read, fails the read if the last number didn't read as one, isn't finite, or is bigger than a limit either way.
+		/// @param value The number.
+		/// @param limit The limit.
+		/// @return Whether the number can be used.
+		bool CheckStrictNumber(double value, double limit);
+
 #pragma region Reading Operations
 		/// When ReadPropName encounters the property name "IncludeFile", it will automatically call this function to get started reading on that file.
 		/// This will create a new stream to the include file.

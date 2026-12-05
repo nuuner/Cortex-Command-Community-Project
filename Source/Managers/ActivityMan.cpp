@@ -97,13 +97,7 @@ bool ActivityMan::ForceAbortSave() {
 #define HACK_MZ_COMPRESS_LEVEL_FAST 2
 #define HACK_MZ_COMPRESS_METHOD_DEFLATE 8
 
-bool ActivityMan::SaveCurrentGame(const std::string& fileName) {
-	if (m_SaveGameTask.valid()) {
-		m_SaveGameTask.wait();
-	}
-
-	ZoneScopedN("Save Game");
-
+bool ActivityMan::WriteCurrentGame(const std::string& saveName, std::string& gameText, std::vector<SceneLayerInfo>& layers) {
 	Scene* scene = g_SceneMan.GetScene();
 	GAScripted* activity = dynamic_cast<GAScripted*>(GetActivity());
 
@@ -113,9 +107,8 @@ bool ActivityMan::SaveCurrentGame(const std::string& fileName) {
 	}
 
 	// Get BITMAPS so save into our zip, do this async so we can copy the scene info at the same time
-	std::vector<SceneLayerInfo>* sceneLayerInfos = new std::vector<SceneLayerInfo>();
 	std::future<void> copyBitmaps = g_ThreadMan.GetBackgroundThreadPool().submit([&]() {
-		*sceneLayerInfos = std::move(scene->GetCopiedSceneLayerBitmaps());
+		layers = scene->GetCopiedSceneLayerBitmaps();
 	});
 
 	// We need a copy of our scene, because we have to do some fixup to remove PLACEONLOAD items and only keep the current MovableMan state.
@@ -125,12 +118,12 @@ bool ActivityMan::SaveCurrentGame(const std::string& fileName) {
 	modifiableScene->ClearPlacedObjectSet(Scene::PlacedObjectSets::PLACEONLOAD, true);
 
 	// Become our own original preset, instead of being a copy of the Scene we got cloned from, so we don't still pick up the PlacedObjectSets from our parent when loading.
-	modifiableScene->SetPresetName(fileName);
+	modifiableScene->SetPresetName(saveName);
 	modifiableScene->MigrateToModule(g_PresetMan.GetModuleID(c_UserScriptedSavesModuleName));
 	modifiableScene->SetSavedGameInternal(true);
 
 	// Make sure the terrain is also treated as an original preset, otherwise it will screw up if we save then load then save again, since it'll try to be a CopyOf of itself.
-	modifiableScene->GetTerrain()->SetPresetName(fileName);
+	modifiableScene->GetTerrain()->SetPresetName(saveName);
 	modifiableScene->GetTerrain()->MigrateToModule(g_PresetMan.GetModuleID(c_UserScriptedSavesModuleName));
 
 	// See our content files to point to our save game location. This won't actually save a file here- but it allows us to set these up as in-memory ContentFiles on load
@@ -152,6 +145,7 @@ bool ActivityMan::SaveCurrentGame(const std::string& fileName) {
 	}
 
 	std::unique_ptr<std::stringstream> iniStream = std::make_unique<std::stringstream>();
+	std::stringstream* iniText = iniStream.get();
 
 	// Block the main thread for a bit to let the Writer access the relevant data.
 	std::unique_ptr<Writer> writer(std::make_unique<Writer>(std::move(iniStream)));
@@ -172,29 +166,57 @@ bool ActivityMan::SaveCurrentGame(const std::string& fileName) {
 	writer->NewPropertyWithValue("PlaceUnitsIfSceneIsRestarted", g_SceneMan.GetPlaceUnitsOnLoad());
 	writer->NewPropertyWithValue("Scene", modifiableScene.get());
 
+	iniText->flush();
+	gameText = iniText->str();
+	copyBitmaps.wait();
+
+	// We didn't transfer ownership, so we must be very careful that sceneAltered's deletion doesn't touch the stuff we got from MovableMan.
+	modifiableScene->ClearPlacedObjectSet(Scene::PlacedObjectSets::PLACEONLOAD, false);
+	return true;
+}
+
+bool ActivityMan::SaveCurrentGame(const std::string& fileName) {
+	if (m_SaveGameTask.valid()) {
+		m_SaveGameTask.wait();
+	}
+
+	ZoneScopedN("Save Game");
+
+	// A save is the player's own file, and the joiner's game is the host's.
+	if (NetLockstep::IsActive() && NetLockstep::GetLocalPlayer() != 0) {
+		g_ConsoleMan.PrintString("ERROR: The player who joined can't save during a multiplayer game.");
+		return false;
+	}
+
+	std::vector<SceneLayerInfo>* sceneLayerInfos = new std::vector<SceneLayerInfo>();
+	std::string gameText;
+	if (!WriteCurrentGame(fileName, gameText, *sceneLayerInfos)) {
+		delete sceneLayerInfos;
+		return false;
+	}
+	const Scene* scene = g_SceneMan.GetScene();
+	const Activity* activity = GetActivity();
+
 	// Save a small little file with index info (activity and original scene name) so we can display info in the samegame menu without needing to decompress and read through the entire zip
 	std::unique_ptr<std::stringstream> indexStream = std::make_unique<std::stringstream>();
 	Writer* indexWriter = new Writer(std::move(indexStream));
 	indexWriter->NewPropertyWithValue("ActivityName", activity->GetPresetName());
 	indexWriter->NewPropertyWithValue("OriginalScenePresetName", scene->GetPresetName());
 
-	auto saveWriterData = [fileName, sceneLayerInfos, indexWriter](Writer* mainWriter) {
+	auto saveWriterData = [fileName, sceneLayerInfos, indexWriter, gameText = std::move(gameText)]() {
 		// Create zip sav file
 		zipFile zippedSaveFile = zipOpen((g_PresetMan.GetFullModulePath(c_UserScriptedSavesModuleName) + "/" + fileName + ".ccsave").c_str(), APPEND_STATUS_CREATE);
 		if (!zippedSaveFile) {
 			g_ConsoleMan.PrintString("ERROR: Couldn't create zip save file!");
-			delete mainWriter;
 			delete indexWriter;
 			delete sceneLayerInfos;
 			return;
 		}
 
-		std::stringstream* mainStream = static_cast<std::stringstream*>(mainWriter->GetStream());
 		std::stringstream* indexStream = static_cast<std::stringstream*>(indexWriter->GetStream());
-		mainStream->flush();
 		indexStream->flush();
 
-		std::string_view mainStreamView = mainStream->view();
+		std::string_view mainStreamView = gameText;
 		std::string_view indexStreamView = indexStream->view();
 
 		zip_fileinfo zfi = {0};
@@ -258,18 +280,11 @@ bool ActivityMan::SaveCurrentGame(const std::string& fileName) {
 
 		zipClose(zippedSaveFile, fileName.c_str());
 
-		delete mainWriter;
 		delete indexWriter;
 		delete sceneLayerInfos;
 	};
 
-	copyBitmaps.wait();
-
-	// For some reason I can't std::move a unique ptr in, so just releasing and deleting manually...
-	m_SaveGameTask = g_ThreadMan.GetBackgroundThreadPool().submit(saveWriterData, writer.release());
-
-	// We didn't transfer ownership, so we must be very careful that sceneAltered's deletion doesn't touch the stuff we got from MovableMan.
-	modifiableScene->ClearPlacedObjectSet(Scene::PlacedObjectSets::PLACEONLOAD, false);
+	m_SaveGameTask = g_ThreadMan.GetBackgroundThreadPool().submit(std::move(saveWriterData));
 
 	g_ConsoleMan.PrintString("SYSTEM: Game saved to \"" + fileName + "\"!");
 	return true;
@@ -364,14 +379,36 @@ bool ActivityMan::LoadAndLaunchGame(const std::string& fileName) {
 		return false;
 	}
 
-	buffer[info.uncompressed_size] = 0; // null terminate
+	std::string gameText(buffer, info.uncompressed_size);
+	free(buffer);
+	unzClose(zippedSaveFile);
 
-	Reader reader(std::make_unique<std::istringstream>(buffer), filePath + "/Save.ini", true, nullptr, false);
+	std::string failure;
+	return LaunchGameFromMemory(fileName, gameText, {}, false, failure);
+}
+
+bool ActivityMan::LaunchGameFromMemory(const std::string& saveName, const std::string& gameText, std::vector<SceneLayerInfo> layers, bool strict, std::string& failure) {
+	// The layers go where the saved Scene's ContentFiles look for them, as a loaded save's PNGs do.
+	for (const SceneLayerInfo& layer: layers) {
+		SDL_Surface* image = SDL_CreateSurface(layer.bitmap->w, layer.bitmap->h, SDL_PIXELFORMAT_INDEX8);
+		for (int y = 0; y < layer.bitmap->h; ++y) {
+			std::memcpy(static_cast<unsigned char*>(image->pixels) + static_cast<size_t>(image->pitch) * y, layer.bitmap->line[y], layer.bitmap->w);
+		}
+		SDL_Palette* palette = ContentFile::DefaultPaletteToSDL();
+		SDL_SetSurfacePalette(image, palette);
+		SDL_DestroyPalette(palette);
+		ContentFile::ManuallyLoadDataPNG(g_PresetMan.GetFullModulePath(c_UserScriptedSavesModuleName) + "/Save " + layer.name + ".png", image);
+	}
+
+	Reader reader(std::make_unique<std::istringstream>(gameText), g_PresetMan.GetFullModulePath(c_UserScriptedSavesModuleName) + "/" + saveName + "/Save.ini", true, nullptr, false);
+	if (strict) {
+		reader.SetStrict();
+	}
 
 	std::unique_ptr<Scene> scene(std::make_unique<Scene>());
 	std::unique_ptr<GAScripted> activity(std::make_unique<GAScripted>());
 
-	std::string originalScenePresetName = fileName;
+	std::string originalScenePresetName = saveName;
 	bool placeObjectsIfSceneIsRestarted = true;
 	bool placeUnitsIfSceneIsRestarted = true;
 	while (reader.NextProperty()) {
@@ -389,9 +426,25 @@ bool ActivityMan::LoadAndLaunchGame(const std::string& fileName) {
 		}
 	}
 
-	free(buffer);
-
-	unzClose(zippedSaveFile);
+	if (strict) {
+		// The other machine's game runs this machine's script, so that it can't name another file or paste Lua in as the class name.
+		const GAScripted* running = dynamic_cast<const GAScripted*>(GetActivity());
+		if (!running) {
+			failure = "this machine isn't running a scripted Activity";
+			return false;
+		}
+		activity->SetScriptPath(running->GetScriptPath());
+		activity->SetLuaClassName(running->GetLuaClassName());
+		if (reader.HasFailed()) {
+			failure = reader.GetFailure();
+			return false;
+		}
+		// The Scene that was read is what gets loaded, and loading it uses its terrain.
+		if (!scene->GetTerrain()) {
+			failure = "its Scene has no terrain";
+			return false;
+		}
+	}
 
 	// SetSceneToLoad() doesn't Clone(), but when the Activity starts, it will eventually call LoadScene(), which does a Clone() of scene internally.
 	g_SceneMan.SetSceneToLoad(scene.get(), true, true);
@@ -403,7 +456,7 @@ bool ActivityMan::LoadAndLaunchGame(const std::string& fileName) {
 	// When this method exits, our Scene object will be destroyed, which will cause problems if you try to restart it. To avoid this, set the Scene to load to the preset object with the same name.
 	g_SceneMan.SetSceneToLoad(originalScenePresetName, placeObjectsIfSceneIsRestarted, placeUnitsIfSceneIsRestarted);
 
-	g_ConsoleMan.PrintString("SYSTEM: Game \"" + fileName + "\" loaded!");
+	g_ConsoleMan.PrintString("SYSTEM: Game \"" + saveName + "\" loaded!");
 
 	return true;
 }

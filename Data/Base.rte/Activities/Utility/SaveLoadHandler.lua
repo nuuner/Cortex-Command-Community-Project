@@ -36,6 +36,8 @@
 -- Yes, this means that valid entities that only exist in the lua state and not in the simulation can't really be saved and loaded. Those are wiped
 -- as soon a the lua state is deleted (i.e. you save and quit a game).
 
+local LiteralParser = require("Activities/Utility/LiteralParser");
+
 local SaveLoadHandler = {}
 
 function SaveLoadHandler:Create()
@@ -236,8 +238,7 @@ end
 function SaveLoadHandler:ParseTableForVectors(tab)
 	for k, v in pairs(tab) do
 		if type(v) == "string" and string.find(v, "Vector%(") then
-			local vector = loadstring("return " .. v)();
-			tab[k] = vector;	
+			tab[k] = LiteralParser.ParseVector(v) or v;
 		elseif type(v) == "table" then
 			self:ParseTableForVectors(v);
 		end
@@ -248,8 +249,7 @@ end
 function SaveLoadHandler:ParseTableForBoxes(tab)
 	for k, v in pairs(tab) do
 		if type(v) == "string" and string.find(v, "Box%(") then
-			local vector = loadstring("return " .. v)();
-			tab[k] = vector;	
+			tab[k] = LiteralParser.ParseBox(v) or v;
 		elseif type(v) == "table" then
 			self:ParseTableForBoxes(v);
 		end
@@ -292,7 +292,11 @@ end
 
 function SaveLoadHandler:DeserializeTable(serializedTable, name)
 
-	local tab = loadstring("return " .. serializedTable)()
+	local tab, problem = LiteralParser.Parse(serializedTable);
+	if not tab then
+		print("ERROR: SaveLoadHandler couldn't read " .. tostring(name or "a table") .. ": " .. problem);
+		return {};
+	end
 	-- Parse for saved MOSRotatings
 	-- Very mildly inefficient in terms of looping even after resolving a value, but it happens once on startup
 	if name and SaveLoadHandler.verboseLogging then

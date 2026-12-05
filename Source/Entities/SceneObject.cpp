@@ -61,7 +61,12 @@ int SceneObject::SOPlacer::ReadProperty(const std::string_view& propName, Reader
 		              m_RotAngle = rot.GetRadAngle();
 	              });
 	MatchProperty("HFlipped", { reader >> m_HFlipped; });
-	MatchProperty("Team", { reader >> m_Team; });
+	MatchProperty("Team", {
+		reader >> m_Team;
+		if (!reader.CheckRange(m_Team, Activity::NoTeam, Activity::MaxTeamCount, "team")) {
+			m_Team = Activity::NoTeam;
+		}
+	});
 
 	EndPropertyList;
 }
@@ -179,6 +184,9 @@ int SceneObject::ReadProperty(const std::string_view& propName, Reader& reader) 
 	MatchProperty("Team",
 	              {
 		              reader >> m_Team;
+		              if (!reader.CheckRange(m_Team, Activity::NoTeam, Activity::MaxTeamCount, "team")) {
+			              m_Team = Activity::NoTeam;
+		              }
 		              // Necessary to properly init (flag icons) some derived classes
 		              // (actually, this rarely matters since tehre won't be an activity going when this is read!)
 		              SetTeam(m_Team);

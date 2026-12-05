@@ -2,6 +2,11 @@
 #include "UInputMan.h"
 #include <SDL3/SDL.h>
 
+#include <bit>
+#include <charconv>
+#include <cmath>
+#include <format>
+
 using namespace RTE;
 
 const std::string InputScheme::c_ClassName = "InputScheme";
@@ -187,6 +192,87 @@ void InputScheme::ResetDeviceID() {
 		default:
 			break;
 	}
+}
+
+std::string InputScheme::ToFixedFields() const {
+	// Floats go as their bits, since there is no std::from_chars for floats everywhere this builds.
+	std::string line = std::format("{} {} {} {} {}", static_cast<int>(m_ActiveDevice), static_cast<int>(m_SchemePreset), static_cast<int>(m_JoystickDeadzoneType), std::bit_cast<uint32_t>(m_JoystickDeadzone), std::bit_cast<uint32_t>(m_DigitalAimSpeed));
+	for (const InputMapping& mapping: m_InputMappings) {
+		line += std::format(" {} {} {} {} {} {}", mapping.GetKey(), mapping.GetMouseButton(), mapping.GetJoyButton(), mapping.GetAxis(), mapping.GetDirection(), mapping.JoyDirMapped() ? 1 : 0);
+	}
+	return line;
+}
+
+bool InputScheme::FromFixedFields(std::string_view fields) {
+	const char* position = fields.data();
+	const char* end = fields.data() + fields.size();
+	bool first = true;
+	// Reads the next field as an integer in [min, max). Fields are separated by single spaces, with none before the first or after the last.
+	auto next = [&](int64_t min, int64_t max, int64_t& value) {
+		if (!first && (position == end || *position++ != ' ')) {
+			return false;
+		}
+		first = false;
+		auto [parsedEnd, error] = std::from_chars(position, end, value);
+		if (error != std::errc() || parsedEnd == position || (parsedEnd != end && *parsedEnd != ' ') || value < min || value >= max) {
+			return false;
+		}
+		position = parsedEnd;
+		return true;
+	};
+	auto nextFloat = [&](float min, float max, float& value) {
+		int64_t bits = 0;
+		if (!next(0, int64_t(1) << 32, bits)) {
+			return false;
+		}
+		value = std::bit_cast<float>(static_cast<uint32_t>(bits));
+		return std::isfinite(value) && value >= min && value <= max;
+	};
+
+	int64_t device = 0;
+	int64_t preset = 0;
+	int64_t deadzoneType = 0;
+	float deadzone = 0;
+	float aimSpeed = 0;
+	if (!next(0, InputDevice::DEVICE_COUNT, device) || !next(0, InputPreset::InputPresetCount, preset) || !next(DeadZoneType::CIRCLE, DeadZoneType::SQUARE + 1, deadzoneType) || !nextFloat(0.0F, 1.0F, deadzone) || !nextFloat(0.0F, 10.0F, aimSpeed)) {
+		return false;
+	}
+	std::array<InputMapping, InputElements::INPUT_COUNT> mappings;
+	for (InputMapping& mapping: mappings) {
+		int64_t key = 0;
+		int64_t mouseButton = 0;
+		int64_t joyButton = 0;
+		int64_t axis = 0;
+		int64_t direction = 0;
+		int64_t directionMapped = 0;
+		if (!next(0, SDL_SCANCODE_COUNT, key) || !next(MouseButtons::MOUSE_NONE, MouseButtons::MAX_MOUSE_BUTTONS, mouseButton) || !next(JoyButtons::JOY_NONE, SDL_GAMEPAD_BUTTON_COUNT, joyButton) || !next(0, SDL_GAMEPAD_AXIS_COUNT, axis) || !next(JoyDirections::JOYDIR_ONE, JoyDirections::JOYDIR_TWO + 1, direction) || !next(0, 2, directionMapped)) {
+			return false;
+		}
+		mapping.Reset();
+		mapping.SetKey(static_cast<int>(key));
+		mapping.SetMouseButton(static_cast<int>(mouseButton));
+		mapping.SetJoyButton(static_cast<int>(joyButton));
+		if (directionMapped) {
+			mapping.SetDirection(static_cast<int>(axis), static_cast<int>(direction));
+		}
+	}
+	if (position != end) {
+		return false;
+	}
+
+	SetDevice(static_cast<InputDevice>(device));
+	if (preset != InputPreset::NoPreset) {
+		SetPreset(static_cast<InputPreset>(preset));
+	} else {
+		SetPreset(InputPreset::NoPreset);
+		for (int element = 0; element < InputElements::INPUT_COUNT; ++element) {
+			m_InputMappings[element].Create(mappings[element]);
+		}
+	}
+	m_JoystickDeadzoneType = static_cast<DeadZoneType>(deadzoneType);
+	m_JoystickDeadzone = deadzone;
+	m_DigitalAimSpeed = aimSpeed;
+	return true;
 }
 
 void InputScheme::SetPreset(InputPreset schemePreset) {

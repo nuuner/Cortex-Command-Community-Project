@@ -73,7 +73,12 @@ int ContentFile::ReadProperty(const std::string_view& propName, Reader& reader) 
 	StartPropertyList(return Serializable::ReadProperty(propName, reader));
 
 	MatchForwards("FilePath")
-	MatchProperty("Path", { SetDataPath(reader.ReadPropValue()); });
+	MatchProperty("Path", {
+		std::string dataPath = reader.ReadPropValue();
+		if (reader.CheckPath(dataPath)) {
+			SetDataPath(dataPath);
+		}
+	});
 	MatchProperty("IsMemoryPNG", { reader >> m_IsMemoryPNG; });
 
 	EndPropertyList;

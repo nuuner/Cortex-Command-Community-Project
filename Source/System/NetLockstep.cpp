@@ -4,6 +4,7 @@
 #include "ActivityMan.h"
 #include "BuyMenuGUI.h"
 #include "GameActivity.h"
+#include "GAScripted.h"
 #include "LuaMan.h"
 #include "MovableMan.h"
 #include "PresetMan.h"
@@ -12,6 +13,7 @@
 #include "TimerMan.h"
 
 #include "DeterminismChecker.h"
+#include "Fuzzing.h"
 #include "GameVersion.h"
 #include "ConsoleMan.h"
 #include "InputRecorder.h"
@@ -23,6 +25,9 @@
 #include "UInputMan.h"
 #include "RTETools.h"
 #include "System.h"
+#include "RebuildPacket.h"
+#include "SceneLayer.h"
+#include "Base64/base64.h"
 
 #include <algorithm>
 #include <atomic>
@@ -70,13 +75,14 @@ int NetLockstep::s_LocalPlayer = 0;
 std::string NetLockstep::s_LastGameEnding;
 long long NetLockstep::s_ForcedResyncUpdate = -1;
 long long NetLockstep::s_ForcedDesyncUpdate = -1;
+std::string NetLockstep::s_Attack;
 
 namespace {
 	using Clock = std::chrono::steady_clock;
 
 	constexpr size_t c_MaxMessageSize = 7000; //!< How long a message's input can get before the rest is left for the next one, in bytes. Each message starts over from what the other machine last confirmed, so this has to hold all the input of a round trip at high ping, while the whole message stays under the 9 KB that a Mac can send.
 	constexpr int c_PlayerCount = 2; //!< How many machines, and so players, there are.
-	constexpr long long c_HashInterval = 30; //!< How many simulation updates there are between the state hashes that get compared.
+	constexpr long long c_HashInterval = 1; //!< How many simulation updates there are between the state hashes that get compared. Every one, so that a desync names the update it started at, not one up to a second later.
 	constexpr size_t c_ResentHashCount = 3; //!< How many of the latest state hashes each message repeats.
 	constexpr long long c_StallNoticeInterval = 30; //!< The fewest simulation updates there are between this machine's notices to the other one that it waited for its input.
 	constexpr long long c_StartSettleUpdates = 60; //!< How many simulation updates at the start of a game the waits aren't told to the other machine for, since the machines are still falling into step then.
@@ -94,6 +100,8 @@ namespace {
 
 	constexpr size_t c_BlobPartSize = 1000; //!< How much of something big each message carries, in bytes.
 	constexpr size_t c_MaxBlobSize = 64 * 1024 * 1024; //!< The biggest thing that the other machine is believed about, in bytes.
+	constexpr size_t c_MaxRebuildTextSize = 8 * 1024 * 1024; //!< The longest game text that a rebuild is taken with, in bytes. The biggest seen was 313 KB, 15 s into Bunker Breach; a long game holds more objects.
+	const std::string c_ReloadSaveName = "LockstepReload"; //!< The name that the game a rebuild is made from is written and launched under. Nothing is written to disk under it.
 	constexpr double c_FirstBlobPartsPerSecond = 4000.0; //!< How many parts of something big get sent each second to begin with.
 	constexpr double c_MinBlobPartsPerSecond = 250.0; //!< How few parts of something big get sent each second at the least, however few get through.
 	constexpr double c_MaxBlobPartsPerSecond = 16000.0; //!< How many parts of something big get sent each second at the most.
@@ -165,6 +173,7 @@ namespace {
 		std::vector<uint32_t> LuaRandomNumbers;
 		std::array<float, Activity::MaxTeamCount> Gold{};
 		int ActivityState = 0;
+		std::vector<MovableMan::ActorDumpValues> Actors; //!< Written out if this is the hash a desync is found at, so the two machines' logs tell which Actors differed then.
 	};
 	std::map<long long, StateHashParts> s_StateHashParts; //!< What this machine's state hashes that haven't been compared yet were made from, and more of the state at the time. The two machines' logs tell which of those stopped matching.
 	std::deque<std::pair<long long, uint64_t>> s_LatestStateHashes; //!< The latest state hashes of this machine, which each message repeats.
@@ -202,16 +211,6 @@ namespace {
 	std::thread s_SenderThread; //!< Sends what is being held back when its time comes, so that the artificial latency doesn't also wait for the next simulation update.
 	std::atomic<bool> s_SenderThreadRunning = false; //!< Whether the sender thread is to keep going.
 	std::mt19937_64 s_LocalRandom{std::random_device{}()}; //!< Random numbers for what has nothing to do with the simulation: which messages the artificial loss throws away, and new seeds for the simulation's random numbers.
-
-	/// Gets the name of the save that the machines get rebuilt from. Each running game has its own, since several can be running from the same folder.
-	// shortcut: the host's game is passed along as a saved game, written to a file on both ends, since that is the only form the game can be rebuilt from. Give it a form of its own that stays in memory and leaves nothing out.
-	std::string GetReloadSaveName() {
-		return std::format("LockstepReload{}_{}", NetLockstep::GetLocalPlayer() + 1, getpid());
-	}
-
-	std::string GetReloadSavePath() {
-		return g_PresetMan.GetFullModulePath(c_UserScriptedSavesModuleName) + "/" + GetReloadSaveName() + ".ccsave";
-	}
 
 	/// Adds a value to the end of something to send, as its bytes.
 	template <typename ValueType>
@@ -283,6 +282,7 @@ namespace {
 				}
 				parts->ActivityState = activity->GetActivityState();
 			}
+			parts->Actors = g_MovableMan.GetActorDumpValues();
 		}
 		hasher.Add(nextRandomNumber);
 		return hasher.GetHash();
@@ -577,6 +577,8 @@ void NetLockstep::Connect() {
 	s_LastHeardFrom = Clock::now();
 
 	s_Active = true;
+	// A game started from the command line has no first epoch to start keeping the history at.
+	DeterminismChecker::KeepHistory(true);
 	if (HoldsBackMessages()) {
 		s_SenderThreadRunning = true;
 		s_SenderThread = std::thread([]() {
@@ -781,6 +783,8 @@ void NetLockstep::BeginSimUpdate() {
 		s_InputLines[s_LocalPlayer][inputUpdate].emplace_back(std::move(line));
 	}
 
+	// The checkpoints from here on are made during this update, after its hash.
+	DeterminismChecker::StartHistoryUpdate(s_SimUpdate);
 	if (s_SimUpdate % c_HashInterval == 0) {
 		uint64_t stateHash = GetStateHash(&s_StateHashParts[s_SimUpdate]);
 		s_StateHashes[s_LocalPlayer][s_SimUpdate] = stateHash;
@@ -1170,6 +1174,7 @@ void NetLockstep::Stop() {
 	if (!s_Active) {
 		return;
 	}
+	DeterminismChecker::KeepHistory(false);
 	// The thread has to be joined whether or not there is still a connection, or the program can't exit properly.
 	if (s_SenderThread.joinable()) {
 		s_SenderThreadRunning = false;
@@ -1195,6 +1200,9 @@ void NetLockstep::Stop() {
 	s_Log << std::format("Lockstep: input delay ended at {} updates, with a ping of about {:.0f} ms. {} of {} messages were thrown away.", s_InputDelay, s_PingSamplesMS.empty() ? 0.0 : s_PingSamplesMS.back(), s_LostMessageCount, s_SentMessageCount) << std::endl;
 	s_LogFile.close();
 	s_Active = false;
+	if (g_LuaMan.IsLockedDown()) {
+		g_ConsoleMan.PrintString("SYSTEM: Lua's os, io and ffi and file writing stay off until the game is restarted.");
+	}
 	if (s_ControlSchemesAreTakenOver) {
 		for (int player = 0; player < c_PlayerCount; ++player) {
 			g_UInputMan.GetControlScheme(player)->Create(s_OwnControlSchemes[player]);
@@ -1269,14 +1277,12 @@ void NetLockstep::SetUpControlSchemes() {
 		if (!s_ControlSchemesAreTakenOver) {
 			s_OwnControlSchemes[player].Create(*controlScheme);
 		}
-		if (s_ControlSchemeTexts[player].empty()) {
+		// Both machines read the same line, so the player's controls work the same on both, whatever each has in its own settings.
+		Fuzzing::SaveSeed("control-scheme", s_ControlSchemeTexts[player]);
+		if (!controlScheme->FromFixedFields(s_ControlSchemeTexts[player])) {
+			controlScheme->Reset();
 			controlScheme->SetDevice(InputDevice::DEVICE_MOUSE_KEYB);
 			controlScheme->SetPreset(InputScheme::InputPreset::PresetMouseWASDKeys);
-		} else {
-			// Both machines read the same text, so the player's controls work the same on both, whatever each has in its own settings.
-			Reader reader(std::make_unique<std::istringstream>(s_ControlSchemeTexts[player]), "the other machine's control scheme", true, nullptr, false);
-			controlScheme->Reset();
-			reader >> *controlScheme;
 		}
 		// Whichever device it is for, the player's input arrives on a made up one, which is the same on both machines.
 		if (controlScheme->GetDevice() >= InputDevice::DEVICE_GAMEPAD_1) {
@@ -1358,6 +1364,8 @@ void NetLockstep::PrepareGameStart() {
 		g_LuaMan.ResetMatchScripts();
 		SeedSimRandomGenerators(0);
 		g_PresetMan.LoadMatchScripts();
+	} else {
+		g_LuaMan.LockDownForMultiplayer();
 	}
 	MovableObject::SetUniqueIDCounters(std::vector<int64_t>(MovableObject::GetUniqueIDCounters().size(), 0));
 	SeedSimRandomGenerators(0);
@@ -1452,27 +1460,44 @@ void NetLockstep::Receive() {
 			break;
 		}
 		std::string text(buffer, static_cast<size_t>(received));
-		// What the other machine says about another game than this one's, from before or after a rebuild, doesn't count as hearing from it, or two machines that ended up in different games would wait on each other for good.
-		long long epoch = 0;
-		int epochLength = 0;
-		if (std::sscanf(text.c_str(), "%lld e%n", &epoch, &epochLength) < 1 || epochLength == 0 || epoch == s_Epoch) {
-			s_LastHeardFrom = Clock::now();
+		Fuzzing::SaveSeed(text.starts_with("S ") || text.starts_with("K ") ? "blob-part" : "lockstep-message", text);
+		HandleDatagram(text);
+	}
+}
+
+void NetLockstep::FuzzDatagram(std::string_view text) {
+	s_LocalPlayer = 1;
+	HandleDatagram(std::string(text));
+}
+
+bool NetLockstep::FuzzBlob(char kind, std::string_view payload) {
+	s_ReceivedBlob = std::string(1, kind);
+	AppendValue(s_ReceivedBlob, s_SimUpdate);
+	s_ReceivedBlob += payload;
+	return UseReceivedBlob();
+}
+
+void NetLockstep::HandleDatagram(const std::string& text) {
+	// What the other machine says about another game than this one's, from before or after a rebuild, doesn't count as hearing from it, or two machines that ended up in different games would wait on each other for good.
+	long long epoch = 0;
+	int epochLength = 0;
+	if (std::sscanf(text.c_str(), "%lld e%n", &epoch, &epochLength) < 1 || epochLength == 0 || epoch == s_Epoch) {
+		s_LastHeardFrom = Clock::now();
+	}
+	if (text == "hello") {
+		// The answer to the joiner's hello got lost, so it is still asking.
+		SendNow("welcome");
+	} else if (text == "bye") {
+		s_PeerIsGone = true;
+	} else if (text.starts_with("L ")) {
+		// The host keeps saying to start the game until it hears that this machine has, and that got lost.
+		if (text.starts_with("L start") && s_LocalPlayer != 0) {
+			SendNow("L started");
 		}
-		if (text == "hello") {
-			// The answer to the joiner's hello got lost, so it is still asking.
-			SendNow("welcome");
-		} else if (text == "bye") {
-			s_PeerIsGone = true;
-		} else if (text.starts_with("L ")) {
-			// The host keeps saying to start the game until it hears that this machine has, and that got lost.
-			if (text.starts_with("L start") && s_LocalPlayer != 0) {
-				SendNow("L started");
-			}
-		} else if (text.starts_with("S ") || text.starts_with("K ")) {
-			HandleBlobPart(text);
-		} else if (text != "welcome") {
-			HandleMessage(text);
-		}
+	} else if (text.starts_with("S ") || text.starts_with("K ")) {
+		HandleBlobPart(text);
+	} else if (text != "welcome") {
+		HandleMessage(text);
 	}
 }
 
@@ -1538,7 +1563,12 @@ void NetLockstep::HandleMessage(const std::string& text) {
 			s_StartLineReceived = true;
 		} else if (content.starts_with("P ")) {
 			long long sentUS = std::atoll(content.c_str() + 2);
-			double pingMS = static_cast<double>(GetClockUS() - sentUS) / 1000.0;
+			long long nowUS = GetClockUS();
+			// What comes back is a reading of this machine's own clock, so a number from before it started or after now wasn't sent from here.
+			if (sentUS < 0 || sentUS > nowUS) {
+				continue;
+			}
+			double pingMS = static_cast<double>(nowUS - sentUS) / 1000.0;
 			if (s_MeetingAtStart) {
 				// Measurements that waited for the other machine to finish loading say nothing about the connection.
 				if (s_FirstStartAnswerUS < 0) {
@@ -1581,6 +1611,8 @@ void NetLockstep::ForgetStateHashes() {
 	s_StateHashParts.clear();
 	s_LatestStateHashes.clear();
 	s_LastComparedHashUpdate = s_SimUpdate;
+	// What was kept of the updates before is no use to compare with the other machine's from here on.
+	DeterminismChecker::KeepHistory(true);
 }
 
 void NetLockstep::StartEpoch(int epoch) {
@@ -1613,6 +1645,61 @@ void NetLockstep::StartEpoch(int epoch) {
 	// The delay carries on, but when it last changed was counted in the old updates.
 	s_InputDelayRule.Reset();
 }
+
+namespace {
+	// What each attack tries on the other machine: leave a file behind, which the test looks for.
+	const char* const c_AttackLines[] = {
+	    R"(pcall(function() local f = io.open("attack-test/marker-io.txt", "w") f:write("x") f:close() end))",
+	    R"(pcall(function() os.execute("echo x > attack-test/marker-os.txt") end))",
+	    R"(pcall(function() local i = LuaMan:FileOpen("Base.rte/attack-marker.txt", "w") LuaMan:FileWriteLine(i, "x") LuaMan:FileClose(i) end))"};
+
+	std::string AttackLines() {
+		return std::format("{} {} {}", c_AttackLines[0], c_AttackLines[1], c_AttackLines[2]);
+	}
+
+	// Adds an attack to one of the object copies, framed as [uint32 index][uint32 size][text], and returns whether there was one to add it to.
+	bool AddAttackToObjects(std::string& objects, const std::string& attack) {
+		std::string addition;
+		if (attack == "copy-script-path") {
+			addition = "\n\tScriptPath = Base.rte/../../attack-test/attack.lua";
+		} else if (attack == "copy-include") {
+			addition = "\n\tIncludeFile = Base.rte/../../attack-test/attack.ini";
+		} else if (attack == "copy-script-not-lua") {
+			addition = "\n\tScriptPath = Base.rte/attack-payload.txt";
+		} else if (attack == "copy-script-value") {
+			addition = "\n\tScriptPath = Base.rte/Activities/Utility/TacticsActorInvalidator.lua\n\tAddCustomValue = StringValue\n\t\ttacticsActorInvalidatorSquadInfo = " + base64_encode("(function() " + AttackLines() + " return {} end)()", true);
+		} else if (attack == "copy-huge-rotation") {
+			addition = "\n\tRotation = Matrix\n\t\tAngleRadians = 1e30";
+		} else {
+			return false;
+		}
+		size_t chosen = std::string::npos;
+		for (size_t position = 0; position + 2 * sizeof(uint32_t) <= objects.size();) {
+			uint32_t size = 0;
+			std::memcpy(&size, objects.data() + position + sizeof(uint32_t), sizeof(size));
+			std::string_view text(objects.data() + position + 2 * sizeof(uint32_t), size);
+			if (!text.starts_with('!')) {
+				if (text.starts_with("AHuman\n") || text.starts_with("AHuman\r")) {
+					chosen = position;
+					break;
+				}
+				if (chosen == std::string::npos) {
+					chosen = position;
+				}
+			}
+			position += 2 * sizeof(uint32_t) + size;
+		}
+		if (chosen == std::string::npos) {
+			return false;
+		}
+		uint32_t size = 0;
+		std::memcpy(&size, objects.data() + chosen + sizeof(uint32_t), sizeof(size));
+		objects.insert(chosen + 2 * sizeof(uint32_t) + size, addition);
+		size += static_cast<uint32_t>(addition.size());
+		std::memcpy(objects.data() + chosen + sizeof(uint32_t), &size, sizeof(size));
+		return true;
+	}
+} // namespace
 
 bool NetLockstep::CorrectOtherMachine() {
 	auto correctionStart = Clock::now();
@@ -1714,6 +1801,10 @@ bool NetLockstep::CorrectOtherMachine() {
 					AppendValue(objectsBlob, uniqueIDCounter);
 				}
 				AppendValue(objectsBlob, GetStateHash());
+				// An attack changes only the copies sent, after this machine has made its own from them.
+				if (!s_Attack.empty() && AddAttackToObjects(objects, s_Attack)) {
+					s_Log << std::format("Lockstep attack: sent {} at update {}.", s_Attack, s_SimUpdate) << std::endl;
+				}
 				AppendValue(objectsBlob, static_cast<uint32_t>(objects.size()));
 				if (!SendBlob(objectsBlob + objects + tiles) || !waitForAnswer()) {
 					return false;
@@ -1735,27 +1826,36 @@ bool NetLockstep::CorrectOtherMachine() {
 	}
 
 	// The other machine doesn't have the same objects anymore, so both machines get their game rebuilt from this one's.
-	if (s_Epoch >= c_MaxReloadCount || !g_ActivityMan.SaveCurrentGame(GetReloadSaveName())) {
+	GAScripted* attackedActivity = s_Attack == "rebuild-class-name" ? dynamic_cast<GAScripted*>(g_ActivityMan.GetActivity()) : nullptr;
+	std::string realClassName = attackedActivity ? attackedActivity->GetLuaClassName() : "";
+	if (attackedActivity) {
+		attackedActivity->SetLuaClassName("Atk = 1; " + AttackLines() + "; Atk");
+	}
+	std::string gameText;
+	std::vector<SceneLayerInfo> sceneLayers;
+	bool saved = s_Epoch < c_MaxReloadCount && g_ActivityMan.WriteCurrentGame(c_ReloadSaveName, gameText, sceneLayers);
+	if (attackedActivity) {
+		attackedActivity->SetLuaClassName(realClassName);
+		s_Log << std::format("Lockstep attack: sent {} at update {}.", s_Attack, s_SimUpdate) << std::endl;
+	}
+	if (!saved) {
 		return false;
 	}
-	// The save gets written in the background, and has to be all there before it can be read back.
-	if (g_ActivityMan.GetSaveGameTask().valid()) {
-		g_ActivityMan.GetSaveGameTask().wait();
+	std::vector<RebuildPacket::Layer> layers = RebuildPacket::FromSceneLayers(sceneLayers);
+	size_t terrainSize = 0;
+	for (const RebuildPacket::Layer& layer: layers) {
+		terrainSize += layer.pixels.size();
 	}
+	std::string packed = RebuildPacket::Pack(gameText, layers);
 	std::string reload(1, c_ReloadBlob);
 	AppendValue(reload, s_SimUpdate);
-	{
-		std::ifstream saveFile(GetReloadSavePath(), std::ios::binary);
-		reload.append(std::istreambuf_iterator<char>(saveFile), std::istreambuf_iterator<char>());
-	}
+	reload += packed;
 	long long correctedUpdate = s_SimUpdate;
-	s_Log << std::format("Lockstep: rebuilding both games from this one at update {}, sending {} KB.", correctedUpdate, reload.size() / 1024) << std::endl;
-	if (reload.size() <= 1 + sizeof(s_SimUpdate) || !SendBlob(reload)) {
-		// The game won't be rebuilt from it, which is what would have removed it.
-		std::remove(GetReloadSavePath().c_str());
+	s_Log << std::format("Lockstep: rebuilding both games from this one at update {}, sending {} KB, {} KB of text and {} KB of terrain before packing.", correctedUpdate, reload.size() / 1024, gameText.size() / 1024, terrainSize / 1024) << std::endl;
+	if (packed.empty() || !SendBlob(reload)) {
 		return false;
 	}
-	if (!RebuildGame()) {
+	if (!RebuildGame(packed)) {
 		return false;
 	}
 	s_Log << std::format("Lockstep: rebuilt both games from this one at update {}, in {:.0f} ms.", correctedUpdate, std::chrono::duration<double, std::milli>(Clock::now() - correctionStart).count()) << std::endl;
@@ -1773,12 +1873,9 @@ bool NetLockstep::UseReceivedBlob() {
 
 	if (kind == c_ReloadBlob) {
 		DumpActorsForCorrection();
-		{
-			std::ofstream saveFile(GetReloadSavePath(), std::ios::binary | std::ios::trunc);
-			saveFile.write(blob.data(), static_cast<std::streamsize>(blob.size()));
-		}
+		std::string packed(blob);
 		s_ReceivedBlob.clear();
-		if (!RebuildGame()) {
+		if (!RebuildGame(packed)) {
 			s_Desynced = true;
 			EndGame("The two games stopped matching.");
 		} else {
@@ -1787,6 +1884,9 @@ bool NetLockstep::UseReceivedBlob() {
 		return true;
 	}
 
+	if (kind == c_DigestBlob || kind == c_ObjectsBlob) {
+		Fuzzing::SaveSeed(kind == c_DigestBlob ? "digest" : "objects", blob);
+	}
 	if (kind == c_DigestBlob) {
 		// The host is told which of its objects this machine doesn't have the way it does, or that there is no matching it by recreating objects.
 		DumpActorsForCorrection();
@@ -1881,16 +1981,32 @@ bool NetLockstep::UseReceivedBlob() {
 	return false;
 }
 
-bool NetLockstep::RebuildGame() {
+bool NetLockstep::RebuildGame(std::string_view packed) {
 	int epoch = s_Epoch + 1;
+	// Only the layers this machine's scene has are taken, at the sizes it has them, so the host's game can't make this machine allocate more than that.
+	std::vector<RebuildPacket::Layer> expected;
+	if (const Scene* scene = g_SceneMan.GetScene()) {
+		for (const SceneLayerInfo& info: scene->GetCopiedSceneLayerBitmaps()) {
+			expected.push_back({info.name, info.bitmap->w, info.bitmap->h, {}});
+		}
+	}
+	std::string gameText;
+	std::vector<RebuildPacket::Layer> layers;
+	std::string failure = "it didn't unpack";
+	bool unpacked = RebuildPacket::Unpack(packed, expected, c_MaxRebuildTextSize, gameText, layers);
+	if (unpacked) {
+		Fuzzing::SaveSeed("rebuild", gameText);
+	}
 	// Everything that the simulation goes by and that isn't in the save has to end up the same on both machines: how much time has passed, which unique IDs get handed out next, and the random numbers.
 	// Each rebuild hands out unique IDs from a range of its own, so that none of them can be one that an object from before still has.
 	static_assert((int64_t(c_MaxReloadCount) + 1) << 32 < int64_t(1) << MovableObject::c_UniqueIDCountBits, "The last rebuild has to have unique IDs left to hand out.");
 	g_TimerMan.ResetTime();
 	MovableObject::SetUniqueIDCounters(std::vector<int64_t>(MovableObject::GetUniqueIDCounters().size(), static_cast<int64_t>(epoch) << 32));
 	SeedSimRandomGenerators(static_cast<uint64_t>(epoch));
-	bool loaded = g_ActivityMan.LoadAndLaunchGame(GetReloadSaveName());
-	std::remove(GetReloadSavePath().c_str());
+	bool loaded = unpacked && g_ActivityMan.LaunchGameFromMemory(c_ReloadSaveName, gameText, RebuildPacket::ToSceneLayers(std::move(layers)), true, failure);
+	if (!loaded) {
+		s_Log << std::format("Lockstep: couldn't read the host's game: {}.", failure) << std::endl;
+	}
 	StartEpoch(epoch);
 	DeterminismCheck("Lockstep correction", epoch);
 	return loaded;
@@ -2038,6 +2154,16 @@ void NetLockstep::CompareStateHashes(long long simUpdate) {
 		++s_MatchedHashCount;
 	} else if (!s_Desynced && !s_CorrectionIsWanted) {
 		s_Log << std::format("Lockstep: DESYNC! The machines stopped matching by update {}. This one has {:016x} ({}), the other one has {:016x}.", simUpdate, localHash->second, DescribeStateHashParts(s_StateHashParts[simUpdate]), remoteHash->second) << std::endl;
+		// The hash is taken as an update starts, so the state stopped matching during the update before. Its checkpoints tell at which step, and the Actors as they were at the hash tell which of them differed.
+		if (!DeterminismChecker::WriteHistory(s_DetailLog, simUpdate - 1, std::format("Lockstep checkpoint at update {}: ", simUpdate - 1))) {
+			s_DetailLog << std::format("Lockstep: the checkpoints of update {} are no longer kept.\n", simUpdate - 1);
+		}
+		const std::vector<MovableMan::ActorDumpValues>& actors = s_StateHashParts[simUpdate].Actors;
+		s_DetailLog << std::format("Lockstep dump at update {}: {} actors.\n", simUpdate, actors.size());
+		for (const MovableMan::ActorDumpValues& actor: actors) {
+			s_DetailLog << "Lockstep actor: " << MovableMan::FormatDumpLine(actor) << "\n";
+		}
+		s_DetailLog.flush();
 		s_CorrectionIsWanted = true;
 	}
 	// Hashes get repeated, and ones from before this update could still turn up, so those are done with as well.

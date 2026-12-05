@@ -1,6 +1,7 @@
 #include "GlobalScript.h"
 
 #include "LuaMan.h"
+#include "UntrustedInput.h"
 #include "MovableMan.h"
 #include "PresetMan.h"
 
@@ -50,8 +51,19 @@ int GlobalScript::Create(const GlobalScript& reference) {
 int GlobalScript::ReadProperty(const std::string_view& propName, Reader& reader) {
 	StartPropertyList(return Entity::ReadProperty(propName, reader));
 
-	MatchProperty("ScriptPath", { m_ScriptPath = CorrectBackslashesInPath(reader.ReadPropValue()); });
-	MatchProperty("LuaClassName", { reader >> m_LuaClassName; });
+	MatchProperty("ScriptPath", {
+		std::string scriptPath = reader.ReadPropValue();
+		if (reader.CheckPath(scriptPath, ".lua")) {
+			m_ScriptPath = CorrectBackslashesInPath(scriptPath);
+		}
+	});
+	MatchProperty("LuaClassName", {
+		std::string luaClassName;
+		reader >> luaClassName;
+		if (reader.CheckLuaName(luaClassName)) {
+			m_LuaClassName = luaClassName;
+		}
+	});
 	MatchProperty("LateUpdate", { reader >> m_LateUpdate; });
 	MatchProperty("AddPieSlice", { m_PieSlicesToAdd.emplace_back(std::unique_ptr<PieSlice>(dynamic_cast<PieSlice*>(g_PresetMan.ReadReflectedPreset(reader)))); });
 
@@ -85,6 +97,10 @@ int GlobalScript::ReloadScripts() {
 	int error = 0;
 
 	if (!m_ScriptPath.empty()) {
+		// The other calls paste the name only after this took it, as they go by m_IsActive and m_HasStarted.
+		if (!UntrustedInput::IsRunnableLuaClassName(m_LuaClassName)) {
+			return -1;
+		}
 		if (!g_LuaMan.GetMasterScriptState().GlobalIsDefined(m_LuaClassName)) {
 			g_LuaMan.GetMasterScriptState().SetTempEntity(this);
 			error = g_LuaMan.GetMasterScriptState().RunScriptString(m_LuaClassName + " = ToGlobalScript(LuaMan.TempEntity);");

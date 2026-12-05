@@ -514,6 +514,34 @@ int LuaAdaptersPieSlice::GetType(PieSlice* luaSelfObject) {
 	return static_cast<int>(luaSelfObject->GetType());
 }
 
+namespace {
+	bool LuaIsLockedDown() {
+		if (g_LuaMan.IsLockedDown()) {
+			g_ConsoleMan.PrintString("ERROR: Lua can't write files after a multiplayer game until the game is restarted.");
+			return true;
+		}
+		return false;
+	}
+} // namespace
+
+void LuaAdaptersConsoleMan::SaveInputLog(ConsoleMan& consoleMan, const std::string& filePath) {
+	if (!LuaIsLockedDown()) {
+		consoleMan.SaveInputLog(filePath);
+	}
+}
+
+bool LuaAdaptersConsoleMan::SaveAllText(ConsoleMan& consoleMan, const std::string& filePath) {
+	return !LuaIsLockedDown() && consoleMan.SaveAllText(filePath);
+}
+
+int LuaAdaptersFrameMan::SaveScreenToPNG(FrameMan& frameMan, const char* nameBase) {
+	return LuaIsLockedDown() ? -1 : frameMan.SaveScreenToPNG(nameBase);
+}
+
+int LuaAdaptersFrameMan::SaveBitmapToPNG(FrameMan& frameMan, BITMAP* bitmap, const char* nameBase) {
+	return LuaIsLockedDown() ? -1 : frameMan.SaveBitmapToPNG(bitmap, nameBase);
+}
+
 void LuaAdaptersMovableMan::AddMO(MovableMan& movableMan, MovableObject* movableObject) {
 	if (movableMan.ValidMO(movableObject)) {
 		g_ConsoleMan.PrintString("ERROR: Tried to add a MovableObject that already exists in the simulation! " + movableObject->GetPresetName());

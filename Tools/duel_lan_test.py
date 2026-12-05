@@ -15,6 +15,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from lockstep_test import MACOS_ARGS
+
 HOST = """wait 5500
 shot main
 click 480 158
@@ -62,7 +64,7 @@ key 67
 key 40
 wait 7000
 shot returned
-touch win-next
+touch Data/Base.rte/win-next
 touch RETURNED
 waitfile READY2
 wait 800
@@ -75,6 +77,7 @@ wait 6800
 key 44
 wait 6000
 shot won
+touch Data/Base.rte/win-done
 touch WON
 waitfile READY3
 wait 700
@@ -137,7 +140,7 @@ touch PAUSED2
 waitfile RETURNED
 wait 1600
 shot returned
-touch win-next
+touch Data/Base.rte/win-next
 click 377 312
 wait 900
 click 483 426
@@ -150,6 +153,7 @@ touch WIN
 waitfile WON
 wait 1200
 shot won
+touch Data/Base.rte/win-done
 click 377 312
 wait 900
 click 483 426
@@ -174,10 +178,16 @@ function Duel:StartActivity(isNewGame)
     print("Fresh Duel with opposing soldiers and custom controls")
     _G.previousDuel = first.UniqueID
     package.loaded.previousDuel = true
-    local flag = io.open("win-next", "r")
-    if flag then
-        flag:close()
-        os.remove("win-next")
+    -- A multiplayer game locks Lua's files down to reading, so the flags for the second game aren't removed but outdone.
+    local function exists(path)
+        local file = LuaMan:FileOpen(path, "r")
+        if file < 0 then
+            return false
+        end
+        LuaMan:FileClose(file)
+        return true
+    end
+    if exists("Base.rte/win-next") and not exists("Base.rte/win-done") then
         second.ToDelete = true
     end
 end
@@ -286,7 +296,7 @@ def test(exe, output):
                        SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT="0xFFFF/0xFFFF",
                        CCCP_LAN_TEST_PORT=port, CCCP_SETTINGSPATH=str(run / "Userdata/Settings.ini"))
             with (run / "process.log").open("w") as log:
-                processes.append(subprocess.Popen([exe], cwd=run, env=env, stdout=log, stderr=subprocess.STDOUT))
+                processes.append(subprocess.Popen([exe, *MACOS_ARGS], cwd=run, env=env, stdout=log, stderr=subprocess.STDOUT))
         deadline = time.monotonic() + 200
         # A silent peer exercises the timeout path independently of a clean UDP goodbye.
         for flag, action in (("LAST", signal.SIGSTOP), ("FINISHED", signal.SIGCONT)):

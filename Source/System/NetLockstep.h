@@ -87,6 +87,10 @@ namespace RTE {
 		/// @param simUpdate The simulation update to do it at.
 		static void SetForcedDesyncUpdate(long long simUpdate) { s_ForcedDesyncUpdate = simUpdate; }
 
+		/// Sets the host to put an attack into what it sends the other machine when it corrects it, as a modified game could. This is for testing that the other machine stops it.
+		/// @param kind Which attack: rebuild-class-name, copy-script-path, copy-include, copy-script-not-lua, copy-script-value or copy-huge-rotation.
+		static void SetAttack(const std::string& kind) { s_Attack = kind; }
+
 		/// Makes the connection that was asked for with SetHostPort or SetJoinAddress, if any. This doesn't return until the other machine is there.
 		static void Connect();
 
@@ -212,6 +216,16 @@ namespace RTE {
 		/// Gets what to show the player in the middle of the screen: who is being waited for, or that the game is paused. Empty when there is nothing to say.
 		static std::string GetOverlayText();
 
+		/// Takes in one message as if it had arrived from the host, as the joiner, for fuzzing.
+		/// @param text The message.
+		static void FuzzDatagram(std::string_view text);
+
+		/// Uses one blob as if it had arrived in full from the host for the current simulation update, for fuzzing.
+		/// @param kind What kind of blob it is, as its first byte says.
+		/// @param payload The rest of it, after the simulation update.
+		/// @return Whether the game was rebuilt.
+		static bool FuzzBlob(char kind, std::string_view payload);
+
 	private:
 		static constexpr long long c_MaxInputDelay = 30; //!< The most simulation updates that input can be held back for.
 		static constexpr Uint32 c_VirtualDeviceBase = 1000; //!< The mouse and keyboard ID of the first player. Each player gets a made up device, which is the same on both machines.
@@ -235,6 +249,7 @@ namespace RTE {
 		static int s_LocalPlayer; //!< Which player this machine is.
 		static long long s_ForcedResyncUpdate; //!< The simulation update at which the host rebuilds the machines from its own game for testing, or -1.
 		static long long s_ForcedDesyncUpdate; //!< The simulation update at which this machine throws its simulation off for testing, or -1.
+		static std::string s_Attack; //!< The attack the host puts into its corrections for testing, or empty.
 		static std::string s_LastGameEnding; //!< Why the last game that was set up in the menus ended.
 
 		/// Gets whether what this machine sends is held back at all, for the artificial latency, jitter, spike or bandwidth.
@@ -271,6 +286,10 @@ namespace RTE {
 		/// Reads the messages that have arrived from the other machine.
 		static void Receive();
 
+		/// Handles one message that arrived from the other machine.
+		/// @param text The message.
+		static void HandleDatagram(const std::string& text);
+
 		/// Handles a message from the other machine.
 		/// @param text The message.
 		static void HandleMessage(const std::string& text);
@@ -285,8 +304,9 @@ namespace RTE {
 		static bool UseReceivedBlob();
 
 		/// Rebuilds this machine's game from the host's, which both machines do at the start of the same simulation update. The simulation updates are counted over from there.
+		/// @param packed The host's game, as RebuildPacket packs it.
 		/// @return Whether that worked.
-		static bool RebuildGame();
+		static bool RebuildGame(std::string_view packed);
 
 		/// Starts counting the simulation updates over, forgetting all input and hashes from before.
 		/// @param epoch Which time this is.

@@ -109,6 +109,18 @@
     <ClInclude Include="Source\System\InputDelayRule.h">
       <Filter>System</Filter>
     </ClInclude>
+    <ClInclude Include="Source\System\UntrustedInput.h">
+      <Filter>System</Filter>
+    </ClInclude>
+    <ClInclude Include="Source\System\SecurityCheck.h">
+      <Filter>System</Filter>
+    </ClInclude>
+    <ClInclude Include="Source\System\Fuzzing.h">
+      <Filter>System</Filter>
+    </ClInclude>
+    <ClInclude Include="Source\System\RebuildPacket.h">
+      <Filter>System</Filter>
+    </ClInclude>
     <ClInclude Include="Source\System\InstantInput.h">
       <Filter>System</Filter>
     </ClInclude>
@@ -731,6 +743,18 @@
       <Filter>System</Filter>
     </ClCompile>
     <ClCompile Include="Source\System\InputDelayRule.cpp">
+      <Filter>System</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\System\UntrustedInput.cpp">
+      <Filter>System</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\System\SecurityCheck.cpp">
+      <Filter>System</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\System\Fuzzing.cpp">
+      <Filter>System</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\System\RebuildPacket.cpp">
       <Filter>System</Filter>
     </ClCompile>
     <ClCompile Include="Source\System\InstantInput.cpp">

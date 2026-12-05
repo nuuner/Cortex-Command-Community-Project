@@ -9,6 +9,8 @@
 
 namespace RTE {
 
+	struct SceneLayerInfo;
+
 	/// The singleton manager of the Activities and rules of Cortex Command.
 	class ActivityMan : public Singleton<ActivityMan> {
 		friend class SettingsMan;
@@ -142,6 +144,22 @@ namespace RTE {
 		/// @param fileName Path to the file.
 		/// @return Whether the game was successfully saved.
 		bool SaveCurrentGame(const std::string& fileName);
+
+		/// Writes the currently running Scene and Activity as a save holds them, without writing a file. Note this only works for GAScripted activities.
+		/// @param saveName The name the save is to load under.
+		/// @param gameText Set to the game, as a save's Save.ini holds it.
+		/// @param layers Set to copies of the Scene's terrain and unseen layers.
+		/// @return Whether there was a game to write.
+		bool WriteCurrentGame(const std::string& saveName, std::string& gameText, std::vector<SceneLayerInfo>& layers);
+
+		/// Launches a game written by WriteCurrentGame.
+		/// @param saveName The name it was written under.
+		/// @param gameText The game.
+		/// @param layers The layers, or none if they are already loaded as memory PNGs.
+		/// @param strict Whether the game came from the other machine: it is read strictly, and the Activity's script path and class name come from the running Activity instead.
+		/// @param failure Set to why it couldn't be read, when strict.
+		/// @return Whether it was launched.
+		bool LaunchGameFromMemory(const std::string& saveName, const std::string& gameText, std::vector<SceneLayerInfo> layers, bool strict, std::string& failure);
 
 		/// Loads a saved game, and launches its Scene and Activity.
 		/// @param fileName Path to the file.

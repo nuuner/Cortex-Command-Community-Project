@@ -29,6 +29,7 @@
 #include "InputRecorder.h"
 #include "InstantAim.h"
 #include "System.h"
+#include "UntrustedInput.h"
 
 #include "tracy/Tracy.hpp"
 
@@ -688,12 +689,19 @@ namespace {
 	/// What an MO is compared by between machines: which of the lists it is in, in the order HashState goes through them, which MO it is, and a hash of all that is known about it.
 	// shortcut: raw bytes, so both machines have to be of the same architecture. Give it a byte order once that isn't a given.
 	#pragma pack(push, 1)
-	struct SyncDigestEntry {
+	struct PackedSyncDigestEntry {
 		uint8_t list;
 		int64_t uniqueID;
 		uint64_t hash;
 	};
 	#pragma pack(pop)
+
+	/// The same, read back with its fields aligned, so that they can be passed by reference.
+	struct SyncDigestEntry {
+		uint8_t list;
+		int64_t uniqueID;
+		uint64_t hash;
+	};
 
 	constexpr uint8_t c_FirstNonActorSyncList = 2; //!< The first of the lists that hold other things than Actors.
 
@@ -712,8 +720,13 @@ namespace {
 	}
 
 	std::vector<SyncDigestEntry> ReadSyncDigest(std::string_view digest) {
-		std::vector<SyncDigestEntry> entries(digest.size() / sizeof(SyncDigestEntry));
-		std::memcpy(entries.data(), digest.data(), entries.size() * sizeof(SyncDigestEntry));
+		std::vector<SyncDigestEntry> entries;
+		entries.reserve(digest.size() / sizeof(PackedSyncDigestEntry));
+		for (size_t offset = 0; offset + sizeof(PackedSyncDigestEntry) <= digest.size(); offset += sizeof(PackedSyncDigestEntry)) {
+			PackedSyncDigestEntry packed;
+			std::memcpy(&packed, digest.data() + offset, sizeof(packed));
+			entries.push_back({packed.list, packed.uniqueID, packed.hash});
+		}
 		return entries;
 	}
 
@@ -730,6 +743,13 @@ namespace {
 
 	constexpr char c_LooseMOPixelMark = '!'; //!< What the copy of such an MOPixel starts with, which the text of an MO never does.
 
+	/// Tells whether a loose MOPixel from the other machine holds only what this machine can make one from: numbers in bounds, and indexes that are there.
+	bool IsSafeLooseMOPixel(const SyncedLooseMOPixel& loose) {
+		bool floatsOK = UntrustedInput::IsSafeFloat(loose.mass) && UntrustedInput::IsSafeFloat(loose.posX) && UntrustedInput::IsSafeFloat(loose.posY) && UntrustedInput::IsSafeFloat(loose.velX) && UntrustedInput::IsSafeFloat(loose.velY) && UntrustedInput::IsSafeFloat(loose.sharpness);
+		return floatsOK && UntrustedInput::IsSafeDouble(loose.age) && loose.age >= 0 && loose.team >= Activity::NoTeam && loose.team < Activity::MaxTeamCount && g_SceneMan.GetMaterialFromID(loose.material)->GetIndex() == loose.material &&
+		       loose.color >= 0 && loose.color <= 255 && loose.trailColor >= 0 && loose.trailColor <= 255 && loose.trailLength >= 0 && loose.trailLength <= 1000;
+	}
+
 	/// Gets things ready for an MO that was just read from another machine's copy, the way adding it to MovableMan would have, but without moving it.
 	void FinishSyncedMO(MovableObject* movableObject) {
 		movableObject->SetAsAddedToMovableMan();
@@ -742,14 +762,22 @@ namespace {
 } // namespace
 
 void MovableMan::HashState(StateHasher& hasher) const {
-	for (const std::deque<Actor*>* actors: {&m_Actors, &m_AddedActors}) {
-		for (const Actor* actor: *actors) {
-			HashMovableObject(hasher, actor);
+	HashState(hasher, hasher, hasher);
+}
+
+void MovableMan::HashState(StateHasher& actors, StateHasher& items, StateHasher& particles) const {
+	HashActors(actors);
+	for (const auto& [movableObjects, hasher]: {std::pair{&m_Items, &items}, {&m_AddedItems, &items}, {&m_Particles, &particles}, {&m_AddedParticles, &particles}}) {
+		for (const MovableObject* movableObject: *movableObjects) {
+			HashMovableObject(*hasher, movableObject);
 		}
 	}
-	for (const std::deque<MovableObject*>* movableObjects: {&m_Items, &m_AddedItems, &m_Particles, &m_AddedParticles}) {
-		for (const MovableObject* movableObject: *movableObjects) {
-			HashMovableObject(hasher, movableObject);
+}
+
+void MovableMan::HashActors(StateHasher& actors) const {
+	for (const std::deque<Actor*>* actorList: {&m_Actors, &m_AddedActors}) {
+		for (const Actor* actor: *actorList) {
+			HashMovableObject(actors, actor);
 		}
 	}
 }
@@ -767,27 +795,54 @@ void MovableMan::DumpState(std::ostream& output) const {
 	}
 }
 
-std::string MovableMan::GetDumpLine(const MovableObject* movableObject) const {
+namespace {
 	// Floats are written as their bits too, since two that differ can still look the same as text.
-	auto bits = [](float value) { uint32_t result; std::memcpy(&result, &value, sizeof(result)); return result; };
-	std::string line = std::format("{} {} '{}' pos {} {} [{:08x} {:08x}] vel {} {} [{:08x} {:08x}] rot {} [{:08x}] angvel {} [{:08x}] flipped {}",
-	                               movableObject->GetUniqueID(), movableObject->GetClassName(), movableObject->GetPresetName(),
-	                               movableObject->GetPos().m_X, movableObject->GetPos().m_Y, bits(movableObject->GetPos().m_X), bits(movableObject->GetPos().m_Y),
-	                               movableObject->GetVel().m_X, movableObject->GetVel().m_Y, bits(movableObject->GetVel().m_X), bits(movableObject->GetVel().m_Y),
-	                               movableObject->GetRotAngle(), bits(movableObject->GetRotAngle()), movableObject->GetAngularVel(), bits(movableObject->GetAngularVel()), movableObject->IsHFlipped());
-	if (const Actor* actor = dynamic_cast<const Actor*>(movableObject)) {
-		line += std::format(" team {} status {} health {} [{:08x}] aim {} [{:08x}] ai {}", actor->GetTeam(), static_cast<int>(actor->GetStatus()), actor->GetHealth(), bits(actor->GetHealth()),
-		                    actor->GetAimAngle(false), bits(actor->GetAimAngle(false)), actor->GetAIMode());
+	uint32_t FloatBits(float value) {
+		uint32_t result;
+		std::memcpy(&result, &value, sizeof(result));
+		return result;
 	}
-	return line;
+
+	/// Makes the part of a dump line that every MO has.
+	std::string FormatMODumpLine(int64_t uniqueID, std::string_view className, std::string_view presetName, const Vector& pos, const Vector& vel, float rotAngle, float angularVel, bool hFlipped) {
+		return std::format("{} {} '{}' pos {} {} [{:08x} {:08x}] vel {} {} [{:08x} {:08x}] rot {} [{:08x}] angvel {} [{:08x}] flipped {}",
+		                   uniqueID, className, presetName, pos.m_X, pos.m_Y, FloatBits(pos.m_X), FloatBits(pos.m_Y), vel.m_X, vel.m_Y, FloatBits(vel.m_X), FloatBits(vel.m_Y),
+		                   rotAngle, FloatBits(rotAngle), angularVel, FloatBits(angularVel), hFlipped);
+	}
+
+	MovableMan::ActorDumpValues GetActorDumpValues(const Actor* actor) {
+		return {actor->GetUniqueID(), actor->GetClassName(), actor->GetPresetName(), actor->GetPos(), actor->GetVel(), actor->GetRotAngle(), actor->GetAngularVel(), actor->IsHFlipped(),
+		        actor->GetTeam(), static_cast<int>(actor->GetStatus()), actor->GetHealth(), actor->GetAimAngle(false), actor->GetAIMode()};
+	}
+} // namespace
+
+std::string MovableMan::GetDumpLine(const MovableObject* movableObject) const {
+	if (const Actor* actor = dynamic_cast<const Actor*>(movableObject)) {
+		return FormatDumpLine(::GetActorDumpValues(actor));
+	}
+	return FormatMODumpLine(movableObject->GetUniqueID(), movableObject->GetClassName(), movableObject->GetPresetName(), movableObject->GetPos(), movableObject->GetVel(), movableObject->GetRotAngle(), movableObject->GetAngularVel(), movableObject->IsHFlipped());
 }
 
-void MovableMan::DumpActors(std::ostream& output, std::string_view linePrefix) const {
+std::string MovableMan::FormatDumpLine(const ActorDumpValues& values) {
+	return FormatMODumpLine(values.UniqueID, values.ClassName, values.PresetName, values.Pos, values.Vel, values.RotAngle, values.AngularVel, values.HFlipped) +
+	       std::format(" team {} status {} health {} [{:08x}] aim {} [{:08x}] ai {}", values.Team, values.Status, values.Health, FloatBits(values.Health), values.AimAngle, FloatBits(values.AimAngle), values.AIMode);
+}
+
+std::vector<MovableMan::ActorDumpValues> MovableMan::GetActorDumpValues() const {
 	std::vector<const Actor*> actors(m_Actors.begin(), m_Actors.end());
 	actors.insert(actors.end(), m_AddedActors.begin(), m_AddedActors.end());
 	std::sort(actors.begin(), actors.end(), [](const Actor* first, const Actor* second) { return first->GetUniqueID() < second->GetUniqueID(); });
+	std::vector<ActorDumpValues> values;
+	values.reserve(actors.size());
 	for (const Actor* actor: actors) {
-		output << linePrefix << GetDumpLine(actor) << "\n";
+		values.push_back(::GetActorDumpValues(actor));
+	}
+	return values;
+}
+
+void MovableMan::DumpActors(std::ostream& output, std::string_view linePrefix) const {
+	for (const ActorDumpValues& values: GetActorDumpValues()) {
+		output << linePrefix << FormatDumpLine(values) << "\n";
 	}
 }
 
@@ -813,7 +868,7 @@ void MovableMan::WriteSyncDigest(std::string& digest) const {
 		StateHasher hasher;
 		HashMovableObject(hasher, movableObject);
 		hasher.Add(GetSyncText(movableObject));
-		SyncDigestEntry entry{list, movableObject->GetUniqueID(), hasher.GetHash()};
+		PackedSyncDigestEntry entry{list, movableObject->GetUniqueID(), hasher.GetHash()};
 		digest.append(reinterpret_cast<const char*>(&entry), sizeof(entry));
 	};
 	for (const std::deque<Actor*>* actors: {&m_Actors, &m_AddedActors}) {
@@ -933,6 +988,7 @@ bool MovableMan::ApplySyncObjects(std::string_view digest, std::string_view obje
 	auto nameOf = [](const MovableObject* movableObject) { return movableObject->GetClassName() + " " + movableObject->GetPresetName(); };
 	std::vector<SyncDigestEntry> entries = ReadSyncDigest(digest);
 
+	std::string refusal;
 	std::map<uint32_t, std::string> texts;
 	while (!objects.empty()) {
 		uint32_t index = 0;
@@ -958,6 +1014,10 @@ bool MovableMan::ApplySyncObjects(std::string_view digest, std::string_view obje
 				return nullptr;
 			}
 			std::memcpy(&loose, text.data() + 1, sizeof(loose));
+			if (!IsSafeLooseMOPixel(loose)) {
+				refusal = refusal.empty() ? "a loose MOPixel out of bounds" : refusal;
+				return nullptr;
+			}
 			// These are small enough to make anew, and the one that this machine had gets removed with the rest that are left over.
 			MOPixel* pixel = new MOPixel(Color(loose.color), loose.mass, Vector(loose.posX, loose.posY), Vector(loose.velX, loose.velY), new Atom(Vector(), loose.material, nullptr, Color(loose.trailColor), loose.trailLength), loose.lifetime);
 			pixel->SetSharpness(loose.sharpness);
@@ -971,6 +1031,12 @@ bool MovableMan::ApplySyncObjects(std::string_view digest, std::string_view obje
 			return pixel;
 		}
 		Reader reader(std::make_unique<std::istringstream>(text), g_PresetMan.GetFullModulePath(c_UserScriptedSavesModuleName) + "/Sync.ini", true, nullptr, false);
+		// The other machine can send anything, so what it sends can't include files, name files outside the modules, or hold numbers out of bounds.
+		reader.SetStrict();
+		auto refuse = [&reader, &refusal]() {
+			refusal = refusal.empty() ? reader.GetFailure() : refusal;
+			return nullptr;
+		};
 		std::string className;
 		reader >> className;
 		MovableObject* movableObject = nullptr;
@@ -983,8 +1049,8 @@ bool MovableMan::ApplySyncObjects(std::string_view digest, std::string_view obje
 				RemoveActorFromTeamRoster(actor);
 			}
 			movableObject->Destroy();
-			if (static_cast<Entity*>(movableObject)->Create(reader, false) < 0) {
-				return nullptr;
+			if (static_cast<Entity*>(movableObject)->Create(reader, false) < 0 || reader.HasFailed()) {
+				return refuse();
 			}
 			if (actor) {
 				actor->SetControllerMode(inputMode, player);
@@ -994,9 +1060,9 @@ bool MovableMan::ApplySyncObjects(std::string_view digest, std::string_view obje
 			const Entity::ClassInfo* classInfo = Entity::ClassInfo::GetClass(className);
 			Entity* entity = classInfo && classInfo->IsConcrete() ? classInfo->NewInstance() : nullptr;
 			movableObject = dynamic_cast<MovableObject*>(entity);
-			if (!movableObject || dynamic_cast<Actor*>(movableObject) || entity->Create(reader, false) < 0) {
+			if (!movableObject || dynamic_cast<Actor*>(movableObject) || entity->Create(reader, false) < 0 || reader.HasFailed()) {
 				delete entity;
-				return nullptr;
+				return refuse();
 			}
 		}
 		FinishSyncedMO(movableObject);
@@ -1062,7 +1128,7 @@ bool MovableMan::ApplySyncObjects(std::string_view digest, std::string_view obje
 		}
 		return list.empty() ? std::string("none") : list;
 	};
-	changedObjects = "recreated " + listNames(recreatedNames) + "; removed " + listNames(removedNames);
+	changedObjects = "recreated " + listNames(recreatedNames) + "; removed " + listNames(removedNames) + (refusal.empty() ? "" : " (refused: " + refusal + ")");
 	m_ValidItems.clear();
 	m_ValidItems.insert(m_Items.begin(), m_Items.end());
 	m_ValidItems.insert(m_AddedItems.begin(), m_AddedItems.end());
@@ -2113,7 +2179,7 @@ void MovableMan::Update() {
 		}
 	}
 
-	DeterminismCheckSimState("MOs added and removed");
+	DeterminismCheckSimStateEndingUpdate("MOs added and removed");
 
 	// Run seeing rays for all actors
 	if (InputRecorder::IsActive()) {

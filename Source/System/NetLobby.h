@@ -3,6 +3,8 @@
 #include <string>
 #include <vector>
 
+struct sockaddr_in;
+
 namespace RTE {
 
 	/// Gets two machines on the same local network together for a game of NetLockstep, from the menus.
@@ -116,6 +118,20 @@ namespace RTE {
 
 		/// Sends and receives what there is to. Has to be called every frame while the menus that use this are showing.
 		static void Update();
+
+		/// Takes in an announcement of a game on the network, while browsing.
+		/// @param text What arrived.
+		/// @param sender Where it came from.
+		static void HandleAnnouncement(const std::string& text, const sockaddr_in& sender);
+
+		/// Takes in what a machine that joined, or wants to, sent, while hosting.
+		/// @param message What arrived.
+		/// @param sender Where it came from.
+		static void HandleHostSide(const std::string& message, const sockaddr_in& sender);
+
+		/// Takes in what the host sent, while joined. Leaves the game if the host says it's full or closed.
+		/// @param text What arrived.
+		static void HandleJoinerSide(const std::string& text);
 
 		static bool IsHosting() { return s_State == State::Hosting; }
 		static bool IsJoined() { return s_State == State::Joined; }

@@ -73,7 +73,12 @@ int MetaPlayer::ReadProperty(const std::string_view& propName, Reader& reader) {
 	StartPropertyList(return Entity::ReadProperty(propName, reader));
 
 	MatchProperty("Name", { reader >> m_Name; });
-	MatchProperty("Team", { reader >> m_Team; });
+	MatchProperty("Team", {
+		reader >> m_Team;
+		if (!reader.CheckRange(m_Team, Activity::NoTeam, Activity::MaxTeamCount, "team")) {
+			m_Team = Activity::NoTeam;
+		}
+	});
 	MatchProperty("Human", { reader >> m_Human; });
 	MatchProperty("InGamePlayer", { reader >> m_InGamePlayer; });
 	MatchProperty("Aggressiveness", { reader >> m_Aggressiveness; });
