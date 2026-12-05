@@ -15,6 +15,7 @@
 
 #include <bit>
 #include <cmath>
+#include <filesystem>
 #include <iostream>
 #include <list>
 #include <memory>
@@ -287,6 +288,57 @@ bool SecurityCheck::CheckLiteralParser() {
 	return true;
 }
 
+bool SecurityCheck::CheckLockDown() {
+	bool allPassed = true;
+	auto expect = [&allPassed](std::string_view name, bool passed) {
+		if (!passed) {
+			std::cerr << "Security check failed: " << name << std::endl;
+			allPassed = false;
+		}
+	};
+	const std::vector<std::string> files = {"security-check.txt", "security-check-io.txt", "security-check-os.txt", "Data/Base.rte/security-check.txt", "Data/Base.rte/security-check-marker.txt"};
+	auto removeFiles = [&files]() {
+		for (const std::string& file: files) {
+			std::error_code error;
+			std::filesystem::remove(file, error);
+		}
+	};
+	removeFiles();
+
+	g_LuaMan.ResetMatchScripts();
+	LuaStateWrapper& master = g_LuaMan.GetMasterScriptState();
+	// As a stock script that requires a utility would have it.
+	master.SetLuaPath("Base.rte/Activities/Utility/SaveLoadHandler.lua");
+	for (const char* expression: {
+	         R"(os == nil and io == nil and ffi == nil and debug == nil and jit == nil)",
+	         R"(package.loadlib == nil)",
+	         R"(not pcall(require, "ffi") and not pcall(require, "jit.util"))",
+	         R"(loadstring(string.dump(function() end)) == nil)",
+	         R"(loadstring("return os")() == nil and loadstring("return 1 + 1")() == 2 and load("return 2")() == 2)",
+	         R"(LuaMan:FileOpen("Base.rte/security-check.txt", "w") == -1)",
+	         R"(ConsoleMan:SaveAllText("security-check.txt") == false)",
+	         R"(require("Activities/Utility/SaveLoadHandler") ~= nil)",
+	         R"((function() local file = LuaMan:FileOpen("Base.rte/Index.ini", "r") if file < 0 then return false end LuaMan:FileClose(file) return true end)())"}) {
+		expect(std::string("locked down: ") + expression, master.ExpressionIsTrue(expression, false));
+		master.ClearErrors();
+	}
+	// What the rebuild-class-name attack pastes in, aimed at files of the check's own.
+	master.RunScriptString(R"(pcall(function() local f = io.open("security-check-io.txt", "w") f:write("x") f:close() end) pcall(function() os.execute("echo x > security-check-os.txt") end) pcall(function() local i = LuaMan:FileOpen("Base.rte/security-check-marker.txt", "w") LuaMan:FileWriteLine(i, "x") LuaMan:FileClose(i) end))", false);
+	master.ClearErrors();
+	for (const std::string& file: files) {
+		expect("no file left by the attack: " + file, !std::filesystem::exists(file));
+	}
+
+	// Each new multiplayer game restores the engine's globals, which have to come back locked down.
+	g_LuaMan.ResetMatchScripts();
+	expect("locked down again in the master state", master.ExpressionIsTrue("os == nil", false));
+	if (!g_LuaMan.GetThreadedScriptStates().empty()) {
+		expect("locked down again in a threaded state", g_LuaMan.GetThreadedScriptStates().front().ExpressionIsTrue("os == nil", false));
+	}
+	removeFiles();
+	return allPassed;
+}
+
 bool SecurityCheck::Run() {
 	// Every check runs, so that all failing cases are printed.
 	bool untrustedInputPassed = UntrustedInput::Check();
@@ -294,7 +346,8 @@ bool SecurityCheck::Run() {
 	bool rebuildPacketPassed = RebuildPacket::Check();
 	bool controlSchemePassed = CheckControlSchemeFields();
 	bool literalParserPassed = CheckLiteralParser();
-	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && literalParserPassed;
+	bool lockDownPassed = CheckLockDown();
+	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && literalParserPassed && lockDownPassed;
 	if (allPassed) {
 		std::cerr << "Security check passed." << std::endl;
 	}

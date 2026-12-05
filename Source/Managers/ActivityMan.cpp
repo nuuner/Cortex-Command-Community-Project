@@ -182,6 +182,12 @@ bool ActivityMan::SaveCurrentGame(const std::string& fileName) {
 
 	ZoneScopedN("Save Game");
 
+	// A save is the player's own file, and the joiner's game is the host's.
+	if (NetLockstep::IsActive() && NetLockstep::GetLocalPlayer() != 0) {
+		g_ConsoleMan.PrintString("ERROR: The player who joined can't save during a multiplayer game.");
+		return false;
+	}
+
 	std::vector<SceneLayerInfo>* sceneLayerInfos = new std::vector<SceneLayerInfo>();
 	std::string gameText;
 	if (!WriteCurrentGame(fileName, gameText, *sceneLayerInfos)) {

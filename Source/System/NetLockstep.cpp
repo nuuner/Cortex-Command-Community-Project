@@ -1192,6 +1192,9 @@ void NetLockstep::Stop() {
 	s_Log << std::format("Lockstep: input delay ended at {} updates, with a ping of about {:.0f} ms. {} of {} messages were thrown away.", s_InputDelay, s_PingSamplesMS.empty() ? 0.0 : s_PingSamplesMS.back(), s_LostMessageCount, s_SentMessageCount) << std::endl;
 	s_LogFile.close();
 	s_Active = false;
+	if (g_LuaMan.IsLockedDown()) {
+		g_ConsoleMan.PrintString("SYSTEM: Lua's os, io and ffi and file writing stay off until the game is restarted.");
+	}
 	if (s_ControlSchemesAreTakenOver) {
 		for (int player = 0; player < c_PlayerCount; ++player) {
 			g_UInputMan.GetControlScheme(player)->Create(s_OwnControlSchemes[player]);
@@ -1352,6 +1355,8 @@ void NetLockstep::PrepareGameStart() {
 		g_LuaMan.ResetMatchScripts();
 		SeedSimRandomGenerators(0);
 		g_PresetMan.LoadMatchScripts();
+	} else {
+		g_LuaMan.LockDownForMultiplayer();
 	}
 	MovableObject::SetUniqueIDCounters(std::vector<int64_t>(MovableObject::GetUniqueIDCounters().size(), 0));
 	SeedSimRandomGenerators(0);

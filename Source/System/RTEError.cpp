@@ -4,6 +4,7 @@
 #include "FrameMan.h"
 #include "ConsoleMan.h"
 #include "ActivityMan.h"
+#include "NetLockstep.h"
 #include "System.h"
 
 #include <SDL3/SDL_messagebox.h>
@@ -624,6 +625,9 @@ bool RTEError::DumpAbortScreen() {
 bool RTEError::DumpAbortSave() {
 	// Headless runs are automated, so they shouldn't get to overwrite an abort save from an actual play session.
 	if (System::IsInHeadlessMode()) {
+		return false;
+	}
+	if (NetLockstep::IsActive() && NetLockstep::GetLocalPlayer() != 0) {
 		return false;
 	}
 

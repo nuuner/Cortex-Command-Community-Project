@@ -402,6 +402,22 @@ namespace RTE {
 	};
 #pragma endregion
 
+#pragma region ConsoleMan Lua Adapters
+	/// ConsoleMan's file saving, refused once Lua is locked down for multiplayer.
+	struct LuaAdaptersConsoleMan {
+		static void SaveInputLog(ConsoleMan& consoleMan, const std::string& filePath);
+		static bool SaveAllText(ConsoleMan& consoleMan, const std::string& filePath);
+	};
+#pragma endregion
+
+#pragma region FrameMan Lua Adapters
+	/// FrameMan's screenshot saving, refused once Lua is locked down for multiplayer.
+	struct LuaAdaptersFrameMan {
+		static int SaveScreenToPNG(FrameMan& frameMan, const char* nameBase);
+		static int SaveBitmapToPNG(FrameMan& frameMan, BITMAP* bitmap, const char* nameBase);
+	};
+#pragma endregion
+
 #pragma region MovableMan Lua Adapters
 	struct LuaAdaptersMovableMan {
 		/// Adds the given MovableObject to MovableMan if it doesn't already exist in there, or prints an error if it does.

@@ -67,8 +67,8 @@ LuaBindingRegisterFunctionDefinitionForType(ManagerLuaBindings, ConsoleMan) {
 	registry.Class<ConsoleMan>("ConsoleManager")
 
 	    .addFunction("PrintString", &ConsoleMan::PrintString)
-	    .addFunction("SaveInputLog", &ConsoleMan::SaveInputLog)
-	    .addFunction("SaveAllText", &ConsoleMan::SaveAllText)
+	    .addFunction("SaveInputLog", &LuaAdaptersConsoleMan::SaveInputLog)
+	    .addFunction("SaveAllText", &LuaAdaptersConsoleMan::SaveAllText)
 	    .addFunction("Clear", &ConsoleMan::ClearLog);
 }
 
@@ -87,8 +87,8 @@ LuaBindingRegisterFunctionDefinitionForType(ManagerLuaBindings, FrameMan) {
 	    .addFunction("ClearScreenText", &FrameMan::ClearScreenText)
 	    .addFunction("FadeInPalette", &FrameMan::FadeInPalette)
 	    .addFunction("FadeOutPalette", &FrameMan::FadeOutPalette)
-	    .addFunction("SaveScreenToPNG", &FrameMan::SaveScreenToPNG)
-	    .addFunction("SaveBitmapToPNG", &FrameMan::SaveBitmapToPNG)
+	    .addFunction("SaveScreenToPNG", &LuaAdaptersFrameMan::SaveScreenToPNG)
+	    .addFunction("SaveBitmapToPNG", &LuaAdaptersFrameMan::SaveBitmapToPNG)
 	    .addFunction("FlashScreen", &FrameMan::FlashScreen)
 	    .addFunction("CalculateTextHeight", &FrameMan::CalculateTextHeight)
 	    .addFunction("CalculateTextWidth", &FrameMan::CalculateTextWidth)

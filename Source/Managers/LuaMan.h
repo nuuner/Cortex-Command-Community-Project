@@ -226,6 +226,9 @@ namespace RTE {
 		void ClearLuaScriptCache();
 
 		void RestoreEngineGlobals();
+
+		/// Takes away what Lua code from the other machine in a multiplayer game could reach the system with: os, io, ffi, debug, jit, C modules and bytecode. load and loadstring only take text, and run it with no globals.
+		void CloseUnsafeLibraries();
 #pragma endregion
 
 #pragma region Error Handling
@@ -376,8 +379,15 @@ namespace RTE {
 		/// Starts handing out the threaded script states from the first one again. Two machines that do this at the same point of the simulation hand them out alike from there on.
 		void RestartScriptStateAssignment() { m_LastAssignedLuaState = 0; }
 
-		/// Discards script globals, pending callbacks and open files from the previous match.
+		/// Discards script globals, pending callbacks and open files from the previous match, and locks Lua down for multiplayer.
 		void ResetMatchScripts();
+
+		/// Closes the unsafe libraries in every Lua state and stops Lua writing files, for good. This is done for a multiplayer game, where scripts and what they read can come from the other machine.
+		void LockDownForMultiplayer();
+
+		/// Tells whether Lua has been locked down for multiplayer, which lasts until the program exits.
+		/// @return Whether it has.
+		bool IsLockedDown() const { return m_LockedDown; }
 
 		/// Clears internal Lua package tables from all user-defined modules. Those must be reloaded with ReloadAllScripts().
 		void ClearUserModuleCache();
@@ -499,6 +509,11 @@ namespace RTE {
 		static const std::unordered_set<std::string> c_FileAccessModes; //!< Valid file access modes when opening files with FileOpen.
 
 		std::array<FILE*, c_MaxOpenFiles> m_OpenedFiles; //!< Internal list of opened files used by File functions.
+		bool m_LockedDown = false; //!< Whether Lua has been locked down for multiplayer.
+
+		/// Prints why Lua can't write files if it has been locked down.
+		/// @return Whether it has.
+		bool RefuseWhileLockedDown() const;
 
 		LuaStateWrapper m_MasterScriptState;
 		LuaStatesArray m_ScriptStates;

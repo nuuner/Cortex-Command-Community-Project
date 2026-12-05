@@ -39,5 +39,9 @@ namespace RTE {
 		/// Checks, in the master Lua state, that the stock scripts' parser reads what SaveLoadHandler writes as loadstring did, and refuses anything else.
 		/// @return Whether all the cases passed.
 		static bool CheckLiteralParser();
+
+		/// Checks that the Lua states are locked down the way a multiplayer game leaves them: no system libraries, bytecode or file writing. Run last, since it locks this process down.
+		/// @return Whether all the cases passed.
+		static bool CheckLockDown();
 	};
 } // namespace RTE

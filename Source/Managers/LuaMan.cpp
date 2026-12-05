@@ -269,7 +269,7 @@ void LuaStateWrapper::Initialize() {
 	              "math.random = function(lower, upper) if lower ~= nil and upper ~= nil then return LuaMan:SelectRand(lower, upper); elseif lower ~= nil then return LuaMan:SelectRand(1, lower); else return LuaMan:PosRand(); end end\n"
 	              // Override "dofile"/"loadfile" to be able to account for Data/ or Mods/ directory.
 	              "do local OriginalDoFile = dofile; dofile = function(filePath) filePath = PresetMan:GetFullModulePath(filePath); if filePath ~= '' then return OriginalDoFile(filePath); end end; end\n"
-	              "do local OriginalLoadFile = loadfile; loadfile = function(filePath) filePath = PresetMan:GetFullModulePath(filePath); if filePath ~= '' then return OriginalLoadFile(filePath); end end; end\n"
+	              "do local OriginalLoadFile = loadfile; loadfile = function(filePath, mode, env) filePath = PresetMan:GetFullModulePath(filePath); if filePath ~= '' then return OriginalLoadFile(filePath, mode, env); end end; end\n"
 	              // Override "require" to be able to track loaded packages so we can clear them when scripts are reloaded.
 	              "_RequiredPackages = {};\n"
 	              "do local OriginalRequire = require; require = function(filePath) _RequiredPackages[filePath] = true; return OriginalRequire(filePath); end; end\n"
@@ -316,6 +316,24 @@ void LuaStateWrapper::RestoreEngineGlobals() {
 	RTEAssert(result == 0, "Could not restore the engine's Lua globals.");
 	m_TempEntity = nullptr;
 	m_TempEntityVector.clear();
+}
+
+void LuaStateWrapper::CloseUnsafeLibraries() {
+	std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+	int result = luaL_dostring(m_State, R"lua(
+		local load, loadfile, error, pairs = load, loadfile, error, pairs
+		os, io, ffi, debug, jit = nil, nil, nil, nil, nil
+		for name in pairs(package.loaded) do
+			if name == "os" or name == "io" or name == "ffi" or name == "debug" or name:sub(1, 3) == "jit" then package.loaded[name] = nil end
+		end
+		package.preload, package.loadlib, package.cpath = {}, nil, ""
+		package.loaders[4], package.loaders[3] = nil, nil
+		loadstring = function(text, chunkName) return load(text, chunkName, "t", {}) end
+		_G.load = function(chunk, chunkName) return load(chunk, chunkName, "t", {}) end
+		_G.loadfile = function(filePath) return loadfile(filePath, "t") end
+		dofile = function(filePath) local chunk, message = loadfile(filePath, "t") if not chunk then error(message, 2) end return chunk() end
+	)lua");
+	RTEAssert(result == 0, "Could not close the unsafe Lua libraries.");
 }
 
 void LuaStateWrapper::Destroy() {
@@ -452,6 +470,23 @@ void LuaMan::ResetMatchScripts() {
 	for (auto& state: m_ScriptStates) {
 		state.RestoreEngineGlobals();
 	}
+	// Restoring the globals brings the libraries back, so they're closed again every time.
+	LockDownForMultiplayer();
+}
+
+void LuaMan::LockDownForMultiplayer() {
+	m_MasterScriptState.CloseUnsafeLibraries();
+	for (LuaStateWrapper& state: m_ScriptStates) {
+		state.CloseUnsafeLibraries();
+	}
+	m_LockedDown = true;
+}
+
+bool LuaMan::RefuseWhileLockedDown() const {
+	if (m_LockedDown) {
+		g_ConsoleMan.PrintString("ERROR: Lua can't write files after a multiplayer game until the game is restarted.");
+	}
+	return m_LockedDown;
 }
 
 void LuaMan::ClearUserModuleCache() {
@@ -1165,6 +1200,9 @@ int LuaMan::FileOpen(const std::string& path, const std::string& accessMode) {
 		g_ConsoleMan.PrintString("ERROR: Cannot open file, invalid file access mode specified.");
 		return -1;
 	}
+	if (accessMode != "r" && accessMode != "rt" && RefuseWhileLockedDown()) {
+		return -1;
+	}
 
 	int fileIndex = -1;
 	for (int i = 0; i < c_MaxOpenFiles; ++i) {
@@ -1245,6 +1283,9 @@ void LuaMan::FileCloseAll() {
 }
 
 bool LuaMan::FileRemove(const std::string& path) {
+	if (RefuseWhileLockedDown()) {
+		return false;
+	}
 	std::string fullPath = System::GetWorkingDirectory() + g_PresetMan.GetFullModulePath(path);
 	if (IsValidModulePath(fullPath)) {
 #ifndef _WIN32
@@ -1259,6 +1300,9 @@ bool LuaMan::FileRemove(const std::string& path) {
 }
 
 bool LuaMan::DirectoryCreate(const std::string& path, bool recursive) {
+	if (RefuseWhileLockedDown()) {
+		return false;
+	}
 	std::string fullPath = System::GetWorkingDirectory() + g_PresetMan.GetFullModulePath(path);
 	if (fullPath.find("..") == std::string::npos) {
 #ifndef _WIN32
@@ -1277,6 +1321,9 @@ bool LuaMan::DirectoryCreate(const std::string& path, bool recursive) {
 }
 
 bool LuaMan::DirectoryRemove(const std::string& path, bool recursive) {
+	if (RefuseWhileLockedDown()) {
+		return false;
+	}
 	std::string fullPath = System::GetWorkingDirectory() + g_PresetMan.GetFullModulePath(path);
 	if (fullPath.find("..") == std::string::npos) {
 #ifndef _WIN32
@@ -1297,6 +1344,9 @@ bool LuaMan::DirectoryRemove(const std::string& path, bool recursive) {
 }
 
 bool LuaMan::FileRename(const std::string& oldPath, const std::string& newPath) {
+	if (RefuseWhileLockedDown()) {
+		return false;
+	}
 	std::string fullOldPath = System::GetWorkingDirectory() + g_PresetMan.GetFullModulePath(oldPath);
 	std::string fullNewPath = System::GetWorkingDirectory() + g_PresetMan.GetFullModulePath(newPath);
 	if (IsValidModulePath(fullOldPath) && IsValidModulePath(fullNewPath)) {
@@ -1318,6 +1368,9 @@ bool LuaMan::FileRename(const std::string& oldPath, const std::string& newPath) 
 }
 
 bool LuaMan::DirectoryRename(const std::string& oldPath, const std::string& newPath) {
+	if (RefuseWhileLockedDown()) {
+		return false;
+	}
 	std::string fullOldPath = System::GetWorkingDirectory() + g_PresetMan.GetFullModulePath(oldPath);
 	std::string fullNewPath = System::GetWorkingDirectory() + g_PresetMan.GetFullModulePath(newPath);
 	if (fullOldPath.find("..") == std::string::npos && fullNewPath.find("..") == std::string::npos) {
@@ -1351,6 +1404,9 @@ std::string LuaMan::FileReadLine(int fileIndex) {
 }
 
 void LuaMan::FileWriteLine(int fileIndex, const std::string& line) {
+	if (RefuseWhileLockedDown()) {
+		return;
+	}
 	if (fileIndex > -1 && fileIndex < c_MaxOpenFiles && m_OpenedFiles.at(fileIndex)) {
 		if (fputs(line.c_str(), m_OpenedFiles[fileIndex]) == EOF) {
 			g_ConsoleMan.PrintString("ERROR: Failed to write to file. File might have been opened without writing permissions or is corrupt.");
