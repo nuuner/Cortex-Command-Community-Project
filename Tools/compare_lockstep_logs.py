@@ -13,6 +13,7 @@ import sys
 TIME_PREFIX = re.compile(r"^\d\d:\d\d:\d\d ")
 DESYNC = re.compile(r"Lockstep: DESYNC! The machines stopped matching by update (\d+)\. This one has [0-9a-f]+ \((.*)\), the other one has [0-9a-f]+\.")
 PART_NAMES = ["objects", "random number", "master Lua random number", "Lua random numbers", "gold", "activity state"]
+CHECKPOINT = re.compile(r"Lockstep checkpoint at update (\d+): (.*) ([0-9a-f]{16})")
 ACTOR_LINE = re.compile(r"(\d+) (\S+ '.*') pos (.*)")
 ACTOR_FIELDS = {"pos", "vel", "rot", "angvel", "flipped", "team", "status", "health", "aim", "ai"}
 
@@ -73,7 +74,9 @@ def read_game(lines):
         elif (match := re.match(r"Lockstep input: (player \d+) on device \d+, (.*)", line)) and update is not None:
             samples.setdefault((epoch, update), {})[match.group(1)] = re.sub(r"(, drawn aim ahead.*|\.)$", "", match.group(2))
         elif match := DESYNC.match(line):
-            desyncs.append({"update": int(match.group(1)), "parts": read_parts(match.group(2)), "dump": None})
+            desyncs.append({"update": int(match.group(1)), "parts": read_parts(match.group(2)), "checkpoints": [], "dump": None})
+        elif (match := CHECKPOINT.fullmatch(line)) and desyncs:
+            desyncs[-1]["checkpoints"].append(((int(match.group(1)), match.group(2)), match.group(3)))
         elif match := re.match(r"Lockstep dump at update (\d+):", line):
             dump = {"update": int(match.group(1)), "actors": {}}
             if desyncs and desyncs[-1]["dump"] is None:
@@ -83,6 +86,27 @@ def read_game(lines):
         elif line.startswith("Lockstep actor: ") and dump is not None and (actor := read_actor(line[len("Lockstep actor: "):])):
             dump["actors"][actor[0]] = actor[1:]
     return samples, desyncs, loose_dumps
+
+
+def compare_checkpoints(host, joiner):
+    """Tells which checkpoint of the update before a desync differed first, from the ones each machine logged at it."""
+    if not host and not joiner:
+        return []
+    if not host or not joiner:
+        return [f"Checkpoints: only the {'host' if host else 'joiner'} logged them."]
+    joiner_hashes = dict(joiner)
+    common = [(key, value) for key, value in host if key in joiner_hashes]
+    if not common:
+        return ["Checkpoints: the two logged different updates."]
+    differing = [key for key, value in common if joiner_hashes[key] != value]
+    if not differing:
+        update = common[0][0][0]
+        return [f"Every checkpoint of update {update} matched: it changed after them, before the hash at update {update + 1}."]
+    # A label is a step and the part of the state checked at it, as "MOs travelled - Actors".
+    step_and_part = lambda label: (label.partition(" - ")[0], label.partition(" - ")[2] or label)
+    update, step = differing[0][0], step_and_part(differing[0][1])[0]
+    parts = [step_and_part(label)[1] for other_update, label in differing if other_update == update and step_and_part(label)[0] == step]
+    return [f"First difference at update {update}, step '{step}': {', '.join(parts)}."]
 
 
 def compare_actors(host_dump, joiner_dump):
@@ -130,6 +154,7 @@ def compare_game(number, count, host_lines, joiner_lines):
             states.append(f"{name} {'not logged' if host_part is None or joiner_part is None else 'same' if host_part == joiner_part else 'DIFFERENT'}")
         update = host["update"] if host["update"] == joiner["update"] else f"{host['update']} on the host and {joiner['update']} on the joiner"
         report.append(f"  DESYNC by update {update}: {', '.join(states)}.")
+        report += ["  " + line for line in compare_checkpoints(host["checkpoints"], joiner["checkpoints"])]
         report += ["  " + line for line in compare_actors(host["dump"], joiner["dump"])]
     if not host_desyncs and not joiner_desyncs:
         report.append("  No desyncs, " + (f"but actor dumps at updates {', '.join(str(dump['update']) for dump in host_loose)}." if host_loose else "no actor dumps."))
@@ -161,23 +186,30 @@ def self_check():
     actor = "10:00:04 Lockstep actor: {} {} pos 1 2 [3f800000 40000000] vel 0 0 [00000000 00000000] rot 0 [00000000] angvel 0 [00000000] flipped false team 0 status 0 health {} aim 0.5 [3f000000] ai 1"
     old_desync = "11:00:03 Lockstep: DESYNC! The machines stopped matching by update 4650. This one has {} (objects {}, random number aed548b4), the other one has {}."
 
-    def log(player, objects, gold, hashes, actors):
+    def checkpoints(update, values):
+        labels = ["Activity updated - RNG", "Activity updated - Actors", "MOs travelled - RNG", "MOs travelled - Actors", "MOs travelled - Particles"]
+        return [f"10:00:03 Lockstep checkpoint at update {update}: {label} {value:016x}" for label, value in zip(labels, values)]
+
+    def log(player, objects, gold, hashes, actors, steps=()):
         lines = [game_start]
         for update in (60, 120):
             lines += [timing.format(update), (own_input if player == 1 else other_input).format(1), (other_input if player == 1 else own_input).format(2)]
-        lines += [desync.format(hashes[0], objects, gold, hashes[1]), f"10:00:04 Lockstep dump at update 331: {len(actors)} actors."]
+        lines += [desync.format(hashes[0], objects, gold, hashes[1]), *steps, f"10:00:04 Lockstep dump at update 331: {len(actors)} actors."]
         lines += [actor.format(*fields) for fields in actors]
         lines += ["10:00:04 Lockstep text of 12:", "10:00:04 AHuman", "10:00:04 \tPresetName = Soldier Light", "10:00:04 Lockstep end of text."]
         lines += [game_start.replace("10:", "11:"), timing.format(60), other_input.format(1), other_input.format(2)]
         lines += [old_desync.format(hashes[0], objects, hashes[1])]
         return "\n".join(lines) + "\n"
 
-    host = log(1, "aaaaaaaaaaaaaaaa", "1000 [447a0000]", ("1111111111111111", "2222222222222222"), [(12, "AHuman 'Soldier Light'", "99 [42c60000]"), (40, "ACrab 'Turret'", "50 [42480000]")])
-    joiner = log(2, "bbbbbbbbbbbbbbbb", "900 [44610000]", ("2222222222222222", "1111111111111111"), [(12, "AHuman 'Soldier Light'", "100 [42c80000]")])
+    host_args = (1, "aaaaaaaaaaaaaaaa", "1000 [447a0000]", ("1111111111111111", "2222222222222222"), [(12, "AHuman 'Soldier Light'", "99 [42c60000]"), (40, "ACrab 'Turret'", "50 [42480000]")])
+    joiner_args = (2, "bbbbbbbbbbbbbbbb", "900 [44610000]", ("2222222222222222", "1111111111111111"), [(12, "AHuman 'Soldier Light'", "100 [42c80000]")])
+    host_steps = checkpoints(299, (1, 2, 3, 4, 6))
+    host, joiner = log(*host_args, host_steps), log(*joiner_args, checkpoints(299, (1, 2, 3, 5, 7)))
     report = "\n".join(compare(host, joiner))
     expected = [
         "Game 1 of 2: input matched at all 2 samples.",
         "DESYNC by update 300: objects DIFFERENT, random number same, master Lua random number same, Lua random numbers same, gold DIFFERENT, activity state same.",
+        "First difference at update 299, step 'MOs travelled': Actors, Particles.",
         "Actors at update 331: 2 differ.",
         "12 AHuman 'Soldier Light': health 99 [42c60000] / 100 [42c80000]",
         "40 ACrab 'Turret': only on the host",
@@ -187,7 +219,17 @@ def self_check():
     ]
     for line in expected:
         assert line in report, f"missing {line!r} from:\n{report}"
-    assert "\n".join(compare(host, joiner, last=True)).startswith("Game 2 of 2"), "--last should compare only the last game"
+    last_game = "\n".join(compare(host, joiner, last=True))
+    assert last_game.startswith("Game 2 of 2"), "--last should compare only the last game"
+    assert "First difference" not in last_game and "Checkpoints" not in last_game, f"a log without checkpoints should report none:\n{last_game}"
+    other_joiners = [
+        (checkpoints(299, (1, 2, 3, 4, 6)), "Every checkpoint of update 299 matched: it changed after them, before the hash at update 300."),
+        (["10:00:03 Lockstep: the checkpoints of update 299 are no longer kept."], "Checkpoints: only the host logged them."),
+        (checkpoints(300, (1, 2, 3, 4, 6)), "Checkpoints: the two logged different updates."),
+    ]
+    for joiner_steps, line in other_joiners:
+        other_report = "\n".join(compare(host, log(*joiner_args, joiner_steps)))
+        assert line in other_report, f"missing {line!r} from:\n{other_report}"
     no_desync = game_start + "\n" + timing.format(60) + "\n" + other_input.format(1) + "\n"
     assert "No desyncs, no actor dumps." in compare(no_desync, no_desync)[1], compare(no_desync, no_desync)
     print("Self-check passed.")
