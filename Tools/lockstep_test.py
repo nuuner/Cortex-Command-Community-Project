@@ -72,6 +72,11 @@ def attack_verdict(attack, processes, timed_out, logs, log_starts):
     if f"Lockstep attack: sent {attack}" not in host_log:
         print("The host never sent the attack.")
         failed = True
+    joiner_log = logs["joiner"].read_bytes()[log_starts["joiner"]:].decode(errors="replace") if logs["joiner"].exists() else ""
+    # Otherwise the joiner may only have thrown the copy away for not matching, before running a single update with it.
+    if attack == "copy-huge-rotation" and "out of bounds" not in joiner_log:
+        print("The joiner didn't refuse the huge number.")
+        failed = True
     clean_up_attack()
     print("FAILED" if failed else "The attack was stopped.")
     return 1 if failed else 0

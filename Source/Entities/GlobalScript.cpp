@@ -51,8 +51,19 @@ int GlobalScript::Create(const GlobalScript& reference) {
 int GlobalScript::ReadProperty(const std::string_view& propName, Reader& reader) {
 	StartPropertyList(return Entity::ReadProperty(propName, reader));
 
-	MatchProperty("ScriptPath", { m_ScriptPath = CorrectBackslashesInPath(reader.ReadPropValue()); });
-	MatchProperty("LuaClassName", { reader >> m_LuaClassName; });
+	MatchProperty("ScriptPath", {
+		std::string scriptPath = reader.ReadPropValue();
+		if (reader.CheckPath(scriptPath, ".lua")) {
+			m_ScriptPath = CorrectBackslashesInPath(scriptPath);
+		}
+	});
+	MatchProperty("LuaClassName", {
+		std::string luaClassName;
+		reader >> luaClassName;
+		if (reader.CheckLuaName(luaClassName)) {
+			m_LuaClassName = luaClassName;
+		}
+	});
 	MatchProperty("LateUpdate", { reader >> m_LateUpdate; });
 	MatchProperty("AddPieSlice", { m_PieSlicesToAdd.emplace_back(std::unique_ptr<PieSlice>(dynamic_cast<PieSlice*>(g_PresetMan.ReadReflectedPreset(reader)))); });
 

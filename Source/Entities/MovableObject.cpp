@@ -14,6 +14,7 @@
 #include "System.h"
 #include "PostProcessMan.h"
 
+#include "UntrustedInput.h"
 #include "Base64/base64.h"
 #include "tracy/Tracy.hpp"
 
@@ -343,7 +344,11 @@ int MovableObject::ReadProperty(const std::string_view& propName, Reader& reader
 	MatchProperty("CanBeSquished", { reader >> m_CanBeSquished; });
 	MatchProperty("HUDVisible", { reader >> m_HUDVisible; });
 	MatchProperty("ScriptPath", {
-		std::string scriptPath = g_PresetMan.GetFullModulePath(reader.ReadPropValue());
+		std::string readScriptPath = reader.ReadPropValue();
+		if (!reader.CheckPath(readScriptPath, ".lua")) {
+			return 0;
+		}
+		std::string scriptPath = g_PresetMan.GetFullModulePath(readScriptPath);
 		switch (LoadScript(scriptPath)) {
 			case 0:
 				break;
@@ -410,9 +415,16 @@ void MovableObject::ReadCustomValueProperty(Reader& reader) {
 	std::string customValue = reader.ReadPropValue();
 	if (customValueType == "NumberValue") {
 		try {
-			SetNumberValue(customKey, std::stod(customValue));
-		} catch (const std::invalid_argument) {
+			double number = std::stod(customValue);
+			if (!reader.IsStrict() || UntrustedInput::IsSafeDouble(number)) {
+				SetNumberValue(customKey, number);
+			} else {
+				reader.ReportError("The custom number " + customKey + " is out of bounds");
+			}
+		} catch (const std::invalid_argument&) {
 			reader.ReportError("Tried to read a non-number value for SetNumberValue.");
+		} catch (const std::out_of_range&) {
+			reader.ReportError("Tried to read a number too big for SetNumberValue.");
 		}
 	} else if (customValueType == "StringValue") {
 		SetStringValue(customKey, customValue);

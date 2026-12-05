@@ -109,6 +109,9 @@ int PieSlice::ReadProperty(const std::string_view& propName, Reader& reader) {
 	MatchProperty("ScriptPath", {
 		std::string scriptPath;
 		reader >> scriptPath;
+		if (!reader.CheckPath(scriptPath, ".lua")) {
+			return 0;
+		}
 		m_LuaFunctionObject = std::make_unique<LuaObjectWrapper>(nullptr, scriptPath);
 		if (!m_FunctionName.empty()) {
 			ReloadScripts();

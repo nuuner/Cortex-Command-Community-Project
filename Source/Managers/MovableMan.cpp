@@ -29,6 +29,7 @@
 #include "InputRecorder.h"
 #include "InstantAim.h"
 #include "System.h"
+#include "UntrustedInput.h"
 
 #include "tracy/Tracy.hpp"
 
@@ -730,6 +731,13 @@ namespace {
 
 	constexpr char c_LooseMOPixelMark = '!'; //!< What the copy of such an MOPixel starts with, which the text of an MO never does.
 
+	/// Tells whether a loose MOPixel from the other machine holds only what this machine can make one from: numbers in bounds, and indexes that are there.
+	bool IsSafeLooseMOPixel(const SyncedLooseMOPixel& loose) {
+		bool floatsOK = UntrustedInput::IsSafeFloat(loose.mass) && UntrustedInput::IsSafeFloat(loose.posX) && UntrustedInput::IsSafeFloat(loose.posY) && UntrustedInput::IsSafeFloat(loose.velX) && UntrustedInput::IsSafeFloat(loose.velY) && UntrustedInput::IsSafeFloat(loose.sharpness);
+		return floatsOK && UntrustedInput::IsSafeDouble(loose.age) && loose.age >= 0 && loose.team >= Activity::NoTeam && loose.team < Activity::MaxTeamCount && g_SceneMan.GetMaterialFromID(loose.material)->GetIndex() == loose.material &&
+		       loose.color >= 0 && loose.color <= 255 && loose.trailColor >= 0 && loose.trailColor <= 255 && loose.trailLength >= 0 && loose.trailLength <= 1000;
+	}
+
 	/// Gets things ready for an MO that was just read from another machine's copy, the way adding it to MovableMan would have, but without moving it.
 	void FinishSyncedMO(MovableObject* movableObject) {
 		movableObject->SetAsAddedToMovableMan();
@@ -933,6 +941,7 @@ bool MovableMan::ApplySyncObjects(std::string_view digest, std::string_view obje
 	auto nameOf = [](const MovableObject* movableObject) { return movableObject->GetClassName() + " " + movableObject->GetPresetName(); };
 	std::vector<SyncDigestEntry> entries = ReadSyncDigest(digest);
 
+	std::string refusal;
 	std::map<uint32_t, std::string> texts;
 	while (!objects.empty()) {
 		uint32_t index = 0;
@@ -958,6 +967,10 @@ bool MovableMan::ApplySyncObjects(std::string_view digest, std::string_view obje
 				return nullptr;
 			}
 			std::memcpy(&loose, text.data() + 1, sizeof(loose));
+			if (!IsSafeLooseMOPixel(loose)) {
+				refusal = refusal.empty() ? "a loose MOPixel out of bounds" : refusal;
+				return nullptr;
+			}
 			// These are small enough to make anew, and the one that this machine had gets removed with the rest that are left over.
 			MOPixel* pixel = new MOPixel(Color(loose.color), loose.mass, Vector(loose.posX, loose.posY), Vector(loose.velX, loose.velY), new Atom(Vector(), loose.material, nullptr, Color(loose.trailColor), loose.trailLength), loose.lifetime);
 			pixel->SetSharpness(loose.sharpness);
@@ -971,6 +984,12 @@ bool MovableMan::ApplySyncObjects(std::string_view digest, std::string_view obje
 			return pixel;
 		}
 		Reader reader(std::make_unique<std::istringstream>(text), g_PresetMan.GetFullModulePath(c_UserScriptedSavesModuleName) + "/Sync.ini", true, nullptr, false);
+		// The other machine can send anything, so what it sends can't include files, name files outside the modules, or hold numbers out of bounds.
+		reader.SetStrict();
+		auto refuse = [&reader, &refusal]() {
+			refusal = refusal.empty() ? reader.GetFailure() : refusal;
+			return nullptr;
+		};
 		std::string className;
 		reader >> className;
 		MovableObject* movableObject = nullptr;
@@ -983,8 +1002,8 @@ bool MovableMan::ApplySyncObjects(std::string_view digest, std::string_view obje
 				RemoveActorFromTeamRoster(actor);
 			}
 			movableObject->Destroy();
-			if (static_cast<Entity*>(movableObject)->Create(reader, false) < 0) {
-				return nullptr;
+			if (static_cast<Entity*>(movableObject)->Create(reader, false) < 0 || reader.HasFailed()) {
+				return refuse();
 			}
 			if (actor) {
 				actor->SetControllerMode(inputMode, player);
@@ -994,9 +1013,9 @@ bool MovableMan::ApplySyncObjects(std::string_view digest, std::string_view obje
 			const Entity::ClassInfo* classInfo = Entity::ClassInfo::GetClass(className);
 			Entity* entity = classInfo && classInfo->IsConcrete() ? classInfo->NewInstance() : nullptr;
 			movableObject = dynamic_cast<MovableObject*>(entity);
-			if (!movableObject || dynamic_cast<Actor*>(movableObject) || entity->Create(reader, false) < 0) {
+			if (!movableObject || dynamic_cast<Actor*>(movableObject) || entity->Create(reader, false) < 0 || reader.HasFailed()) {
 				delete entity;
-				return nullptr;
+				return refuse();
 			}
 		}
 		FinishSyncedMO(movableObject);
@@ -1062,7 +1081,7 @@ bool MovableMan::ApplySyncObjects(std::string_view digest, std::string_view obje
 		}
 		return list.empty() ? std::string("none") : list;
 	};
-	changedObjects = "recreated " + listNames(recreatedNames) + "; removed " + listNames(removedNames);
+	changedObjects = "recreated " + listNames(recreatedNames) + "; removed " + listNames(removedNames) + (refusal.empty() ? "" : " (refused: " + refusal + ")");
 	m_ValidItems.clear();
 	m_ValidItems.insert(m_Items.begin(), m_Items.end());
 	m_ValidItems.insert(m_AddedItems.begin(), m_AddedItems.end());

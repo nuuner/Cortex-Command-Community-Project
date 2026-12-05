@@ -3,7 +3,9 @@
 #include "PresetMan.h"
 #include "SettingsMan.h"
 #include "System.h"
+#include "UntrustedInput.h"
 
+#include <cmath>
 #include <fstream>
 
 using namespace RTE;
@@ -172,7 +174,12 @@ std::string Reader::ReadPropName() {
 
 	// If the property name turns out to be the special IncludeFile,and we're not skipping include files then open that file and read the first property from it instead.
 	if (retString == "IncludeFile") {
-		if (m_SkipIncludes) {
+		if (m_Strict) {
+			ReportError("IncludeFile isn't taken from the other machine");
+			ReadPropValue();
+			DiscardEmptySpace();
+			retString = ReadPropName();
+		} else if (m_SkipIncludes) {
 			// Discard IncludeFile value
 			std::string val = ReadPropValue();
 			DiscardEmptySpace();
@@ -325,6 +332,13 @@ bool Reader::DiscardEmptySpace() {
 }
 
 void Reader::ReportError(const std::string& errorDesc) const {
+	// What the other machine sent can be anything, so an error there fails the read instead of the game.
+	if (m_Strict) {
+		if (m_Failure.empty()) {
+			m_Failure = errorDesc + " (line " + std::to_string(m_CurrentLine) + ")";
+		}
+		return;
+	}
 	if (!m_CanFail) {
 		RTEAbort(errorDesc + "\nError happened in " + m_FilePath + " at line " + std::to_string(m_CurrentLine) + "!");
 	} else {
@@ -332,6 +346,48 @@ void Reader::ReportError(const std::string& errorDesc) const {
 			m_ReportProgress(errorDesc + ", skipping!", true);
 		}
 	}
+}
+
+void Reader::CheckStrictNumber() {
+	if (m_Strict && m_Stream->fail()) {
+		ReportError("A number didn't read as one");
+	}
+}
+
+bool Reader::CheckStrictNumber(double value, double limit) {
+	if (!m_Strict) {
+		return true;
+	}
+	CheckStrictNumber();
+	if (!std::isfinite(value) || std::abs(value) > limit) {
+		ReportError("The number " + std::to_string(value) + " is out of bounds");
+		return false;
+	}
+	return !m_Stream->fail();
+}
+
+bool Reader::CheckPath(const std::string& path, std::string_view requiredExtension) {
+	if (m_Strict && !UntrustedInput::IsSafeModulePath(path, requiredExtension)) {
+		ReportError("The path \"" + path.substr(0, 128) + "\" isn't a " + (requiredExtension.empty() ? "file" : std::string(requiredExtension)) + " inside a loaded module");
+		return false;
+	}
+	return true;
+}
+
+bool Reader::CheckLuaName(const std::string& name) {
+	if (m_Strict && !UntrustedInput::IsPlainLuaIdentifier(name)) {
+		ReportError("\"" + name.substr(0, 64) + "\" isn't a Lua name");
+		return false;
+	}
+	return true;
+}
+
+bool Reader::CheckRange(long long value, long long min, long long end, std::string_view what) {
+	if (m_Strict && (value < min || value >= end)) {
+		ReportError("The " + std::string(what) + " " + std::to_string(value) + " is out of range");
+		return false;
+	}
+	return true;
 }
 
 bool Reader::StartIncludeFile() {

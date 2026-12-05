@@ -11,7 +11,8 @@ namespace RTE {
 		if (!skipStartingObject) {
 			reader.StartObject();
 		}
-		while (reader.NextProperty()) {
+		// A strict read stops at its first error, and what it read isn't set up, which could load what it names.
+		while (!reader.HasFailed() && reader.NextProperty()) {
 			SetFormattedReaderPosition("in file " + reader.GetCurrentFilePath() + " on line " + reader.GetCurrentFileLine());
 			std::string propName = reader.ReadPropName();
 			// We need to check if !propName.empty() because ReadPropName may return "" when it reads an IncludeFile without any properties in case they are all commented out or it's the last line in file.
@@ -21,6 +22,9 @@ namespace RTE {
 			}
 		}
 
+		if (reader.HasFailed()) {
+			return -1;
+		}
 		return doCreate ? Create() : 0;
 	}
 

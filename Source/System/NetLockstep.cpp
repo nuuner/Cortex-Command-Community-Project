@@ -1759,8 +1759,6 @@ bool NetLockstep::CorrectOtherMachine() {
 			int recreatedCount = 0;
 			int removedCount = 0;
 			std::string changedObjects;
-			// A value that breaks the simulation only shows if the two still match after it, so this machine takes that one too.
-			bool attackSent = s_Attack == "copy-huge-rotation" && AddAttackToObjects(objects, s_Attack);
 			// Creating objects takes random numbers, so those have to match before rather than after.
 			SeedSimRandomGenerators(seed);
 			bool applied = g_MovableMan.ApplySyncObjects(digest, objects, recreatedCount, removedCount, changedObjects);
@@ -1774,9 +1772,8 @@ bool NetLockstep::CorrectOtherMachine() {
 					AppendValue(objectsBlob, uniqueIDCounter);
 				}
 				AppendValue(objectsBlob, GetStateHash());
-				// The other attacks change only the copies sent, after this machine has made its own from them.
-				attackSent = attackSent || (!s_Attack.empty() && s_Attack != "copy-huge-rotation" && AddAttackToObjects(objects, s_Attack));
-				if (attackSent) {
+				// An attack changes only the copies sent, after this machine has made its own from them.
+				if (!s_Attack.empty() && AddAttackToObjects(objects, s_Attack)) {
 					s_Log << std::format("Lockstep attack: sent {} at update {}.", s_Attack, s_SimUpdate) << std::endl;
 				}
 				AppendValue(objectsBlob, static_cast<uint32_t>(objects.size()));

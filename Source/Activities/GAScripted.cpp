@@ -90,10 +90,17 @@ int GAScripted::ReadProperty(const std::string_view& propName, Reader& reader) {
 	StartPropertyList(return GameActivity::ReadProperty(propName, reader));
 
 	MatchProperty("ScriptPath", {
-		m_ScriptPath = g_PresetMan.GetFullModulePath(reader.ReadPropValue());
+		std::string scriptPath = reader.ReadPropValue();
+		if (reader.CheckPath(scriptPath, ".lua")) {
+			m_ScriptPath = g_PresetMan.GetFullModulePath(scriptPath);
+		}
 	});
 	MatchProperty("LuaClassName", {
-		reader >> m_LuaClassName;
+		std::string luaClassName;
+		reader >> luaClassName;
+		if (reader.CheckLuaName(luaClassName)) {
+			m_LuaClassName = luaClassName;
+		}
 	});
 	MatchProperty("AddPieSlice", {
 		m_PieSlicesToAdd.emplace_back(std::unique_ptr<PieSlice>(dynamic_cast<PieSlice*>(g_PresetMan.ReadReflectedPreset(reader))));

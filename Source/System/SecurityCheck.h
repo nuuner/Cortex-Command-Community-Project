@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string>
+
 namespace RTE {
 
 	/// Runs the checks that what the other machine in a multiplayer game sends can't run code or touch files here, for -check-security. They need the data modules loaded.
@@ -19,5 +21,15 @@ namespace RTE {
 
 	private:
 		static bool s_Requested; //!< Whether the checks were asked for.
+
+		/// Writes a copy of a preset as a correction sends it to the other machine.
+		/// @param type The preset's class.
+		/// @param presetName The preset's name, or empty for the first one of that class in Base.rte.
+		/// @return The text, or empty if there is no such preset.
+		static std::string CopyText(const std::string& type, const std::string& presetName = "");
+
+		/// Checks that strict reading refuses what the other machine shouldn't be able to send, and still reads a real copy.
+		/// @return Whether all the cases passed.
+		static bool CheckStrictReading();
 	};
 } // namespace RTE
