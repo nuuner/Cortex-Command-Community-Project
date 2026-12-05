@@ -1,12 +1,12 @@
 A test build of two-player LAN games for the Cortex Command Community Project. Only the Duel Activity is supported so far. Expect bugs.
 
-## New in alpha 12
+## New in alpha 13
 
-- Pie sub-menus work, such as the Constructor's and the Grenade Launcher's options.
-- The buy menu responds at once, and your saved loadouts work again.
-- When two games stop matching, the logs now say what differed. Send both logs as before.
+- Over a slow or uneven connection, the game stops much less often to wait for the other player.
+- After a lag spike, the input delay comes back down within a few seconds instead of about 15.
+- The match starts for both players at the same moment, with an input delay measured while the game loads.
 
-Alpha 12 only plays against alpha 12.
+Alpha 13 only plays against alpha 13.
 
 ## Install
 
@@ -57,6 +57,7 @@ The Controls button switches between mouse and keyboard, keyboard only and gamep
 
 ## Earlier alphas
 
+- Alpha 12: pie sub-menus work, the buy menu responds at once and your saved loadouts work again, and the logs say what differed when two games stop matching.
 - Alpha 11: the pie menu, actor switching, cursors and the buy menu cursor follow you straight away, turret guns and the head follow your aim, and aiming across your actor no longer makes the gun jump.
 - Alpha 10: with a mouse or gamepad, your arms, gun and aiming dots follow your aim straight away, and the view looks ahead along it.
 - Alpha 9: fewer desyncs in matches with gold, you no longer hear the other player's menu sounds, and resyncs over a slow connection are faster.
