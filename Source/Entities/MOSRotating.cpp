@@ -310,7 +310,7 @@ int MOSRotating::ReadProperty(const std::string_view& propName, Reader& reader) 
 		              reader >> *gib;
 		              m_Gibs.push_back(gib);
 	              });
-	MatchProperty("GibImpulseLimit", { reader >> m_GibImpulseLimit; });
+	MatchProperty("GibImpulseLimit", { reader.ReadMagnitude(m_GibImpulseLimit); });
 	MatchForwards("GibWoundLimit") MatchProperty("WoundLimit", { reader >> m_GibWoundLimit; });
 	MatchProperty("GibBlastStrength", { reader >> m_GibBlastStrength; });
 	MatchProperty("GibScreenShakeAmount", { reader >> m_GibScreenShakeAmount; });
