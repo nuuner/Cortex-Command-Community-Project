@@ -56,6 +56,20 @@ namespace RTE {
 		/// @param kilobytesPerSecond How many kilobytes it can send each second, or 0 for as many as it likes.
 		static void SetArtificialBandwidth(int kilobytesPerSecond) { s_ArtificialBandwidthKBps = std::max(0, kilobytesPerSecond); }
 
+		/// Sets how much longer than the artificial latency each message this machine sends can be held back for, at random, to try out how a connection that wobbles plays. Messages can then overtake each other.
+		/// @param jitterMS The most extra time to hold a message back for, in milliseconds.
+		static void SetArtificialJitter(int jitterMS) { s_ArtificialJitterMS = std::max(0, jitterMS); }
+
+		/// Sets a lag spike: for a while, everything this machine sends is held back for longer, to try out how the input delay copes with one.
+		/// @param fromUpdate The simulation update the spike starts at.
+		/// @param extraMS How much longer everything is held back for during the spike, in milliseconds.
+		/// @param seconds How long the spike lasts, in seconds.
+		static void SetArtificialSpike(long long fromUpdate, int extraMS, int seconds) {
+			s_SpikeFromUpdate = fromUpdate;
+			s_SpikeExtraMS = std::max(0, extraMS);
+			s_SpikeSeconds = std::max(0, seconds);
+		}
+
 		/// Sets the host to rebuild both machines from its own game at a simulation update, as it does when the other machine can't be corrected with less. This is for testing that.
 		/// @param simUpdate The simulation update to do it at.
 		static void SetForcedResyncUpdate(long long simUpdate) { s_ForcedResyncUpdate = simUpdate; }
@@ -188,6 +202,10 @@ namespace RTE {
 		static int s_ArtificialLatencyMS; //!< How long everything this machine sends is held back for, in milliseconds.
 		static int s_ArtificialLossPercent; //!< How many of each hundred messages this machine sends are thrown away.
 		static int s_ArtificialBandwidthKBps; //!< How many kilobytes this machine can send each second, or 0 for as many as it likes.
+		static int s_ArtificialJitterMS; //!< The most extra time each message this machine sends is held back for at random, in milliseconds.
+		static long long s_SpikeFromUpdate; //!< The simulation update the artificial lag spike starts at, or -1 for none.
+		static int s_SpikeExtraMS; //!< How much longer everything this machine sends is held back for during the lag spike, in milliseconds.
+		static int s_SpikeSeconds; //!< How long the lag spike lasts, in seconds.
 		static int s_ReceiveBufferBytes; //!< How many bytes of what comes in this machine can keep before taking it, or 0 for as many as it keeps by default.
 		static bool s_Active; //!< Whether lockstep is on.
 		static bool s_Desynced; //!< Whether the simulation states stopped matching.
@@ -195,6 +213,14 @@ namespace RTE {
 		static long long s_ForcedResyncUpdate; //!< The simulation update at which the host rebuilds the machines from its own game for testing, or -1.
 		static long long s_ForcedDesyncUpdate; //!< The simulation update at which this machine throws its simulation off for testing, or -1.
 		static std::string s_LastGameEnding; //!< Why the last game that was set up in the menus ended.
+
+		/// Gets whether what this machine sends is held back at all, for the artificial latency, jitter, spike or bandwidth.
+		/// @return Whether it is.
+		static bool HoldsBackMessages() { return s_ArtificialLatencyMS > 0 || s_ArtificialBandwidthKBps > 0 || s_ArtificialJitterMS > 0 || s_SpikeFromUpdate >= 0; }
+
+		/// Says in the detail log that this machine's input delay changes, and what it went by.
+		/// @param newDelay The input delay it changes to, in simulation updates.
+		static void LogInputDelayChange(long long newDelay);
 
 		/// Measures how long the connection takes, and fits the input delay of this machine to it. Each machine does this for its own input, without the other having to agree.
 		/// @return The line that asks the other machine to answer for the measurement, when it is time for one.

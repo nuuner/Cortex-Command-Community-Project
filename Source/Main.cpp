@@ -23,6 +23,7 @@
 #include <fstream>
 #include <filesystem>
 #include <deque>
+#include <thread>
 #include <SDL3_image/SDL_image.h>
 
 #include "GUI.h"
@@ -188,6 +189,8 @@ void HandleEarlyMainArgs(int argCount, char** argValue) {
 
 		if (currentArg == "-headless") {
 			System::EnableHeadlessMode();
+		} else if (currentArg == "-real-time") {
+			System::EnableRealTimeMode();
 		} else if (currentArg == "-check-instant-aim") {
 			// Every check runs, so that all failing cases are printed.
 			bool turnsPassed = InstantAim::CheckTurns();
@@ -220,6 +223,12 @@ void HandleEarlyMainArgs(int argCount, char** argValue) {
 			NetLockstep::SetReceiveBuffer(std::atoi(argValue[++i]));
 		} else if (!lastArg && currentArg == "-net-latency") {
 			NetLockstep::SetArtificialLatency(std::atoi(argValue[++i]));
+		} else if (!lastArg && currentArg == "-net-jitter") {
+			NetLockstep::SetArtificialJitter(std::atoi(argValue[++i]));
+		} else if (i + 3 < argCount && currentArg == "-net-spike") {
+			long long fromUpdate = std::atoll(argValue[++i]);
+			int extraMS = std::atoi(argValue[++i]);
+			NetLockstep::SetArtificialSpike(fromUpdate, extraMS, std::atoi(argValue[++i]));
 		} else if (!lastArg && currentArg == "-seed") {
 			SetRNGSeedOffset(static_cast<uint32_t>(std::atoll(argValue[++i])));
 		}
@@ -668,6 +677,9 @@ void RunGameLoop() {
 			g_FrameMan.Draw();
 			g_WindowMan.DrawPostProcessBuffer();
 			g_WindowMan.UploadFrame();
+		} else if (System::IsInRealTimeMode() && !g_TimerMan.TimeForSimUpdate()) {
+			// Without a window to wait on, a run that keeps to real time spins until the next update. Sleeping instead lets macOS wake it late, which makes for waits that a player's machine wouldn't have.
+			std::this_thread::yield();
 		}
 
 		drawTotalTime = g_TimerMan.GetAbsoluteTime() - drawStartTime;

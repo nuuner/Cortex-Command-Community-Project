@@ -38,6 +38,7 @@
 #include <iostream>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <sstream>
 #include <thread>
@@ -55,6 +56,10 @@ int NetLockstep::s_ArtificialLatencyMS = 0;
 int NetLockstep::s_ArtificialLossPercent = 0;
 int NetLockstep::s_ReceiveBufferBytes = 0;
 int NetLockstep::s_ArtificialBandwidthKBps = 0;
+int NetLockstep::s_ArtificialJitterMS = 0;
+long long NetLockstep::s_SpikeFromUpdate = -1;
+int NetLockstep::s_SpikeExtraMS = 0;
+int NetLockstep::s_SpikeSeconds = 0;
 bool NetLockstep::s_Active = false;
 bool NetLockstep::s_Desynced = false;
 int NetLockstep::s_LocalPlayer = 0;
@@ -176,6 +181,9 @@ namespace {
 	std::mutex s_HeldBackMutex; //!< Guards what is being held back, which the sender thread shares with the main thread.
 	std::deque<std::pair<Clock::time_point, std::string>> s_HeldBackMessages; //!< What is being held back for the artificial latency, with when each is to be sent.
 	Clock::time_point s_ArtificialLinkFreeAt; //!< When the artificially slow connection is done sending what it was given so far.
+	double s_WaitedMS = 0.0; //!< How long this machine waited for the other one's input in all, since the first wait, in milliseconds.
+	std::optional<Clock::time_point> s_WaitCountingStart; //!< When the first wait ended. That one is the other machine loading, so the waiting is counted from there.
+	std::optional<Clock::time_point> s_SpikeStartedAt; //!< When the artificial lag spike started, once it has.
 	constexpr std::chrono::milliseconds c_ArtificialLinkQueue(500); //!< How long what the artificially slow connection was given can wait to be sent before more of it is thrown away, as a router's buffer does.
 	std::thread s_SenderThread; //!< Sends what is being held back when its time comes, so that the artificial latency doesn't also wait for the next simulation update.
 	std::atomic<bool> s_SenderThreadRunning = false; //!< Whether the sender thread is to keep going.
@@ -555,7 +563,7 @@ void NetLockstep::Connect() {
 	s_LastHeardFrom = Clock::now();
 
 	s_Active = true;
-	if (s_ArtificialLatencyMS > 0 || s_ArtificialBandwidthKBps > 0) {
+	if (HoldsBackMessages()) {
 		s_SenderThreadRunning = true;
 		s_SenderThread = std::thread([]() {
 			while (s_SenderThreadRunning) {
@@ -565,7 +573,10 @@ void NetLockstep::Connect() {
 		});
 	}
 	s_Log << "Lockstep: connected, playing as player " << s_LocalPlayer + 1 << "." << std::endl;
-	s_Log << "Lockstep: input is delayed by " << s_InputDelay << " updates" << (s_InputDelayIsFixed ? "" : " to begin with") << ". What this machine sends is held back by " << s_ArtificialLatencyMS << " ms, and " << s_ArtificialLossPercent << "% of it is thrown away." << std::endl;
+	s_Log << "Lockstep: input is delayed by " << s_InputDelay << " updates" << (s_InputDelayIsFixed ? "" : " to begin with") << ". What this machine sends is held back by " << s_ArtificialLatencyMS << " ms" << (s_ArtificialJitterMS > 0 ? std::format(" and up to {} ms more at random", s_ArtificialJitterMS) : "") << ", and " << s_ArtificialLossPercent << "% of it is thrown away." << std::endl;
+	if (s_SpikeFromUpdate >= 0) {
+		s_Log << std::format("Lockstep: from update {}, what this machine sends is held back by {} ms more for {} s.", s_SpikeFromUpdate, s_SpikeExtraMS, s_SpikeSeconds) << std::endl;
+	}
 }
 
 std::string NetLockstep::GetStatusText() {
@@ -744,6 +755,7 @@ void NetLockstep::BeginSimUpdate() {
 	} else if (s_LeaveInputUpdateOpen) {
 		// The next update's input goes to this same update now, which is what makes the delay one shorter.
 		s_LeaveInputUpdateOpen = false;
+		LogInputDelayChange(s_InputDelay - 1);
 		--s_InputDelay;
 		s_LastInputDelayChange = s_SimUpdate;
 	} else {
@@ -821,6 +833,11 @@ void NetLockstep::BeginSimUpdate() {
 		static Clock::time_point lastUpdateStart = waitStart;
 		static double longestIntervalMS = 0.0, longestWaitMS = 0.0, totalWaitMS = 0.0;
 		double waitMS = std::chrono::duration<double, std::milli>(Clock::now() - waitStart).count();
+		if (s_WaitCountingStart) {
+			s_WaitedMS += waitMS;
+		} else {
+			s_WaitCountingStart = Clock::now();
+		}
 		longestIntervalMS = std::max(longestIntervalMS, std::chrono::duration<double, std::milli>(waitStart - lastUpdateStart).count());
 		static double lastWaitMS = 0.0;
 		// The log file only gets the waits that players would notice, so that it stays small enough to send.
@@ -1023,12 +1040,17 @@ std::string NetLockstep::AdaptInputDelay() {
 
 	if (wantedDelay > s_InputDelay) {
 		// Growing leaves some updates without input from this machine, which is fine, so it can be done right away.
+		LogInputDelayChange(wantedDelay);
 		s_InputDelay = wantedDelay;
 		s_LastInputDelayChange = s_SimUpdate;
 	} else if (wantedDelay < s_InputDelay && s_SimUpdate - s_LastInputDelayChange >= c_ShrinkInterval) {
 		s_LeaveInputUpdateOpen = true;
 	}
 	return pingLine;
+}
+
+void NetLockstep::LogInputDelayChange(long long newDelay) {
+	s_DetailLog << std::format("Lockstep delay: update {}, from {} to {} updates, worst ping {:.0f} ms.", s_SimUpdate, s_InputDelay, newDelay, s_PingSamplesMS.empty() ? 0.0 : *std::max_element(s_PingSamplesMS.begin(), s_PingSamplesMS.end())) << std::endl;
 }
 
 void NetLockstep::Stop() {
@@ -1053,6 +1075,10 @@ void NetLockstep::Stop() {
 	s_Log << "Lockstep: ran " << s_SimUpdate << " updates, " << s_MatchedHashCount << " state hashes matched" << (s_Desynced ? ", and then the machines DESYNCED." : ".") << std::endl;
 	s_Log << "Lockstep: the other machine's state was set to the host's " << s_PatchCount << " times, and the machines were rebuilt from the host's game " << s_Epoch << " times." << std::endl;
 	s_Log << std::format("Lockstep: {} updates waited for the other player's input, for {:.0f} ms in total.", s_StalledUpdateCount, s_StalledMS) << std::endl;
+	if (s_WaitCountingStart) {
+		double playedS = std::chrono::duration<double>(Clock::now() - *s_WaitCountingStart).count();
+		s_Log << std::format("Lockstep: waited for the other machine's input {:.1f}% of the time, {:.0f} ms over {:.0f} s.", playedS > 0.0 ? 0.1 * s_WaitedMS / playedS : 0.0, s_WaitedMS, playedS) << std::endl;
+	}
 	s_Log << std::format("Lockstep: input delay ended at {} updates, with a ping of about {:.0f} ms. {} of {} messages were thrown away.", s_InputDelay, s_PingSamplesMS.empty() ? 0.0 : s_PingSamplesMS.back(), s_LostMessageCount, s_SentMessageCount) << std::endl;
 	s_LogFile.close();
 	s_Active = false;
@@ -1187,6 +1213,8 @@ void NetLockstep::PrepareGameStart() {
 		s_Blob.clear();
 		s_ReceivedBlob.clear();
 		s_PingSamplesMS.clear();
+		s_WaitedMS = 0.0;
+		s_WaitCountingStart.reset();
 		s_StallAllowance = 0;
 		s_StallNoticesReceived.clear();
 		s_MatchedHashCount = 0;
@@ -1265,7 +1293,7 @@ void NetLockstep::SendToPeer(const std::string& text) {
 		++s_LostMessageCount;
 		return;
 	}
-	if (s_ArtificialLatencyMS > 0 || s_ArtificialBandwidthKBps > 0) {
+	if (HoldsBackMessages()) {
 		auto sendAt = Clock::now();
 		if (s_ArtificialBandwidthKBps > 0) {
 			sendAt = std::max(sendAt, s_ArtificialLinkFreeAt);
@@ -1275,8 +1303,19 @@ void NetLockstep::SendToPeer(const std::string& text) {
 			}
 			s_ArtificialLinkFreeAt = sendAt + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(static_cast<double>(text.size()) / (s_ArtificialBandwidthKBps * 1024.0)));
 		}
+		int holdMS = s_ArtificialLatencyMS + (s_ArtificialJitterMS > 0 ? static_cast<int>(s_LocalRandom() % (s_ArtificialJitterMS + 1)) : 0);
+		if (s_SpikeFromUpdate >= 0 && s_Epoch == 0 && s_SimUpdate >= s_SpikeFromUpdate) {
+			if (!s_SpikeStartedAt) {
+				s_SpikeStartedAt = Clock::now();
+			}
+			if (Clock::now() - *s_SpikeStartedAt < std::chrono::seconds(s_SpikeSeconds)) {
+				holdMS += s_SpikeExtraMS;
+			}
+		}
+		sendAt += std::chrono::milliseconds(holdMS);
 		std::lock_guard<std::mutex> lock(s_HeldBackMutex);
-		s_HeldBackMessages.emplace_back(sendAt + std::chrono::milliseconds(s_ArtificialLatencyMS), text);
+		// Kept in the order they're to be sent in, so that a message held back for less can overtake one held back for more.
+		s_HeldBackMessages.emplace(std::upper_bound(s_HeldBackMessages.begin(), s_HeldBackMessages.end(), sendAt, [](const Clock::time_point& time, const auto& message) { return time < message.first; }), sendAt, text);
 	} else {
 		SendNow(text);
 	}

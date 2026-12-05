@@ -87,7 +87,7 @@ void TimerMan::UpdateSim() {
 
 void TimerMan::Update() {
 	long long prevTime = m_WallTimeTicks;
-	if (System::IsInHeadlessMode()) {
+	if (System::IsInHeadlessMode() && !System::IsInRealTimeMode()) {
 		// With nothing being presented there's no point in waiting on real time, so act as if exactly one sim update's worth of it passes between each update.
 		m_WallTimeTicks += m_DeltaTime;
 	} else {

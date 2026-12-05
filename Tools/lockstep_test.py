@@ -8,6 +8,7 @@ Run this from the game's working directory. For example:
     python Tools/lockstep_test.py
     python Tools/lockstep_test.py --activity GAScripted Duel "Ketanot Hills" --updates 3000 --windowed
     python Tools/lockstep_test.py --activity GAScripted "Bunker Breach" "Zekarra Mining Outpost" --fog --updates 3000
+    python Tools/lockstep_test.py --real-time --latency 150 --jitter 30 --spike 1800 150 1 --updates 3600
 """
 
 import argparse
@@ -18,6 +19,7 @@ import tempfile
 from pathlib import Path
 
 from determinism_test import write_random_input, write_test_settings
+from lockstep_delay_report import report_lines
 
 
 def main():
@@ -30,6 +32,9 @@ def main():
     parser.add_argument("--delay", type=int, help="how many sim updates each one has its input held back for, instead of adapting it to the connection")
     parser.add_argument("--loss", type=int, default=0, help="how many of each hundred messages each one throws away instead of sending (default: %(default)s)")
     parser.add_argument("--latency", type=int, default=0, help="how many milliseconds each one holds back what it sends for, which makes for a ping of twice that (default: %(default)s)")
+    parser.add_argument("--joiner-latency", type=int, metavar="MS", help="how many milliseconds the joiner holds back what it sends for, instead of --latency, for a connection that is slower one way")
+    parser.add_argument("--jitter", type=int, default=0, metavar="MS", help="how many milliseconds more each one can hold back each message for, at random (default: %(default)s)")
+    parser.add_argument("--spike", type=int, nargs=3, metavar=("UPDATE", "MS", "SECONDS"), help="have each one hold back what it sends for MS more for SECONDS from sim update UPDATE, as in a lag spike")
     parser.add_argument("--bandwidth", type=int, default=0, metavar="KB", help="how many kilobytes a second each one can send, with what can't be sent yet waiting half a second at most before it is thrown away, as at a router (default: as many as it likes)")
     parser.add_argument("--receive-buffer", type=int, metavar="BYTES", help="have each one keep only this many bytes of what comes in before taking it, as some machines do")
     parser.add_argument("--force-resync", type=int, metavar="UPDATE", help="have the host rebuild both games from its own at this sim update, as it does when the joiner can't be corrected with less")
@@ -38,6 +43,7 @@ def main():
     parser.add_argument("--fog", action="store_true", help="play with fog of war, which has the actors reveal the map with random sight rays")
     parser.add_argument("--joiner-setting", action="append", default=[], metavar="'NAME = VALUE'", help="give the joiner this setting where the host keeps its own, as two players' machines can be set differently; can be given more than once")
     parser.add_argument("--windowed", action="store_true", help="run both with the game window, audio and real time pacing, instead of headless")
+    parser.add_argument("--real-time", action="store_true", help="keep both to real time without a window, so that how long they wait for each other means something, and report on their input delay and waits")
     parser.add_argument("--trace-dir", type=Path, help="where to keep the inputs and traces, instead of a temporary directory")
     parser.add_argument("--timeout", type=int, default=600, help="how many seconds the two can take before they are given up on (default: %(default)s)")
     options = parser.parse_args()
@@ -71,7 +77,12 @@ def main():
                 settings.write_text("\n".join(lines) + "\n")
             traces.append(trace)
             args = [exe, "-activity", *options.activity, "-sim-updates", str(options.updates), "-quit-when-over", "-input-replay", str(player_input), "-determinism-record", str(trace), *net_args]
-            args += ["-net-latency", str(options.latency), "-net-loss", str(options.loss), "-net-bandwidth", str(options.bandwidth)] + (["-net-delay", str(options.delay)] if options.delay else [])
+            latency = options.joiner_latency if name == "joiner" and options.joiner_latency is not None else options.latency
+            args += ["-net-latency", str(latency), "-net-loss", str(options.loss), "-net-bandwidth", str(options.bandwidth)] + (["-net-delay", str(options.delay)] if options.delay else [])
+            if options.jitter:
+                args += ["-net-jitter", str(options.jitter)]
+            if options.spike:
+                args += ["-net-spike", *map(str, options.spike)]
             if options.receive_buffer:
                 args += ["-net-receive-buffer", str(options.receive_buffer)]
             if options.force_resync and name == "host":
@@ -82,7 +93,11 @@ def main():
                 args.append("-fog-of-war")
             if not options.windowed:
                 args.append("-headless")
-            processes.append(subprocess.Popen(args, stderr=subprocess.PIPE, text=True, env={**os.environ, "CCCP_SETTINGSPATH": str(settings)}))
+            if options.real_time:
+                args.append("-real-time")
+            # The detail log lets through the waits over 25 ms, which the report on the delay goes by.
+            net_log = {"CCCP_NET_LOG": "1"} if options.real_time else {}
+            processes.append(subprocess.Popen(args, stderr=subprocess.PIPE, text=True, env={**os.environ, "CCCP_SETTINGSPATH": str(settings), **net_log}))
 
         failed = False
         for name, process in zip(("host", "joiner"), processes):
@@ -91,7 +106,8 @@ def main():
             except subprocess.TimeoutExpired:
                 process.kill()
                 report = process.communicate()[1] + f"\nIt was still going after {options.timeout} seconds."
-            report = "\n".join(line for line in report.splitlines() if "Lockstep" in line or "break" in line or "seconds" in line)
+            detail = ("Lockstep timing", "Lockstep wait", "Lockstep delay")
+            report = "\n".join(line for line in report.splitlines() if ("Lockstep" in line or "break" in line or "seconds" in line) and not any(kind in line for kind in detail))
             print(f"{name}: exit code {process.returncode}\n{report}")
             failed = failed or process.returncode != 0
 
@@ -103,6 +119,8 @@ def main():
             if "=== Lockstep:" not in last_game or "Lockstep: ran " not in last_game or "Lockstep timing:" not in last_game:
                 print(f"The {name}'s {log} doesn't have this game in it.")
                 failed = True
+            elif options.real_time or options.windowed:
+                print("\n".join(report_lines(name, last_game, options.spike)))
 
         host_trace, joiner_trace = (trace.read_text().splitlines() if trace.exists() else [] for trace in traces)
         # The two aren't expected to match from when they stopped matching up to when the joiner was last corrected, which is what that is for.
