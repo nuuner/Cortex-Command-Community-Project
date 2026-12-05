@@ -439,6 +439,11 @@ bool ActivityMan::LaunchGameFromMemory(const std::string& saveName, const std::s
 			failure = reader.GetFailure();
 			return false;
 		}
+		// The Scene that was read is what gets loaded, and loading it uses its terrain.
+		if (!scene->GetTerrain()) {
+			failure = "its Scene has no terrain";
+			return false;
+		}
 	}
 
 	// SetSceneToLoad() doesn't Clone(), but when the Activity starts, it will eventually call LoadScene(), which does a Clone() of scene internally.

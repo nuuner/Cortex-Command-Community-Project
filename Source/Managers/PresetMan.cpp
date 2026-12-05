@@ -411,7 +411,10 @@ Entity* PresetMan::ReadReflectedPreset(Reader& reader) {
 		} else {
 			// Try to add the instance to the collection.
 			// Note that we'll return this instance regardless of whether the adding was succesful or not
-			m_pDataModules[whichModule]->AddEntityPreset(pNewInstance, reader.GetPresetOverwriting(), entityFilePath);
+			// What the other machine sent doesn't become a preset here, which would also copy it as if it were whole.
+			if (!reader.IsStrict()) {
+				m_pDataModules[whichModule]->AddEntityPreset(pNewInstance, reader.GetPresetOverwriting(), entityFilePath);
+			}
 			return pNewInstance;
 		}
 	}
