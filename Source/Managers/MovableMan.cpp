@@ -762,14 +762,18 @@ namespace {
 } // namespace
 
 void MovableMan::HashState(StateHasher& hasher) const {
-	for (const std::deque<Actor*>* actors: {&m_Actors, &m_AddedActors}) {
-		for (const Actor* actor: *actors) {
-			HashMovableObject(hasher, actor);
+	HashState(hasher, hasher, hasher);
+}
+
+void MovableMan::HashState(StateHasher& actors, StateHasher& items, StateHasher& particles) const {
+	for (const std::deque<Actor*>* actorList: {&m_Actors, &m_AddedActors}) {
+		for (const Actor* actor: *actorList) {
+			HashMovableObject(actors, actor);
 		}
 	}
-	for (const std::deque<MovableObject*>* movableObjects: {&m_Items, &m_AddedItems, &m_Particles, &m_AddedParticles}) {
+	for (const auto& [movableObjects, hasher]: {std::pair{&m_Items, &items}, {&m_AddedItems, &items}, {&m_Particles, &particles}, {&m_AddedParticles, &particles}}) {
 		for (const MovableObject* movableObject: *movableObjects) {
-			HashMovableObject(hasher, movableObject);
+			HashMovableObject(*hasher, movableObject);
 		}
 	}
 }

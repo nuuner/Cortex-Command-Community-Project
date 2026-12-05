@@ -265,6 +265,12 @@ namespace RTE {
 		/// @param hasher The StateHasher to add the state to.
 		void HashState(StateHasher& hasher) const;
 
+		/// Adds the state of the Actors, the items and the particles currently held to a hash each. Passing the same hasher for all three gives the hash that the one-hasher HashState does.
+		/// @param actors The StateHasher to add the Actors to.
+		/// @param items The StateHasher to add the items to.
+		/// @param particles The StateHasher to add the particles to.
+		void HashState(StateHasher& actors, StateHasher& items, StateHasher& particles) const;
+
 		/// Writes out what HashState goes by for each MO, a line each, and all that is known about each Actor. For finding what it is that two runs of the simulation have differently.
 		/// @param output Where to write it to.
 		void DumpState(std::ostream& output) const;

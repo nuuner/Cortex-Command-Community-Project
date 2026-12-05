@@ -17,8 +17,11 @@
 
 #include "allegro.h"
 
+#include <algorithm>
 #include <format>
 #include <iostream>
+#include <optional>
+#include <sstream>
 
 using namespace RTE;
 
@@ -27,6 +30,8 @@ bool DeterminismChecker::s_Diverged = false;
 std::string DeterminismChecker::s_TraceFilePath;
 std::fstream DeterminismChecker::s_TraceFile;
 std::thread::id DeterminismChecker::s_MainThreadID;
+bool DeterminismChecker::s_KeepingHistory = false;
+std::deque<DeterminismChecker::HistoryUpdate> DeterminismChecker::s_History;
 
 void DeterminismChecker::StartRecording(const std::string& traceFilePath) {
 	OpenTraceFile(traceFilePath, std::ios::out | std::ios::trunc);
@@ -49,8 +54,37 @@ void DeterminismChecker::OpenTraceFile(const std::string& traceFilePath, std::io
 	s_MainThreadID = std::this_thread::get_id();
 }
 
+void DeterminismChecker::KeepHistory(bool keep) {
+	s_KeepingHistory = keep;
+	s_History.clear();
+	if (keep) {
+		s_MainThreadID = std::this_thread::get_id();
+	}
+}
+
+void DeterminismChecker::StartHistoryUpdate(long long simUpdate) {
+	if (!s_KeepingHistory) {
+		return;
+	}
+	s_History.push_back({simUpdate, {}});
+	if (s_History.size() > c_HistoryUpdates) {
+		s_History.pop_front();
+	}
+}
+
+bool DeterminismChecker::WriteHistory(std::ostream& output, long long simUpdate, std::string_view linePrefix) {
+	auto update = std::find_if(s_History.rbegin(), s_History.rend(), [simUpdate](const HistoryUpdate& historyUpdate) { return historyUpdate.SimUpdate == simUpdate; });
+	if (update == s_History.rend()) {
+		return false;
+	}
+	for (const auto& [label, hash]: update->Checkpoints) {
+		output << std::format("{}{} {:016x}\n", linePrefix, label, hash);
+	}
+	return true;
+}
+
 void DeterminismChecker::Stop() {
-	if (!IsActive()) {
+	if (s_Mode == Mode::Inactive) {
 		return;
 	}
 
@@ -70,6 +104,14 @@ void DeterminismChecker::Stop() {
 void DeterminismChecker::SubmitCheckpoint(std::string_view label, uint64_t hash) {
 	RTEAssert(std::this_thread::get_id() == s_MainThreadID, "Determinism checkpoints can only be made from the main thread, as there's no telling which order they would get made in otherwise!");
 
+	if (s_KeepingHistory && !s_History.empty()) {
+		s_History.back().Checkpoints.emplace_back(label, hash);
+	}
+	// Without a trace file there's nothing more to do, and the managers this goes by may not be there yet.
+	if (s_Mode == Mode::Inactive) {
+		return;
+	}
+
 	std::string checkpoint = std::format("{} {:016x} {}", g_TimerMan.GetSimUpdateCount(), hash, label);
 
 	if (s_Mode == Mode::Recording) {
@@ -85,7 +127,8 @@ void DeterminismChecker::SubmitCheckpoint(std::string_view label, uint64_t hash)
 }
 
 void DeterminismChecker::CheckpointSimState(std::string_view label) {
-	CheckpointSimState(label, g_TimerMan.GetSimUpdateCount() % c_SceneCheckInterval == 0);
+	// The layers are too big to hash every update just for the history.
+	CheckpointSimState(label, s_Mode != Mode::Inactive && g_TimerMan.GetSimUpdateCount() % c_SceneCheckInterval == 0);
 }
 
 void DeterminismChecker::CheckpointSimState(std::string_view label, bool checkSceneLayers) {
@@ -104,9 +147,14 @@ void DeterminismChecker::CheckpointSimState(std::string_view label, bool checkSc
 		g_MovableMan.DumpState(dump);
 	}
 
-	StateHasher movableObjectsHasher;
-	g_MovableMan.HashState(movableObjectsHasher);
-	Checkpoint(std::format("{} - MovableObjects", label), movableObjectsHasher.GetHash());
+	// Apart, so that a difference that starts outside the actors shows as one.
+	StateHasher actorsHasher;
+	StateHasher itemsHasher;
+	StateHasher particlesHasher;
+	g_MovableMan.HashState(actorsHasher, itemsHasher, particlesHasher);
+	Checkpoint(std::format("{} - Actors", label), actorsHasher.GetHash());
+	Checkpoint(std::format("{} - Items", label), itemsHasher.GetHash());
+	Checkpoint(std::format("{} - Particles", label), particlesHasher.GetHash());
 
 	if (const Activity* activity = g_ActivityMan.GetActivity()) {
 		StateHasher activityHasher;
@@ -144,6 +192,43 @@ void DeterminismChecker::CheckpointSceneLayers(std::string_view label) {
 			Checkpoint(std::format("{} - Team {} unseen layer", label, team + 1), hashBitmap(unseenLayer->GetBitmap()));
 		}
 	}
+}
+
+bool DeterminismChecker::CheckHistory() {
+	bool allPassed = true;
+	auto expect = [&allPassed](const std::string& name, bool passed, const std::string& what) {
+		if (!passed) {
+			std::cerr << std::format("Determinism history case {}: expected {}.", name, what) << std::endl;
+			allPassed = false;
+		}
+	};
+	auto hashOf = [](int value) {
+		StateHasher hasher;
+		hasher.Add(value);
+		return hasher.GetHash();
+	};
+	auto written = [](long long simUpdate, std::string_view linePrefix) -> std::optional<std::string> {
+		std::ostringstream output;
+		return WriteHistory(output, simUpdate, linePrefix) ? std::optional(output.str()) : std::nullopt;
+	};
+
+	KeepHistory(true);
+	StartHistoryUpdate(1);
+	Checkpoint("a", 1);
+	Checkpoint("b", 2);
+	StartHistoryUpdate(2);
+	Checkpoint("c", 3);
+	expect("keeps an update", written(1, "x ") == std::format("x a {:016x}\nx b {:016x}\n", hashOf(1), hashOf(2)), "update 1's two checkpoints, in order");
+	expect("unknown update", !written(3, ""), "nothing for an update that never started");
+
+	for (long long simUpdate = 3; simUpdate <= 181; ++simUpdate) {
+		StartHistoryUpdate(simUpdate);
+	}
+	expect("drops the oldest", !written(1, "") && written(2, ""), "update 1 dropped and update 2 kept, with 180 updates after update 2");
+
+	KeepHistory(false);
+	expect("stops", !IsActive() && !written(2, ""), "nothing kept and nothing checked");
+	return allPassed;
 }
 
 void DeterminismChecker::ReportDivergence(const std::string& expectedCheckpoint, const std::string& actualCheckpoint) {

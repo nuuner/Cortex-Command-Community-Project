@@ -201,7 +201,8 @@ void HandleEarlyMainArgs(int argCount, char** argValue) {
 			bool pendingInputPassed = PendingInput::Check();
 			bool instantInputPassed = InstantInput::Check();
 			bool inputDelayPassed = InputDelayRule::Check();
-			std::exit(turnsPassed && pendingInputPassed && instantInputPassed && inputDelayPassed ? 0 : 1);
+			bool historyPassed = DeterminismChecker::CheckHistory();
+			std::exit(turnsPassed && pendingInputPassed && instantInputPassed && inputDelayPassed && historyPassed ? 0 : 1);
 		} else if (currentArg == "-check-security") {
 			SecurityCheck::Request();
 		} else if (!lastArg && currentArg == "-fuzz") {
@@ -642,6 +643,8 @@ void RunGameLoop() {
 
 				g_ConsoleMan.Update();
 				g_ActivityMan.Update();
+				// The activity's scripts run between the lockstep hash and the first step MovableMan checks.
+				DeterminismCheckSimState("Activity updated");
 
 				if (g_SceneMan.GetScene()) {
 					g_SceneMan.GetScene()->Update();
