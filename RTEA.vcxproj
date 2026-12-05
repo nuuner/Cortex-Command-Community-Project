@@ -833,6 +833,7 @@
     <ClInclude Include="Source\System\NetLockstep.h" />
     <ClInclude Include="Source\System\InstantAim.h" />
     <ClInclude Include="Source\System\PendingInput.h" />
+    <ClInclude Include="Source\System\InputDelayRule.h" />
     <ClInclude Include="Source\System\InstantInput.h" />
     <ClInclude Include="Source\System\NetSocket.h" />
     <ClInclude Include="Source\System\System.h" />
@@ -1382,6 +1383,7 @@
     <ClCompile Include="Source\System\NetLockstep.cpp" />
     <ClCompile Include="Source\System\InstantAim.cpp" />
     <ClCompile Include="Source\System\PendingInput.cpp" />
+    <ClCompile Include="Source\System\InputDelayRule.cpp" />
     <ClCompile Include="Source\System\InstantInput.cpp" />
     <ClCompile Include="Source\System\System.cpp" />
     <ClCompile Include="Source\System\Timer.cpp" />

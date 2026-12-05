@@ -17,6 +17,7 @@
 #include "InputRecorder.h"
 #include "InputScheme.h"
 #include "InstantAim.h"
+#include "InputDelayRule.h"
 #include "InstantInput.h"
 #include "NetLobby.h"
 #include "UInputMan.h"
@@ -74,12 +75,11 @@ namespace {
 	constexpr int c_PlayerCount = 2; //!< How many machines, and so players, there are.
 	constexpr long long c_HashInterval = 30; //!< How many simulation updates there are between the state hashes that get compared.
 	constexpr size_t c_ResentHashCount = 3; //!< How many of the latest state hashes each message repeats.
-	constexpr long long c_PingInterval = 30; //!< How many simulation updates there are between measurements of how long the connection takes.
-	constexpr size_t c_PingSampleCount = 10; //!< How many of the latest measurements the input delay goes by. It goes by the worst of them.
-	constexpr long long c_ShrinkInterval = 60; //!< The fewest simulation updates there can be between changes of the input delay when it is shrinking.
+	constexpr long long c_StallNoticeInterval = 30; //!< The fewest simulation updates there are between this machine's notices to the other one that it waited for its input.
+	constexpr long long c_StartSettleUpdates = 60; //!< How many simulation updates at the start of a game the waits aren't told to the other machine for, since the machines are still falling into step then.
 	constexpr long long c_StallAllowanceDuration = 300; //!< How many simulation updates each extra update of input delay that the other machine asked for is kept for.
 	constexpr long long c_RepeatedStallWindow = 120; //!< How many simulation updates the other machine's waits are counted over, for telling whether they keep coming.
-	constexpr size_t c_RepeatedStallCount = 3; //!< How many times the other machine has to say that it waited within that many updates for the input delay to get longer. It says so once every c_PingInterval updates at most.
+	constexpr size_t c_RepeatedStallCount = 3; //!< How many times the other machine has to say that it waited within that many updates for the input delay to get longer. It says so once every c_StallNoticeInterval updates at most.
 	constexpr long long c_MaxStallAllowance = 2; //!< The most simulation updates of input delay that the other machine can ask to have added.
 	constexpr long long c_MaxUpdatesAhead = 120; //!< How many simulation updates ahead of this machine the other one is believed about.
 	constexpr int c_ResendIntervalMS = 20; //!< How long to wait for the other machine's input before repeating what this machine last sent, in case that got lost.
@@ -166,12 +166,12 @@ namespace {
 	long long s_MatchedHashCount = 0; //!< How many state hashes have been compared and matched.
 
 	bool s_LeaveInputUpdateOpen = false; //!< Whether the input delay shrinks by one after this simulation update. The next update's input then goes to the same update as this one's, so that update isn't complete yet.
-	long long s_LastInputDelayChange = 0; //!< The simulation update that the input delay last changed in.
 	long long s_StallAllowance = 0; //!< How many simulation updates of input delay are added because the other machine had to wait for this one's input.
 	long long s_LastStallAllowanceChange = 0; //!< The simulation update that the stall allowance last changed in.
 	std::deque<long long> s_StallNoticesReceived; //!< The simulation updates that the other machine lately said it had to wait in.
 	long long s_LastStallNotice = 0; //!< The simulation update that this machine last told the other one that it had to wait in.
 	std::deque<double> s_PingSamplesMS; //!< The latest measurements of how long a message takes to get to the other machine and back, in milliseconds.
+	InputDelayRule s_InputDelayRule; //!< Decides the input delay from the measurements.
 
 	long long s_StalledUpdateCount = 0; //!< How many simulation updates had to wait for the other machine's input.
 	double s_StalledMS = 0; //!< How long simulation updates have waited for the other machine's input in total, in milliseconds.
@@ -757,7 +757,6 @@ void NetLockstep::BeginSimUpdate() {
 		s_LeaveInputUpdateOpen = false;
 		LogInputDelayChange(s_InputDelay - 1);
 		--s_InputDelay;
-		s_LastInputDelayChange = s_SimUpdate;
 	} else {
 		s_LocalCompleteThrough = inputUpdate;
 	}
@@ -849,7 +848,7 @@ void NetLockstep::BeginSimUpdate() {
 		totalWaitMS += waitMS;
 		lastUpdateStart = waitStart;
 		if (s_SimUpdate % 60 == 0) {
-			s_DetailLog << std::format("Lockstep timing: update {}, delay {} (allowance {}), worst ping {:.0f} ms, longest gap between updates {:.0f} ms, waited {:.0f} ms in all and {:.0f} ms at most.", s_SimUpdate, s_InputDelay, s_StallAllowance, s_PingSamplesMS.empty() ? 0.0 : *std::max_element(s_PingSamplesMS.begin(), s_PingSamplesMS.end()), longestIntervalMS, totalWaitMS, longestWaitMS) << std::endl;
+			s_DetailLog << std::format("Lockstep timing: update {}, delay {} (allowance {}), worst ping {:.0f} ms, typical ping {:.0f} ms, margin {:.0f} ms, longest gap between updates {:.0f} ms, waited {:.0f} ms in all and {:.0f} ms at most.", s_SimUpdate, s_InputDelay, s_StallAllowance, s_PingSamplesMS.empty() ? 0.0 : *std::max_element(s_PingSamplesMS.begin(), s_PingSamplesMS.end()), InputDelayRule::GetTypicalPingMS(s_PingSamplesMS), InputDelayRule::GetMarginMS(s_PingSamplesMS, g_TimerMan.GetDeltaTimeMS()), longestIntervalMS, totalWaitMS, longestWaitMS) << std::endl;
 			longestIntervalMS = longestWaitMS = totalWaitMS = 0.0;
 		}
 	}
@@ -857,7 +856,7 @@ void NetLockstep::BeginSimUpdate() {
 		++s_StalledUpdateCount;
 		s_StalledMS += waitedMS;
 		// The other machine's input is getting here too late, so ask it to hold its input back for longer. The start is left out, since the machines are still falling into step then.
-		if (s_SimUpdate > c_ShrinkInterval && s_SimUpdate - s_LastStallNotice >= c_PingInterval) {
+		if (s_SimUpdate > c_StartSettleUpdates && s_SimUpdate - s_LastStallNotice >= c_StallNoticeInterval) {
 			s_LastStallNotice = s_SimUpdate;
 			SendToPeer(std::format("{} g\n", s_SimUpdate));
 		}
@@ -1017,7 +1016,7 @@ std::vector<std::pair<std::optional<int>, std::optional<int>>> NetLockstep::GetP
 std::string NetLockstep::AdaptInputDelay() {
 	// The ping is measured even when the delay is fixed, since it is shown to the player.
 	std::string pingLine;
-	if (s_SimUpdate > c_PingInterval && s_SimUpdate % c_PingInterval == 0) {
+	if (s_SimUpdate > InputDelayRule::c_PingInterval && s_SimUpdate % InputDelayRule::c_PingInterval == 0) {
 		pingLine = std::format("{} p {}\n", s_SimUpdate, GetClockUS());
 	}
 	if (s_InputDelayIsFixed) {
@@ -1031,26 +1030,19 @@ std::string NetLockstep::AdaptInputDelay() {
 		return pingLine;
 	}
 
-	// Input has to get there in half the time a message takes to go there and back, with a little to spare.
-	// Each machine only reads what has arrived once per update, unless it is waiting for it, so the worst measurement has up to an update on either end that waiting input wouldn't have.
-	double worstPingMS = *std::max_element(s_PingSamplesMS.begin(), s_PingSamplesMS.end());
-	double connectionPingMS = std::max(0.0, worstPingMS - 2.0 * g_TimerMan.GetDeltaTimeMS());
-	long long wantedDelay = static_cast<long long>(std::ceil((connectionPingMS * 0.5 + 4.0) / g_TimerMan.GetDeltaTimeMS())) + s_StallAllowance;
-	wantedDelay = std::clamp(wantedDelay, 1LL, c_MaxInputDelay);
-
-	if (wantedDelay > s_InputDelay) {
+	long long nextDelay = s_InputDelayRule.GetNextDelay(s_SimUpdate, s_InputDelay, InputDelayRule::GetWantedDelay(s_PingSamplesMS, g_TimerMan.GetDeltaTimeMS(), s_StallAllowance, c_MaxInputDelay));
+	if (nextDelay > s_InputDelay) {
 		// Growing leaves some updates without input from this machine, which is fine, so it can be done right away.
-		LogInputDelayChange(wantedDelay);
-		s_InputDelay = wantedDelay;
-		s_LastInputDelayChange = s_SimUpdate;
-	} else if (wantedDelay < s_InputDelay && s_SimUpdate - s_LastInputDelayChange >= c_ShrinkInterval) {
+		LogInputDelayChange(nextDelay);
+		s_InputDelay = nextDelay;
+	} else if (nextDelay < s_InputDelay) {
 		s_LeaveInputUpdateOpen = true;
 	}
 	return pingLine;
 }
 
 void NetLockstep::LogInputDelayChange(long long newDelay) {
-	s_DetailLog << std::format("Lockstep delay: update {}, from {} to {} updates, worst ping {:.0f} ms.", s_SimUpdate, s_InputDelay, newDelay, s_PingSamplesMS.empty() ? 0.0 : *std::max_element(s_PingSamplesMS.begin(), s_PingSamplesMS.end())) << std::endl;
+	s_DetailLog << std::format("Lockstep delay: update {}, from {} to {} updates, worst ping {:.0f} ms, typical ping {:.0f} ms, margin {:.0f} ms, allowance {}.", s_SimUpdate, s_InputDelay, newDelay, s_PingSamplesMS.empty() ? 0.0 : *std::max_element(s_PingSamplesMS.begin(), s_PingSamplesMS.end()), InputDelayRule::GetTypicalPingMS(s_PingSamplesMS), InputDelayRule::GetMarginMS(s_PingSamplesMS, g_TimerMan.GetDeltaTimeMS()), s_StallAllowance) << std::endl;
 }
 
 void NetLockstep::Stop() {
@@ -1213,6 +1205,7 @@ void NetLockstep::PrepareGameStart() {
 		s_Blob.clear();
 		s_ReceivedBlob.clear();
 		s_PingSamplesMS.clear();
+		s_InputDelayRule.Reset();
 		s_WaitedMS = 0.0;
 		s_WaitCountingStart.reset();
 		s_StallAllowance = 0;
@@ -1421,7 +1414,7 @@ void NetLockstep::HandleMessage(const std::string& text) {
 			// A measurement this far off is the other machine having been busy with something like loading, and says nothing about the connection.
 			if (pingMS >= 0.0 && pingMS < 1000.0) {
 				s_PingSamplesMS.push_back(pingMS);
-				if (s_PingSamplesMS.size() > c_PingSampleCount) {
+				if (s_PingSamplesMS.size() > InputDelayRule::c_PingSampleCount) {
 					s_PingSamplesMS.pop_front();
 				}
 			}
@@ -1476,7 +1469,6 @@ void NetLockstep::StartEpoch(int epoch) {
 	s_LastObjectCorrectionUpdate = -c_ObjectCorrectionHoldUpdates;
 	s_DumpedAtUpdate = -1;
 	s_LeaveInputUpdateOpen = false;
-	s_LastInputDelayChange = 0;
 	s_LastStallAllowanceChange = 0;
 	s_LastStallNotice = 0;
 }

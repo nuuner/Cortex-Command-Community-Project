@@ -63,6 +63,7 @@
 #include "InstantAim.h"
 #include "PendingInput.h"
 #include "InstantInput.h"
+#include "InputDelayRule.h"
 #include "NetLobby.h"
 
 #include "RenderTarget.h"
@@ -196,7 +197,8 @@ void HandleEarlyMainArgs(int argCount, char** argValue) {
 			bool turnsPassed = InstantAim::CheckTurns();
 			bool pendingInputPassed = PendingInput::Check();
 			bool instantInputPassed = InstantInput::Check();
-			std::exit(turnsPassed && pendingInputPassed && instantInputPassed ? 0 : 1);
+			bool inputDelayPassed = InputDelayRule::Check();
+			std::exit(turnsPassed && pendingInputPassed && instantInputPassed && inputDelayPassed ? 0 : 1);
 		} else if (!lastArg && currentArg == "-determinism-record") {
 			DeterminismChecker::StartRecording(argValue[++i]);
 		} else if (!lastArg && currentArg == "-determinism-verify") {
