@@ -222,10 +222,12 @@ void Fuzzing::BeginSimUpdate() {
 	std::string data = ReadWholeFile(files[nextFile++]);
 	if (s_Target == "rebuild") {
 		RebuildFrom(data);
-	} else {
-		UseOwnDigest();
-		NetLockstep::FuzzBlob('O', data);
+		return;
 	}
+	if (s_Target == "objects") {
+		UseOwnDigest();
+	}
+	RunOne(s_Target, reinterpret_cast<const uint8_t*>(data.data()), data.size());
 }
 
 int Fuzzing::RunOne(std::string_view target, const uint8_t* data, size_t size) {
