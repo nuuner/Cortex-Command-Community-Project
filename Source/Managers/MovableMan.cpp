@@ -689,12 +689,19 @@ namespace {
 	/// What an MO is compared by between machines: which of the lists it is in, in the order HashState goes through them, which MO it is, and a hash of all that is known about it.
 	// shortcut: raw bytes, so both machines have to be of the same architecture. Give it a byte order once that isn't a given.
 	#pragma pack(push, 1)
-	struct SyncDigestEntry {
+	struct PackedSyncDigestEntry {
 		uint8_t list;
 		int64_t uniqueID;
 		uint64_t hash;
 	};
 	#pragma pack(pop)
+
+	/// The same, read back with its fields aligned, so that they can be passed by reference.
+	struct SyncDigestEntry {
+		uint8_t list;
+		int64_t uniqueID;
+		uint64_t hash;
+	};
 
 	constexpr uint8_t c_FirstNonActorSyncList = 2; //!< The first of the lists that hold other things than Actors.
 
@@ -713,8 +720,13 @@ namespace {
 	}
 
 	std::vector<SyncDigestEntry> ReadSyncDigest(std::string_view digest) {
-		std::vector<SyncDigestEntry> entries(digest.size() / sizeof(SyncDigestEntry));
-		std::memcpy(entries.data(), digest.data(), entries.size() * sizeof(SyncDigestEntry));
+		std::vector<SyncDigestEntry> entries;
+		entries.reserve(digest.size() / sizeof(PackedSyncDigestEntry));
+		for (size_t offset = 0; offset + sizeof(PackedSyncDigestEntry) <= digest.size(); offset += sizeof(PackedSyncDigestEntry)) {
+			PackedSyncDigestEntry packed;
+			std::memcpy(&packed, digest.data() + offset, sizeof(packed));
+			entries.push_back({packed.list, packed.uniqueID, packed.hash});
+		}
 		return entries;
 	}
 
@@ -821,7 +833,7 @@ void MovableMan::WriteSyncDigest(std::string& digest) const {
 		StateHasher hasher;
 		HashMovableObject(hasher, movableObject);
 		hasher.Add(GetSyncText(movableObject));
-		SyncDigestEntry entry{list, movableObject->GetUniqueID(), hasher.GetHash()};
+		PackedSyncDigestEntry entry{list, movableObject->GetUniqueID(), hasher.GetHash()};
 		digest.append(reinterpret_cast<const char*>(&entry), sizeof(entry));
 	};
 	for (const std::deque<Actor*>* actors: {&m_Actors, &m_AddedActors}) {
