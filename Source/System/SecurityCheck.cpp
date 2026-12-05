@@ -4,6 +4,7 @@
 #include "RebuildPacket.h"
 #include "Constants.h"
 #include "InputScheme.h"
+#include "LuaMan.h"
 #include "MovableObject.h"
 #include "PresetMan.h"
 #include "Reader.h"
@@ -194,13 +195,106 @@ bool SecurityCheck::CheckControlSchemeFields() {
 	return allPassed;
 }
 
+namespace {
+	// Raises an error that lists the failing cases, so they come back through GetLastError.
+	const std::string c_LiteralParserCases = R"lua(
+local failures = {};
+local function expect(name, passed)
+	if not passed then
+		failures[#failures + 1] = name;
+	end
+end
+local function deepEqual(a, b)
+	if type(a) ~= "table" or type(b) ~= "table" then
+		return a == b;
+	end
+	for key, value in pairs(a) do
+		if not deepEqual(value, b[key]) then
+			return false;
+		end
+	end
+	for key in pairs(b) do
+		if a[key] == nil then
+			return false;
+		end
+	end
+	return true;
+end
+
+local loaded, LiteralParser = pcall(require, "Activities/Utility/LiteralParser");
+if not loaded then
+	error("Security check failed: LiteralParser loads: " .. tostring(LiteralParser));
+end
+local SaveLoadHandler = require("Activities/Utility/SaveLoadHandler");
+
+local tables = {
+	{},
+	{1, -2.5, 0.1, 1e-7, 123456789},
+	{a = 1, ["a key"] = "x"},
+	{nested = {deeper = {true, false}}},
+	{text = "quote \" backslash \\ newline \n nul \0 high \200"},
+	{v = "Vector(1.5,-2)", b = "Box(0,0,10,20)"},
+};
+for index, original in ipairs(tables) do
+	local serialized = SaveLoadHandler:SerializeTable(original);
+	expect("same table " .. index, deepEqual(LiteralParser.Parse(serialized), loadstring("return " .. serialized)()));
+end
+expect("inf and nan read as nil", deepEqual(LiteralParser.Parse("{['a'] = inf, ['b'] = nan, ['c'] = 1,}"), {c = 1}));
+
+local function nested(count)
+	return string.rep("{[1] = ", count) .. "{}" .. string.rep("}", count);
+end
+local rejected = {
+	['os.execute("x")'] = 'os.execute("x")',
+	["(function() end)()"] = "(function() end)()",
+	["{[1] = os}"] = "{[1] = os}",
+	["{a = 1}"] = "{a = 1}",
+	["{['a'] = print}"] = "{['a'] = print}",
+	["string.dump(function() end)"] = "string.dump(function() end)",
+	["bytecode"] = string.dump and string.dump(function() end) or "",
+	["{} junk"] = "{} junk",
+	["{"] = "{",
+	["-inf"] = "{['a'] = -inf,}",
+	["300 nested tables"] = nested(300),
+};
+for name, text in pairs(rejected) do
+	expect("rejected " .. name, LiteralParser.Parse(text) == nil);
+end
+expect("150 nested tables", LiteralParser.Parse(nested(150)) ~= nil);
+
+expect("vector with code", LiteralParser.ParseVector("Vector(1,2); os.exit()") == nil);
+expect("vector with a name", LiteralParser.ParseVector("Vector(a,2)") == nil);
+local vector = LiteralParser.ParseVector("Vector(1.5,-2)");
+expect("vector", vector ~= nil and vector.X == 1.5 and vector.Y == -2);
+local box = LiteralParser.ParseBox("Box(0,0,10,20)");
+expect("box", box ~= nil and box.Width == 10 and box.Height == 20);
+expect("box with code", LiteralParser.ParseBox("Box(0,0,10,20) or os.exit()") == nil);
+
+if #failures > 0 then
+	error("Security check failed: " .. table.concat(failures, "\nSecurity check failed: "));
+end
+)lua";
+} // namespace
+
+bool SecurityCheck::CheckLiteralParser() {
+	LuaStateWrapper& master = g_LuaMan.GetMasterScriptState();
+	master.SetLuaPath("Base.rte/Activities/Utility/LiteralParser.lua");
+	if (master.RunScriptString(c_LiteralParserCases, false) != 0) {
+		std::cerr << master.GetLastError() << std::endl;
+		master.ClearErrors();
+		return false;
+	}
+	return true;
+}
+
 bool SecurityCheck::Run() {
 	// Every check runs, so that all failing cases are printed.
 	bool untrustedInputPassed = UntrustedInput::Check();
 	bool strictReadingPassed = CheckStrictReading();
 	bool rebuildPacketPassed = RebuildPacket::Check();
 	bool controlSchemePassed = CheckControlSchemeFields();
-	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed;
+	bool literalParserPassed = CheckLiteralParser();
+	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && literalParserPassed;
 	if (allPassed) {
 		std::cerr << "Security check passed." << std::endl;
 	}

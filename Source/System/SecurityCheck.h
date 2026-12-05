@@ -35,5 +35,9 @@ namespace RTE {
 		/// Checks that a control scheme survives being written as fixed fields and read back, and that lines out of range are refused.
 		/// @return Whether all the cases passed.
 		static bool CheckControlSchemeFields();
+
+		/// Checks, in the master Lua state, that the stock scripts' parser reads what SaveLoadHandler writes as loadstring did, and refuses anything else.
+		/// @return Whether all the cases passed.
+		static bool CheckLiteralParser();
 	};
 } // namespace RTE

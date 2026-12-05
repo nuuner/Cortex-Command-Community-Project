@@ -3,7 +3,7 @@ function Create(self)
 	if self:StringValueExists("tacticsActorInvalidatorSquadInfo") then
 		--print("tried to create load serialized invalidator")
 		--print(self:LoadString("tacticsActorInvalidatorSquadInfo"))
-		self.tacticsHandlerSquadInfo = loadstring("return " .. self:GetEncodedStringValue("tacticsActorInvalidatorSquadInfo"))()
+		self.tacticsHandlerSquadInfo = require("Activities/Utility/LiteralParser").Parse(self:GetEncodedStringValue("tacticsActorInvalidatorSquadInfo"));
 	end
 	
 end
