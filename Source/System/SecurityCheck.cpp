@@ -115,6 +115,7 @@ bool SecurityCheck::CheckStrictReading() {
 	expect("huge pin", failsWith(rotating + "\n\tPinStrength = 1e30", "out of bounds"));
 	expect("grenade launcher impulse", !ReadCopy(rotating + "\n\tGibImpulseLimit = 9999999999", true).failed);
 	expect("gold past an int", failsWith(activity + "\n\tTeam1Funds = 1e12", "out of bounds"));
+	expect("huge degree offset", failsWith(human + "\n\tHead = Attachable\n\t\tCopyOf = Null Attachable\n\t\tInheritedRotAngleDegOffset = 1e20", "out of bounds"));
 	expect("not a number", failsWith(pixel + "\n\tPosition = Vector\n\t\tX = nan\n\t\tY = 0", "umber"));
 	expect("custom number", failsWith(pixel + "\n\tAddCustomValue = NumberValue\n\t\tk = 1e999", "too big"));
 	expect("team", failsWith(pixel + "\n\tTeam = 1000", "team"));
