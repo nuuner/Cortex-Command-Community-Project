@@ -179,7 +179,7 @@ void Fuzzing::Request(const std::string& target, std::vector<std::string> args, 
 }
 
 int Fuzzing::RunAfterDataLoad() {
-	bool launches = g_ActivityMan.IsSetToLaunchIntoActivity();
+	bool launches = std::find(s_Command.begin(), s_Command.end(), "-activity") != s_Command.end();
 	if (s_Target == "digest" || s_Target == "objects" || (s_Replay && launches && s_Target == "rebuild")) {
 		if (!launches) {
 			std::printf("Fuzzing %s needs a game: add -activity.\n", s_Target.c_str());

@@ -220,7 +220,7 @@ void HandleEarlyMainArgs(int argCount, char** argValue) {
 			Fuzzing::Request(argValue[targetIndex], std::move(fuzzerArgs), false, std::move(command));
 		} else if (i + 2 < argCount && currentArg == "-fuzz-replay") {
 			std::string target = argValue[++i];
-			Fuzzing::Request(target, {argValue[++i]}, true);
+			Fuzzing::Request(target, {argValue[++i]}, true, std::vector<std::string>(argValue, argValue + argCount));
 		} else if (!lastArg && currentArg == "-determinism-record") {
 			DeterminismChecker::StartRecording(argValue[++i]);
 		} else if (!lastArg && currentArg == "-determinism-verify") {

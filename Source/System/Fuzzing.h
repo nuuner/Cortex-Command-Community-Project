@@ -17,7 +17,7 @@ namespace RTE {
 		/// @param target The target's name.
 		/// @param args For -fuzz, libFuzzer's arguments. For -fuzz-replay, the folder of inputs.
 		/// @param replay Whether to replay the folder rather than fuzz.
-		/// @param command For -fuzz, the game's path and its own arguments, which the jobs that libFuzzer's -fork starts are run with.
+		/// @param command The game's path and its own arguments, which the jobs that libFuzzer's -fork starts are run with.
 		static void Request(const std::string& target, std::vector<std::string> args, bool replay, std::vector<std::string> command = {});
 
 		/// Tells whether a target was asked for.
