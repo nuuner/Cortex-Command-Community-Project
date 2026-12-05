@@ -1556,7 +1556,12 @@ void NetLockstep::HandleMessage(const std::string& text) {
 			s_StartLineReceived = true;
 		} else if (content.starts_with("P ")) {
 			long long sentUS = std::atoll(content.c_str() + 2);
-			double pingMS = static_cast<double>(GetClockUS() - sentUS) / 1000.0;
+			long long nowUS = GetClockUS();
+			// What comes back is a reading of this machine's own clock, so a number from before it started or after now wasn't sent from here.
+			if (sentUS < 0 || sentUS > nowUS) {
+				continue;
+			}
+			double pingMS = static_cast<double>(nowUS - sentUS) / 1000.0;
 			if (s_MeetingAtStart) {
 				// Measurements that waited for the other machine to finish loading say nothing about the connection.
 				if (s_FirstStartAnswerUS < 0) {
