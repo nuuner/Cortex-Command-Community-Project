@@ -4,6 +4,7 @@ A test build of two-player LAN games for the Cortex Command Community Project. O
 
 - The other player can no longer run code on your computer through a multiplayer game.
 - After a multiplayer game, mods can't use Lua's os, io or ffi libraries or write files until you restart the game.
+- The buy menu no longer counts a click twice.
 
 Alpha 14 only plays against alpha 14.
 
