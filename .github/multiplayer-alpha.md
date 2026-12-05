@@ -1,13 +1,11 @@
 A test build of two-player LAN games for the Cortex Command Community Project. Only the Duel Activity is supported so far. Expect bugs.
 
-## New in alpha 13
+## New in alpha 14
 
-- Over a slow or uneven connection, the game stops much less often to wait for the other player.
-- After a lag spike, the input delay comes back down within a few seconds instead of about 15.
-- When one computer stalls for a moment, it now catches up, so the other player doesn't keep waiting for it.
-- The match starts for both players at the same moment, with an input delay measured while the game loads.
+- The other player can no longer run code on your computer through a multiplayer game.
+- After a multiplayer game, mods can't use Lua's os, io or ffi libraries or write files until you restart the game.
 
-Alpha 13 only plays against alpha 13.
+Alpha 14 only plays against alpha 14.
 
 ## Install
 
@@ -24,7 +22,7 @@ There is no build for Intel Macs yet.
 - Both players need to be on the same local network: the same router, not a guest network or a VPN.
 - Both need this same build, the same game resolution and the same mods.
 - Windows players can only play other Windows players. macOS and Linux players can play each other.
-- Only play with people you trust. The host can very likely run code on the joining player's computer.
+- Only play with people you trust.
 
 ## Host a game
 
@@ -58,6 +56,7 @@ The Controls button switches between mouse and keyboard, keyboard only and gamep
 
 ## Earlier alphas
 
+- Alpha 13: the game stops much less often to wait over a slow connection, the input delay comes back down within seconds after a lag spike, a computer that stalls catches up, and the match starts for both players at the same moment.
 - Alpha 12: pie sub-menus work, the buy menu responds at once and your saved loadouts work again, and the logs say what differed when two games stop matching.
 - Alpha 11: the pie menu, actor switching, cursors and the buy menu cursor follow you straight away, turret guns and the head follow your aim, and aiming across your actor no longer makes the gun jump.
 - Alpha 10: with a mouse or gamepad, your arms, gun and aiming dots follow your aim straight away, and the view looks ahead along it.
