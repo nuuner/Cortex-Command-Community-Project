@@ -227,6 +227,8 @@ void HandleEarlyMainArgs(int argCount, char** argValue) {
 			NetLockstep::SetArtificialLatency(std::atoi(argValue[++i]));
 		} else if (!lastArg && currentArg == "-net-jitter") {
 			NetLockstep::SetArtificialJitter(std::atoi(argValue[++i]));
+		} else if (!lastArg && currentArg == "-net-hitch") {
+			NetLockstep::SetArtificialHitch(std::atoi(argValue[++i]));
 		} else if (i + 3 < argCount && currentArg == "-net-spike") {
 			long long fromUpdate = std::atoll(argValue[++i]);
 			int extraMS = std::atoi(argValue[++i]);

@@ -31,6 +31,7 @@ namespace RTE {
 #pragma region Time Constants
 	static constexpr float c_DefaultDeltaTimeS = 0.0166666F; //!< The default simulation update step size, in seconds.
 	static constexpr float c_RealToSimCap = 0.0166666F; //!< The default cap of number of ticks that the real time can add to the tick accumulator each update.
+	static constexpr float c_LockstepRealToSimCap = 0.1F; //!< The cap in a lockstep game, where a long frame's time is made up instead of lost, so that the machine keeps up with the other one.
 #pragma endregion
 
 #pragma region AI Constants

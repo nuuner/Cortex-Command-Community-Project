@@ -34,6 +34,7 @@ def main():
     parser.add_argument("--latency", type=int, default=0, help="how many milliseconds each one holds back what it sends for, which makes for a ping of twice that (default: %(default)s)")
     parser.add_argument("--joiner-latency", type=int, metavar="MS", help="how many milliseconds the joiner holds back what it sends for, instead of --latency, for a connection that is slower one way")
     parser.add_argument("--jitter", type=int, default=0, metavar="MS", help="how many milliseconds more each one can hold back each message for, at random (default: %(default)s)")
+    parser.add_argument("--host-hitch", type=int, metavar="MS", help="have the host stall for MS once a second, as a machine with more to do now and then than the other")
     parser.add_argument("--spike", type=int, nargs=3, metavar=("UPDATE", "MS", "SECONDS"), help="have each one hold back what it sends for MS more for SECONDS from sim update UPDATE, as in a lag spike")
     parser.add_argument("--bandwidth", type=int, default=0, metavar="KB", help="how many kilobytes a second each one can send, with what can't be sent yet waiting half a second at most before it is thrown away, as at a router (default: as many as it likes)")
     parser.add_argument("--receive-buffer", type=int, metavar="BYTES", help="have each one keep only this many bytes of what comes in before taking it, as some machines do")
@@ -83,6 +84,8 @@ def main():
                 args += ["-net-jitter", str(options.jitter)]
             if options.spike:
                 args += ["-net-spike", *map(str, options.spike)]
+            if options.host_hitch and name == "host":
+                args += ["-net-hitch", str(options.host_hitch)]
             if options.receive_buffer:
                 args += ["-net-receive-buffer", str(options.receive_buffer)]
             if options.force_resync and name == "host":

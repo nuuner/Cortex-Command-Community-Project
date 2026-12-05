@@ -5,6 +5,7 @@
 #include "SettingsMan.h"
 #include "System.h"
 #include "InputRecorder.h"
+#include "NetLockstep.h"
 
 #include <algorithm>
 #include <limits>
@@ -98,10 +99,15 @@ void TimerMan::Update() {
 		m_RealTimeTicks = m_WallTimeTicks;
 	}
 
-	// Cap timeIncrease if too long (as when the app went out of focus), to c_RealToSimCap.
-	long long timeIncrease = std::min(m_WallTimeTicks - prevTime, static_cast<long long>(c_RealToSimCap * m_TicksPerSecond));
-
+	long long timeIncrease = m_WallTimeTicks - prevTime;
 	RTEAssert(timeIncrease > 0, "It seems your CPU is giving bad timing data to the game, this is known to happen on some multi-core processors. This may be fixed by downloading the latest CPU drivers from AMD or Intel.");
+	if (NetLockstep::IsPlaying()) {
+		// A lockstep machine that dropped the time of a long frame would fall behind the other one for good, and the other one would then wait for its input all game. The time spent waiting for the other one's input is what keeps the two in step, so that isn't made up.
+		timeIncrease = std::clamp(timeIncrease - static_cast<long long>(NetLockstep::TakeWaitedSeconds() * m_TicksPerSecond), 0LL, static_cast<long long>(c_LockstepRealToSimCap * m_TicksPerSecond));
+	} else {
+		// Cap timeIncrease if too long (as when the app went out of focus), to c_RealToSimCap.
+		timeIncrease = std::min(timeIncrease, static_cast<long long>(c_RealToSimCap * m_TicksPerSecond));
+	}
 
 	// If not paused, add the new time difference to the sim accumulator
 	if (!m_SimPaused) {
@@ -111,7 +117,12 @@ void TimerMan::Update() {
 	float maxPossibleSimSpeed = GetDeltaTimeMS() / std::max(g_PerformanceMan.GetMSPSUAverage(), std::numeric_limits<float>::epsilon());
 
 	// Make sure we don't get runaway behind schedule
-	m_SimAccumulator = std::min(m_SimAccumulator, m_DeltaTime + static_cast<long long>(m_DeltaTime * maxPossibleSimSpeed));
+	long long maxAccumulator = m_DeltaTime + static_cast<long long>(m_DeltaTime * maxPossibleSimSpeed);
+	if (NetLockstep::IsPlaying()) {
+		// maxPossibleSimSpeed goes by the time between updates, which in real time lets only one update be made up.
+		maxAccumulator = std::max(maxAccumulator, static_cast<long long>(c_LockstepRealToSimCap * m_TicksPerSecond));
+	}
+	m_SimAccumulator = std::min(m_SimAccumulator, maxAccumulator);
 
 	RTEAssert(m_SimAccumulator >= 0, "Negative sim time accumulator?!");
 

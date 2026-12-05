@@ -61,6 +61,10 @@ namespace RTE {
 		/// @param jitterMS The most extra time to hold a message back for, in milliseconds.
 		static void SetArtificialJitter(int jitterMS) { s_ArtificialJitterMS = std::max(0, jitterMS); }
 
+		/// Sets a hitch: once a second, this machine stalls for a while, as a machine does that has more to do now and then than the other.
+		/// @param hitchMS How long each stall lasts, in milliseconds.
+		static void SetArtificialHitch(int hitchMS) { s_ArtificialHitchMS = std::max(0, hitchMS); }
+
 		/// Sets a lag spike: for a while, everything this machine sends is held back for longer, to try out how the input delay copes with one.
 		/// @param fromUpdate The simulation update the spike starts at.
 		/// @param extraMS How much longer everything is held back for during the spike, in milliseconds.
@@ -85,6 +89,14 @@ namespace RTE {
 		/// Gets whether the simulation is running in lockstep with another machine.
 		/// @return Whether lockstep is on.
 		static bool IsActive() { return s_Active; }
+
+		/// Gets whether a lockstep game is under way, past the wait for the other machine to load.
+		/// @return Whether the game is being played.
+		static bool IsPlaying();
+
+		/// Takes how long this machine waited for the other one's input since this was last called. The clock doesn't make that time up, since the waits are what keep the two machines in step.
+		/// @return The time waited, in seconds.
+		static double TakeWaitedSeconds();
 
 		/// Gets whether the two machines were found to have diverged.
 		/// @return Whether the simulation states stopped matching.
@@ -204,6 +216,7 @@ namespace RTE {
 		static int s_ArtificialLossPercent; //!< How many of each hundred messages this machine sends are thrown away.
 		static int s_ArtificialBandwidthKBps; //!< How many kilobytes this machine can send each second, or 0 for as many as it likes.
 		static int s_ArtificialJitterMS; //!< The most extra time each message this machine sends is held back for at random, in milliseconds.
+		static int s_ArtificialHitchMS; //!< How long this machine stalls for once a second, in milliseconds.
 		static long long s_SpikeFromUpdate; //!< The simulation update the artificial lag spike starts at, or -1 for none.
 		static int s_SpikeExtraMS; //!< How much longer everything this machine sends is held back for during the lag spike, in milliseconds.
 		static int s_SpikeSeconds; //!< How long the lag spike lasts, in seconds.

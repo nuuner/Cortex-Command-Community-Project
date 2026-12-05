@@ -43,6 +43,7 @@
 #include <random>
 #include <sstream>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "NetSocket.h"
@@ -58,6 +59,7 @@ int NetLockstep::s_ArtificialLossPercent = 0;
 int NetLockstep::s_ReceiveBufferBytes = 0;
 int NetLockstep::s_ArtificialBandwidthKBps = 0;
 int NetLockstep::s_ArtificialJitterMS = 0;
+int NetLockstep::s_ArtificialHitchMS = 0;
 long long NetLockstep::s_SpikeFromUpdate = -1;
 int NetLockstep::s_SpikeExtraMS = 0;
 int NetLockstep::s_SpikeSeconds = 0;
@@ -188,6 +190,7 @@ namespace {
 	std::deque<std::pair<Clock::time_point, std::string>> s_HeldBackMessages; //!< What is being held back for the artificial latency, with when each is to be sent.
 	Clock::time_point s_ArtificialLinkFreeAt; //!< When the artificially slow connection is done sending what it was given so far.
 	double s_WaitedMS = 0.0; //!< How long this machine waited for the other one's input in all, since the first wait, in milliseconds.
+	double s_WaitedSinceTakenS = 0.0; //!< How long this machine waited for the other one's input since TakeWaitedSeconds last took it, in seconds.
 	std::optional<Clock::time_point> s_WaitCountingStart; //!< When the first wait ended. That one is the other machine loading, so the waiting is counted from there.
 	std::optional<Clock::time_point> s_SpikeStartedAt; //!< When the artificial lag spike started, once it has.
 	constexpr std::chrono::milliseconds c_ArtificialLinkQueue(500); //!< How long what the artificially slow connection was given can wait to be sent before more of it is thrown away, as a router's buffer does.
@@ -579,7 +582,7 @@ void NetLockstep::Connect() {
 		});
 	}
 	s_Log << "Lockstep: connected, playing as player " << s_LocalPlayer + 1 << "." << std::endl;
-	s_Log << "Lockstep: input is delayed by " << s_InputDelay << " updates" << (s_InputDelayIsFixed ? "" : " to begin with") << ". What this machine sends is held back by " << s_ArtificialLatencyMS << " ms" << (s_ArtificialJitterMS > 0 ? std::format(" and up to {} ms more at random", s_ArtificialJitterMS) : "") << ", and " << s_ArtificialLossPercent << "% of it is thrown away." << std::endl;
+	s_Log << "Lockstep: input is delayed by " << s_InputDelay << " updates" << (s_InputDelayIsFixed ? "" : " to begin with") << ". What this machine sends is held back by " << s_ArtificialLatencyMS << " ms" << (s_ArtificialJitterMS > 0 ? std::format(" and up to {} ms more at random", s_ArtificialJitterMS) : "") << ", and " << s_ArtificialLossPercent << "% of it is thrown away." << (s_ArtificialHitchMS > 0 ? std::format(" It stalls for {} ms once a second.", s_ArtificialHitchMS) : "") << std::endl;
 	if (s_SpikeFromUpdate >= 0) {
 		s_Log << std::format("Lockstep: from update {}, what this machine sends is held back by {} ms more for {} s.", s_SpikeFromUpdate, s_SpikeExtraMS, s_SpikeSeconds) << std::endl;
 	}
@@ -678,6 +681,14 @@ bool NetLockstep::CaptureLocalInput(const SDL_Event& inputEvent) {
 	return true;
 }
 
+bool NetLockstep::IsPlaying() {
+	return s_Active && s_WaitCountingStart.has_value();
+}
+
+double NetLockstep::TakeWaitedSeconds() {
+	return std::exchange(s_WaitedSinceTakenS, 0.0);
+}
+
 void NetLockstep::BeginSimUpdate() {
 	if (!s_Active) {
 		return;
@@ -687,6 +698,9 @@ void NetLockstep::BeginSimUpdate() {
 		return;
 	}
 	++s_SimUpdate;
+	if (s_ArtificialHitchMS > 0 && s_SimUpdate % 60 == 0) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(s_ArtificialHitchMS));
+	}
 	if (s_Epoch == 0 && s_SimUpdate == s_ForcedDesyncUpdate) {
 		// Using up a random number is enough to send this machine's simulation its own way. Hurting every actor a little makes for objects that are off as well, so that the correction has to recreate all of them, brains and the players' own actors included, as it did when testers' games crashed after one.
 		RandomNum();
@@ -808,6 +822,7 @@ void NetLockstep::BeginSimUpdate() {
 		double waitMS = std::chrono::duration<double, std::milli>(Clock::now() - waitStart).count();
 		if (s_WaitCountingStart) {
 			s_WaitedMS += waitMS;
+			s_WaitedSinceTakenS += waitMS / 1000.0;
 		} else {
 			s_WaitCountingStart = Clock::now();
 		}
@@ -1293,6 +1308,7 @@ void NetLockstep::PrepareGameStart() {
 		s_FirstStartAnswerUS = -1;
 		s_StartLineReceived = false;
 		s_WaitedMS = 0.0;
+		s_WaitedSinceTakenS = 0.0;
 		s_WaitCountingStart.reset();
 		s_StallAllowance = 0;
 		s_StallNoticesReceived.clear();
