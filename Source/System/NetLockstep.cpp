@@ -191,6 +191,7 @@ namespace {
 	Clock::time_point s_ArtificialLinkFreeAt; //!< When the artificially slow connection is done sending what it was given so far.
 	double s_WaitedMS = 0.0; //!< How long this machine waited for the other one's input in all, since the first wait, in milliseconds.
 	double s_WaitedSinceTakenS = 0.0; //!< How long this machine waited for the other one's input since TakeWaitedSeconds last took it, in seconds.
+	Clock::time_point s_WaitedLastTaken; //!< When TakeWaitedSeconds was last called.
 	std::optional<Clock::time_point> s_WaitCountingStart; //!< When the first wait ended. That one is the other machine loading, so the waiting is counted from there.
 	std::optional<Clock::time_point> s_SpikeStartedAt; //!< When the artificial lag spike started, once it has.
 	constexpr std::chrono::milliseconds c_ArtificialLinkQueue(500); //!< How long what the artificially slow connection was given can wait to be sent before more of it is thrown away, as a router's buffer does.
@@ -686,6 +687,7 @@ bool NetLockstep::IsPlaying() {
 }
 
 double NetLockstep::TakeWaitedSeconds() {
+	s_WaitedLastTaken = Clock::now();
 	return std::exchange(s_WaitedSinceTakenS, 0.0);
 }
 
@@ -825,6 +827,8 @@ void NetLockstep::BeginSimUpdate() {
 			s_WaitedSinceTakenS += waitMS / 1000.0;
 		} else {
 			s_WaitCountingStart = Clock::now();
+			// Nothing from before the game got going is made up by the clock, or both machines would run a burst of updates ahead of each other's input.
+			s_WaitedSinceTakenS = std::chrono::duration<double>(*s_WaitCountingStart - s_WaitedLastTaken).count();
 		}
 		longestIntervalMS = std::max(longestIntervalMS, std::chrono::duration<double, std::milli>(waitStart - lastUpdateStart).count());
 		static double lastWaitMS = 0.0;

@@ -94,7 +94,7 @@ namespace RTE {
 		/// @return Whether the game is being played.
 		static bool IsPlaying();
 
-		/// Takes how long this machine waited for the other one's input since this was last called. The clock doesn't make that time up, since the waits are what keep the two machines in step.
+		/// Takes how long this machine waited for the other one's input since this was last called, and, once, the time before the game got going. The clock doesn't make that time up, since the waits are what keep the two machines in step. Supposed to be called every frame.
 		/// @return The time waited, in seconds.
 		static double TakeWaitedSeconds();
 

@@ -101,9 +101,10 @@ void TimerMan::Update() {
 
 	long long timeIncrease = m_WallTimeTicks - prevTime;
 	RTEAssert(timeIncrease > 0, "It seems your CPU is giving bad timing data to the game, this is known to happen on some multi-core processors. This may be fixed by downloading the latest CPU drivers from AMD or Intel.");
+	double lockstepWaitedS = NetLockstep::TakeWaitedSeconds();
 	if (NetLockstep::IsPlaying()) {
 		// A lockstep machine that dropped the time of a long frame would fall behind the other one for good, and the other one would then wait for its input all game. The time spent waiting for the other one's input is what keeps the two in step, so that isn't made up.
-		timeIncrease = std::clamp(timeIncrease - static_cast<long long>(NetLockstep::TakeWaitedSeconds() * m_TicksPerSecond), 0LL, static_cast<long long>(c_LockstepRealToSimCap * m_TicksPerSecond));
+		timeIncrease = std::clamp(timeIncrease - static_cast<long long>(lockstepWaitedS * m_TicksPerSecond), 0LL, static_cast<long long>(c_LockstepRealToSimCap * m_TicksPerSecond));
 	} else {
 		// Cap timeIncrease if too long (as when the app went out of focus), to c_RealToSimCap.
 		timeIncrease = std::min(timeIncrease, static_cast<long long>(c_RealToSimCap * m_TicksPerSecond));
