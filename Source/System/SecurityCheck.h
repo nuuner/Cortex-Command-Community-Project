@@ -36,6 +36,10 @@ namespace RTE {
 		/// @return Whether all the cases passed.
 		static bool CheckControlSchemeFields();
 
+		/// Checks that input lines from the other machine with huge or non-number mouse values change nothing.
+		/// @return Whether every case passed.
+		static bool CheckInputLines();
+
 		/// Checks, in the master Lua state, that the stock scripts' parser reads what SaveLoadHandler writes as loadstring did, and refuses anything else.
 		/// @return Whether all the cases passed.
 		static bool CheckLiteralParser();

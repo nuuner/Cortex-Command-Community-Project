@@ -1,9 +1,12 @@
 #include "Fuzzing.h"
 
 #include "ActivityMan.h"
+#include "BuyMenuGUI.h"
 #include "Constants.h"
 #include "ContentFile.h"
 #include "GAScripted.h"
+#include "GameActivity.h"
+#include "InputRecorder.h"
 #include "InputScheme.h"
 #include "LuaMan.h"
 #include "MovableMan.h"
@@ -17,6 +20,7 @@
 #include "SceneLayer.h"
 #include "SceneMan.h"
 #include "System.h"
+#include "UInputMan.h"
 
 #include "lua.hpp"
 #include <SDL3/SDL.h>
@@ -43,7 +47,7 @@ bool Fuzzing::s_Replay = false;
 std::vector<std::string> Fuzzing::s_Command;
 
 namespace {
-	const std::vector<std::string> c_Targets = {"lobby-announce", "lobby-host", "lobby-joiner", "lockstep-message", "blob-part", "control-scheme", "lua-literal", "rebuild", "digest", "objects"};
+	const std::vector<std::string> c_Targets = {"lobby-announce", "lobby-host", "lobby-joiner", "lockstep-message", "blob-part", "control-scheme", "lua-literal", "rebuild", "digest", "objects", "input-line"};
 	constexpr int c_FuzzUpdate = 60; //!< The simulation update of the running game that the game-backed targets start libFuzzer at.
 	constexpr int c_ReplayInterval = 200; //!< How many simulation updates a replay with a game runs between inputs, and after the last one.
 	constexpr size_t c_MaxRebuildTextSize = 8 * 1024 * 1024; //!< As NetLockstep's.
@@ -192,7 +196,7 @@ void Fuzzing::Request(const std::string& target, std::vector<std::string> args, 
 
 int Fuzzing::RunAfterDataLoad() {
 	bool launches = std::find(s_Command.begin(), s_Command.end(), "-activity") != s_Command.end();
-	if (s_Target == "digest" || s_Target == "objects" || (s_Replay && launches && s_Target == "rebuild")) {
+	if (s_Target == "digest" || s_Target == "objects" || s_Target == "input-line" || (s_Replay && launches && s_Target == "rebuild")) {
 		if (!launches) {
 			std::printf("Fuzzing %s needs a game: add -activity.\n", s_Target.c_str());
 			return 2;
@@ -272,6 +276,20 @@ int Fuzzing::RunOne(std::string_view target, const uint8_t* data, size_t size) {
 		NetLockstep::FuzzBlob('D', text);
 	} else if (target == "objects") {
 		NetLockstep::FuzzBlob('O', text);
+	} else if (target == "input-line") {
+		// Each line goes where NetLockstep sends a player's line: a cart to their buy menu, the rest to InputRecorder. Then the input is used, as at the next update.
+		GameActivity* gameActivity = dynamic_cast<GameActivity*>(g_ActivityMan.GetActivity());
+		std::istringstream lines(text);
+		for (std::string line; std::getline(lines, line);) {
+			if (BuyMenuGUI* buyMenu = gameActivity && line.starts_with("Cart\t") ? gameActivity->GetBuyGUI(Players::PlayerOne) : nullptr) {
+				buyMenu->SetCartFromLine(line);
+				std::list<const SceneObject*> items;
+				buyMenu->GetOrderList(items);
+			} else {
+				InputRecorder::ApplyLine(line);
+			}
+		}
+		g_UInputMan.Update();
 	}
 	return 0;
 }

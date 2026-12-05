@@ -3,7 +3,9 @@
 #include "UntrustedInput.h"
 #include "RebuildPacket.h"
 #include "Constants.h"
+#include "InputRecorder.h"
 #include "InputScheme.h"
+#include "UInputMan.h"
 #include "LuaMan.h"
 #include "MovableObject.h"
 #include "PresetMan.h"
@@ -288,6 +290,20 @@ end
 )lua";
 } // namespace
 
+bool SecurityCheck::CheckInputLines() {
+	// Two of these would add up to infinity, and then NaN in the aim and the cursor.
+	for (const char* line: {"m 0 0 0 3e38 3e38", "m 0 0 0 3e38 3e38", "m 0 3e38 nan 0 0", "w 0 3e38", "w 0 3e38"}) {
+		InputRecorder::ApplyLine(line);
+	}
+	Vector motion = g_UInputMan.GetMouseMovement();
+	Vector position = g_UInputMan.GetAbsoluteMousePosition();
+	if (motion.IsZero() && position.IsZero() && g_UInputMan.MouseWheelMoved() == 0) {
+		return true;
+	}
+	std::cerr << "Security check failed: huge mouse lines" << std::endl;
+	return false;
+}
+
 bool SecurityCheck::CheckLiteralParser() {
 	LuaStateWrapper& master = g_LuaMan.GetMasterScriptState();
 	master.SetLuaPath("Base.rte/Activities/Utility/LiteralParser.lua");
@@ -358,9 +374,10 @@ bool SecurityCheck::Run() {
 	bool strictReadingPassed = CheckStrictReading();
 	bool rebuildPacketPassed = RebuildPacket::Check();
 	bool controlSchemePassed = CheckControlSchemeFields();
+	bool inputLinesPassed = CheckInputLines();
 	bool literalParserPassed = CheckLiteralParser();
 	bool lockDownPassed = CheckLockDown();
-	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && literalParserPassed && lockDownPassed;
+	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && inputLinesPassed && literalParserPassed && lockDownPassed;
 	if (allPassed) {
 		std::cerr << "Security check passed." << std::endl;
 	}

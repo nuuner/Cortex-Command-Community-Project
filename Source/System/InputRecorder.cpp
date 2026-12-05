@@ -1,6 +1,7 @@
 #include "InputRecorder.h"
 
 #include "UInputMan.h"
+#include "UntrustedInput.h"
 
 #include "NetLockstep.h"
 
@@ -159,6 +160,10 @@ void InputRecorder::ApplyLine(const std::string& line) {
 		case 'm':
 			inputEvent.type = SDL_EVENT_MOUSE_MOTION;
 			values >> inputEvent.motion.which >> inputEvent.motion.x >> inputEvent.motion.y >> inputEvent.motion.xrel >> inputEvent.motion.yrel;
+			// The line may come from the other machine, and these add up in the aim and the cursor.
+			if (!UntrustedInput::IsSafeFloat(inputEvent.motion.x) || !UntrustedInput::IsSafeFloat(inputEvent.motion.y) || !UntrustedInput::IsSafeFloat(inputEvent.motion.xrel) || !UntrustedInput::IsSafeFloat(inputEvent.motion.yrel)) {
+				return;
+			}
 			break;
 		case 'b': {
 			int button = 0;
@@ -175,6 +180,9 @@ void InputRecorder::ApplyLine(const std::string& line) {
 			inputEvent.type = SDL_EVENT_MOUSE_WHEEL;
 			inputEvent.wheel.direction = SDL_MOUSEWHEEL_NORMAL;
 			values >> inputEvent.wheel.which >> inputEvent.wheel.y;
+			if (!UntrustedInput::IsSafeFloat(inputEvent.wheel.y)) {
+				return;
+			}
 			break;
 		case 't':
 			inputEvent.type = SDL_EVENT_TEXT_INPUT;
