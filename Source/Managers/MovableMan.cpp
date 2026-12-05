@@ -766,14 +766,18 @@ void MovableMan::HashState(StateHasher& hasher) const {
 }
 
 void MovableMan::HashState(StateHasher& actors, StateHasher& items, StateHasher& particles) const {
-	for (const std::deque<Actor*>* actorList: {&m_Actors, &m_AddedActors}) {
-		for (const Actor* actor: *actorList) {
-			HashMovableObject(actors, actor);
-		}
-	}
+	HashActors(actors);
 	for (const auto& [movableObjects, hasher]: {std::pair{&m_Items, &items}, {&m_AddedItems, &items}, {&m_Particles, &particles}, {&m_AddedParticles, &particles}}) {
 		for (const MovableObject* movableObject: *movableObjects) {
 			HashMovableObject(*hasher, movableObject);
+		}
+	}
+}
+
+void MovableMan::HashActors(StateHasher& actors) const {
+	for (const std::deque<Actor*>* actorList: {&m_Actors, &m_AddedActors}) {
+		for (const Actor* actor: *actorList) {
+			HashMovableObject(actors, actor);
 		}
 	}
 }
@@ -2175,7 +2179,7 @@ void MovableMan::Update() {
 		}
 	}
 
-	DeterminismCheckSimState("MOs added and removed");
+	DeterminismCheckSimStateEndingUpdate("MOs added and removed");
 
 	// Run seeing rays for all actors
 	if (InputRecorder::IsActive()) {

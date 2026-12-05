@@ -107,9 +107,10 @@ namespace RTE {
 			SubmitCheckpoint(label, hasher.GetHash());
 		}
 
-		/// Makes checkpoints out of the state of the simulation as a whole. The layers of the Scene are big, so they are only included every once in a while.
+		/// Makes checkpoints out of the state of the simulation as a whole. The layers of the Scene are big, so they are only included every once in a while, and only with a trace file.
 		/// @param label A description of the point in the simulation update this is done at.
-		static void CheckpointSimState(std::string_view label);
+		/// @param endsUpdate Whether this is the last of the update's checkpoints. Without a trace file only that one checks the items and particles, since there are too many to go through at every step of every lockstep update.
+		static void CheckpointSimState(std::string_view label, bool endsUpdate = false);
 
 		/// Checks that the history of checkpoints keeps, drops and writes out the right updates. For -check-instant-aim.
 		/// @return Whether every case passed. Each failing case is printed.
@@ -152,7 +153,8 @@ namespace RTE {
 		/// Makes checkpoints out of the state of the simulation as a whole.
 		/// @param label A description of the point in the simulation update this is done at.
 		/// @param checkSceneLayers Whether to include the layers of the Scene.
-		static void CheckpointSimState(std::string_view label, bool checkSceneLayers);
+		/// @param checkItemsAndParticles Whether to include the items and particles, besides the Actors.
+		static void CheckpointSimState(std::string_view label, bool checkSceneLayers, bool checkItemsAndParticles);
 
 		/// Makes checkpoints out of the layers of the Scene that the simulation depends on.
 		/// @param label A description of the point in the simulation update this is done at.
@@ -174,4 +176,10 @@ namespace RTE {
 #define DeterminismCheckSimState(label) \
 	if (RTE::DeterminismChecker::IsActive()) { \
 		RTE::DeterminismChecker::CheckpointSimState(label); \
+	}
+
+// For the last of an update's checkpoints, which checks the items and particles even without a trace file.
+#define DeterminismCheckSimStateEndingUpdate(label) \
+	if (RTE::DeterminismChecker::IsActive()) { \
+		RTE::DeterminismChecker::CheckpointSimState(label, true); \
 	}

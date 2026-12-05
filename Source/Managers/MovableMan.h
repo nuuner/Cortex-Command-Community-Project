@@ -271,6 +271,10 @@ namespace RTE {
 		/// @param particles The StateHasher to add the particles to.
 		void HashState(StateHasher& actors, StateHasher& items, StateHasher& particles) const;
 
+		/// Adds the state of the Actors currently held to a hash, the same as HashState does.
+		/// @param actors The StateHasher to add the Actors to.
+		void HashActors(StateHasher& actors) const;
+
 		/// Writes out what HashState goes by for each MO, a line each, and all that is known about each Actor. For finding what it is that two runs of the simulation have differently.
 		/// @param output Where to write it to.
 		void DumpState(std::ostream& output) const;

@@ -89,7 +89,7 @@ void DeterminismChecker::Stop() {
 	}
 
 	if (g_SceneMan.GetScene()) {
-		CheckpointSimState("End of run", true);
+		CheckpointSimState("End of run", true, true);
 	}
 
 	std::string remainingCheckpoint;
@@ -126,12 +126,13 @@ void DeterminismChecker::SubmitCheckpoint(std::string_view label, uint64_t hash)
 	}
 }
 
-void DeterminismChecker::CheckpointSimState(std::string_view label) {
-	// The layers are too big to hash every update just for the history.
-	CheckpointSimState(label, s_Mode != Mode::Inactive && g_TimerMan.GetSimUpdateCount() % c_SceneCheckInterval == 0);
+void DeterminismChecker::CheckpointSimState(std::string_view label, bool endsUpdate) {
+	// The layers, and the items and particles at every step, cost too much to check every update just for the history.
+	bool traceFileInUse = s_Mode != Mode::Inactive;
+	CheckpointSimState(label, traceFileInUse && g_TimerMan.GetSimUpdateCount() % c_SceneCheckInterval == 0, traceFileInUse || endsUpdate);
 }
 
-void DeterminismChecker::CheckpointSimState(std::string_view label, bool checkSceneLayers) {
+void DeterminismChecker::CheckpointSimState(std::string_view label, bool checkSceneLayers, bool checkItemsAndParticles) {
 	Checkpoint(std::format("{} - RNG", label), g_RandomGenerator.PeekNext());
 
 	Checkpoint(std::format("{} - Master Lua state RNG", label), g_LuaMan.GetMasterScriptState().GetRandomGenerator().PeekNext());
@@ -149,12 +150,17 @@ void DeterminismChecker::CheckpointSimState(std::string_view label, bool checkSc
 
 	// Apart, so that a difference that starts outside the actors shows as one.
 	StateHasher actorsHasher;
-	StateHasher itemsHasher;
-	StateHasher particlesHasher;
-	g_MovableMan.HashState(actorsHasher, itemsHasher, particlesHasher);
-	Checkpoint(std::format("{} - Actors", label), actorsHasher.GetHash());
-	Checkpoint(std::format("{} - Items", label), itemsHasher.GetHash());
-	Checkpoint(std::format("{} - Particles", label), particlesHasher.GetHash());
+	if (checkItemsAndParticles) {
+		StateHasher itemsHasher;
+		StateHasher particlesHasher;
+		g_MovableMan.HashState(actorsHasher, itemsHasher, particlesHasher);
+		Checkpoint(std::format("{} - Actors", label), actorsHasher.GetHash());
+		Checkpoint(std::format("{} - Items", label), itemsHasher.GetHash());
+		Checkpoint(std::format("{} - Particles", label), particlesHasher.GetHash());
+	} else {
+		g_MovableMan.HashActors(actorsHasher);
+		Checkpoint(std::format("{} - Actors", label), actorsHasher.GetHash());
+	}
 
 	if (const Activity* activity = g_ActivityMan.GetActivity()) {
 		StateHasher activityHasher;
