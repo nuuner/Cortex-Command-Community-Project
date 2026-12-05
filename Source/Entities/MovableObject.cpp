@@ -312,7 +312,7 @@ int MovableObject::ReadProperty(const std::string_view& propName, Reader& reader
 		              m_AirResistance /= 0.01666F;
 	              });
 	MatchProperty("AirThreshold", { reader >> m_AirThreshold; });
-	MatchProperty("PinStrength", { reader >> m_PinStrength; });
+	MatchProperty("PinStrength", { reader.ReadMagnitude(m_PinStrength); });
 	MatchProperty("RestThreshold", { reader >> m_RestThreshold; });
 	MatchProperty("LifeTime", { reader >> m_Lifetime; });
 	MatchProperty("Age", {

@@ -206,7 +206,7 @@ int Activity::ReadProperty(const std::string_view& propName, Reader& reader) {
 		for (int team = Teams::TeamOne; team < Teams::MaxTeamCount; team++) {
 			std::string teamNum = std::to_string(team + 1);
 			if (propName == "Team" + teamNum + "Funds") {
-				reader >> m_TeamFunds[team];
+				reader.ReadMagnitude(m_TeamFunds[team]);
 				break;
 			}
 		}
@@ -224,7 +224,7 @@ int Activity::ReadProperty(const std::string_view& propName, Reader& reader) {
 		for (int player = Players::PlayerOne; player < Players::MaxPlayerCount; player++) {
 			std::string playerNum = std::to_string(player + 1);
 			if (propName == "FundsContributionOfPlayer" + playerNum) {
-				reader >> m_FundsContribution[player];
+				reader.ReadMagnitude(m_FundsContribution[player]);
 				break;
 			}
 		}

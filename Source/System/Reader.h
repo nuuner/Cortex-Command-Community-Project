@@ -248,6 +248,16 @@ namespace RTE {
 			var = CheckStrictNumber(var2, c_StrictFloatLimit) ? static_cast<float>(var2) : 0.0F;
 			return *this;
 		}
+		/// Reads a float that is an amount of something, such as a strength or gold, which a strict read takes up to c_StrictMagnitudeLimit. Positions, speeds and angles stay with operator>>.
+		/// @param var The float to read into.
+		/// @return This Reader.
+		Reader& ReadMagnitude(float& var) {
+			DiscardEmptySpace();
+			double var2;
+			*m_Stream >> var2;
+			var = CheckStrictNumber(var2, c_StrictMagnitudeLimit) ? static_cast<float>(var2) : 0.0F;
+			return *this;
+		}
 		Reader& operator>>(double& var) {
 			DiscardEmptySpace();
 			*m_Stream >> var;
@@ -309,6 +319,7 @@ namespace RTE {
 	private:
 		static constexpr double c_StrictFloatLimit = 1.0e7; //!< The biggest float a strict read takes, as UntrustedInput::c_FloatLimit.
 		static constexpr double c_StrictDoubleLimit = 1.0e15; //!< The biggest double a strict read takes, as UntrustedInput::c_DoubleLimit.
+		static constexpr double c_StrictMagnitudeLimit = 2.0e9; //!< The biggest amount ReadMagnitude takes in a strict read: stock data's 99999999 strengths and the gold slider's 1e9 fit, and it still fits in an int.
 
 		/// In a strict read, fails the read if the last number didn't read as one.
 		void CheckStrictNumber();

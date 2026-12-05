@@ -129,7 +129,7 @@ int Attachable::ReadProperty(const std::string_view& propName, Reader& reader) {
 	MatchProperty("ApplyTransferredForcesAtOffset", { reader >> m_ApplyTransferredForcesAtOffset; });
 	MatchProperty("GibWithParentChance", { reader >> m_GibWithParentChance; });
 	MatchProperty("ParentGibBlastStrengthMultiplier", { reader >> m_ParentGibBlastStrengthMultiplier; });
-	MatchForwards("JointStrength") MatchProperty("Strength", { reader >> m_JointStrength; });
+	MatchForwards("JointStrength") MatchProperty("Strength", { reader.ReadMagnitude(m_JointStrength); });
 	MatchForwards("JointStiffness") MatchProperty("Stiffness", {
 		float jointStiffness = 0;
 		reader >> jointStiffness;
