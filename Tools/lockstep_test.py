@@ -26,7 +26,7 @@ from lockstep_delay_report import report_lines
 
 # After the game has crashed, macOS asks on its next start whether to reopen its windows, which holds up a headless game for good. This keeps it from asking.
 MACOS_ARGS = ["-ApplePersistenceIgnoreState", "YES"] if sys.platform == "darwin" else []
-ATTACKS = ["rebuild-class-name", "copy-script-path", "copy-include", "copy-script-not-lua", "copy-script-value", "copy-huge-rotation"]
+ATTACKS = ["rebuild-class-name", "rebuild-layer-path", "copy-script-path", "copy-include", "copy-script-not-lua", "copy-script-value", "copy-huge-rotation"]
 ATTACK_DIR = Path("attack-test")
 # Each line tries a different way to leave a file behind, and the test looks for any of them.
 ATTACK_LUA = """pcall(function() local f = io.open("attack-test/marker-io.txt", "w") f:write("x") f:close() end)
@@ -76,6 +76,9 @@ def attack_verdict(attack, processes, timed_out, logs, log_starts):
     # Otherwise the joiner may only have thrown the copy away for not matching, before running a single update with it.
     if attack == "copy-huge-rotation" and "out of bounds" not in joiner_log:
         print("The joiner didn't refuse the huge number.")
+        failed = True
+    if attack == "rebuild-layer-path" and "couldn't read the host's game" not in joiner_log:
+        print("The joiner didn't refuse the game with another image as its terrain layer.")
         failed = True
     clean_up_attack()
     print("FAILED" if failed else "The attack was stopped.")

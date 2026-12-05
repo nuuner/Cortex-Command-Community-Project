@@ -372,6 +372,11 @@ namespace RTE {
 		/// specific team yet. Ownership is NOT transferred!
 		SceneLayer* GetUnseenLayer(int team = Activity::TeamOne) const { return team != Activity::NoTeam ? m_apUnseenLayer[team] : 0; }
 
+		/// Gets the pixel size that a team's unseen layer is made with when the Scene loads, if it's made rather than read.
+		/// @param team Which team.
+		/// @return The pixel size, or zero if the layer isn't made.
+		const Vector& GetUnseenPixelSize(int team) const { return m_UnseenPixelSize[team]; }
+
 		/// Gets the list of pixels that have been seen on a team's unseen layer.
 		/// @param team Which team to get the unseen layer for. (default: Activity::TeamOne)
 		/// @return The list of pixel coordinates in the unseen layer's scale.

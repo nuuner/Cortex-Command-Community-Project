@@ -1657,6 +1657,18 @@ namespace {
 		return std::format("{} {} {}", c_AttackLines[0], c_AttackLines[1], c_AttackLines[2]);
 	}
 
+	/// Points the terrain's foreground layer in a game's text at a small image in a module instead of the one sent with it, for the rebuild-layer-path attack.
+	std::string WithForeignLayer(std::string gameText) {
+		size_t path = gameText.find("Save FG.png");
+		size_t lineStart = path == std::string::npos ? path : gameText.rfind("= ", path);
+		size_t memory = path == std::string::npos ? path : gameText.find("IsMemoryPNG = 1", path);
+		if (memory != std::string::npos && lineStart != std::string::npos) {
+			gameText.replace(memory, 15, "IsMemoryPNG = 0");
+			gameText.replace(lineStart + 2, path + 11 - (lineStart + 2), "Base.rte/Effects/Casings/Casing000.png");
+		}
+		return gameText;
+	}
+
 	// Adds an attack to one of the object copies, framed as [uint32 index][uint32 size][text], and returns whether there was one to add it to.
 	bool AddAttackToObjects(std::string& objects, const std::string& attack) {
 		std::string addition;
@@ -1849,7 +1861,12 @@ bool NetLockstep::CorrectOtherMachine() {
 	std::string packed = RebuildPacket::Pack(gameText, layers);
 	std::string reload(1, c_ReloadBlob);
 	AppendValue(reload, s_SimUpdate);
-	reload += packed;
+	if (s_Attack == "rebuild-layer-path") {
+		reload += RebuildPacket::Pack(WithForeignLayer(gameText), layers);
+		s_Log << std::format("Lockstep attack: sent {} at update {}.", s_Attack, s_SimUpdate) << std::endl;
+	} else {
+		reload += packed;
+	}
 	long long correctedUpdate = s_SimUpdate;
 	s_Log << std::format("Lockstep: rebuilding both games from this one at update {}, sending {} KB, {} KB of text and {} KB of terrain before packing.", correctedUpdate, reload.size() / 1024, gameText.size() / 1024, terrainSize / 1024) << std::endl;
 	if (packed.empty() || !SendBlob(reload)) {

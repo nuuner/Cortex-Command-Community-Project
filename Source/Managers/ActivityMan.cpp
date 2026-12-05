@@ -444,6 +444,20 @@ bool ActivityMan::LaunchGameFromMemory(const std::string& saveName, const std::s
 			failure = "its Scene has no terrain";
 			return false;
 		}
+		// Each layer has to be the one sent with the game for its place, as those were checked against this machine's own Scene. Any other image, or one made to a pixel size, can be smaller than the terrain it's used with.
+		const std::string layerPathStart = g_PresetMan.GetFullModulePath(c_UserScriptedSavesModuleName) + "/Save ";
+		auto isSentLayer = [&layers, &layerPathStart](SceneLayer* layer, const std::string& name) {
+			return layer && layer->GetContentFile().GetDataPath() == layerPathStart + name + ".png" && std::any_of(layers.begin(), layers.end(), [&name](const SceneLayerInfo& sent) { return sent.name == name; });
+		};
+		SLTerrain* terrain = scene->GetTerrain();
+		bool layersSent = isSentLayer(terrain, "Mat") && isSentLayer(terrain->GetFGSceneLayer(), "FG") && isSentLayer(terrain->GetBGSceneLayer(), "BG");
+		for (int team = Activity::TeamOne; team < Activity::MaxTeamCount; ++team) {
+			layersSent = layersSent && scene->GetUnseenPixelSize(team).IsZero() && (!scene->GetUnseenLayer(team) || isSentLayer(scene->GetUnseenLayer(team), std::format("UST{}", team)));
+		}
+		if (!layersSent) {
+			failure = "a layer of its Scene isn't the one sent with it";
+			return false;
+		}
 	}
 
 	// SetSceneToLoad() doesn't Clone(), but when the Activity starts, it will eventually call LoadScene(), which does a Clone() of scene internally.
