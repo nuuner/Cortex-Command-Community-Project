@@ -4,6 +4,7 @@ A test build of two-player LAN games for the Cortex Command Community Project. O
 
 - Over a slow or uneven connection, the game stops much less often to wait for the other player.
 - After a lag spike, the input delay comes back down within a few seconds instead of about 15.
+- When one computer stalls for a moment, it now catches up, so the other player doesn't keep waiting for it.
 - The match starts for both players at the same moment, with an input delay measured while the game loads.
 
 Alpha 13 only plays against alpha 13.
