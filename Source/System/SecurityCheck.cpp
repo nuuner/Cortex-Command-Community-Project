@@ -321,7 +321,9 @@ bool SecurityCheck::CheckLockDown() {
 	// As a stock script that requires a utility would have it.
 	master.SetLuaPath("Base.rte/Activities/Utility/SaveLoadHandler.lua");
 	for (const char* expression: {
-	         R"(os == nil and io == nil and ffi == nil and debug == nil and jit == nil)",
+	         R"(os == nil and io == nil and ffi == nil and jit == nil)",
+	         // Stock AI scripts print debug.traceback when a behavior errors; nothing else of debug is left.
+	         R"(type(debug.traceback("x")) == "string" and next(debug) == "traceback" and next(debug, "traceback") == nil)",
 	         R"(package.loadlib == nil)",
 	         R"(not pcall(require, "ffi") and not pcall(require, "jit.util"))",
 	         R"(loadstring(string.dump(function() end)) == nil)",

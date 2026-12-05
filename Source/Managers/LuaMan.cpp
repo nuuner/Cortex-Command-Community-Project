@@ -322,7 +322,7 @@ void LuaStateWrapper::CloseUnsafeLibraries() {
 	std::lock_guard<std::recursive_mutex> lock(m_Mutex);
 	int result = luaL_dostring(m_State, R"lua(
 		local load, loadfile, error, pairs = load, loadfile, error, pairs
-		os, io, ffi, debug, jit = nil, nil, nil, nil, nil
+		os, io, ffi, debug, jit = nil, nil, nil, { traceback = debug.traceback }, nil
 		for name in pairs(package.loaded) do
 			if name == "os" or name == "io" or name == "ffi" or name == "debug" or name:sub(1, 3) == "jit" then package.loaded[name] = nil end
 		end
