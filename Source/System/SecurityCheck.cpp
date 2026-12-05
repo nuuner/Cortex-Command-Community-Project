@@ -3,6 +3,7 @@
 #include "UntrustedInput.h"
 #include "RebuildPacket.h"
 #include "Constants.h"
+#include "ContentFile.h"
 #include "InputRecorder.h"
 #include "InputScheme.h"
 #include "UInputMan.h"
@@ -13,6 +14,7 @@
 #include "Scene.h"
 #include "Writer.h"
 
+#include "allegro.h"
 #include <SDL3/SDL.h>
 
 #include <bit>
@@ -115,6 +117,12 @@ bool SecurityCheck::CheckStrictReading() {
 	expect("huge pin", failsWith(rotating + "\n\tPinStrength = 1e30", "out of bounds"));
 	expect("grenade launcher impulse", !ReadCopy(rotating + "\n\tGibImpulseLimit = 9999999999", true).failed);
 	expect("gold past an int", failsWith(activity + "\n\tTeam1Funds = 1e12", "out of bounds"));
+	// A layer left over from a refused rebuild must not stand in for the next one's, which has its own size.
+	const std::string layerPath = g_PresetMan.GetFullModulePath(c_UserScriptedSavesModuleName) + "/Save Security Check.png";
+	ContentFile::ManuallyLoadDataPNG(layerPath, SDL_CreateSurface(4, 4, SDL_PIXELFORMAT_INDEX8));
+	ContentFile::ManuallyLoadDataPNG(layerPath, SDL_CreateSurface(8, 8, SDL_PIXELFORMAT_INDEX8));
+	BITMAP* layer = ContentFile(layerPath.c_str()).GetAsBitmap();
+	expect("stale layer", layer && layer->w == 8);
 	expect("huge degree offset", failsWith(human + "\n\tHead = Attachable\n\t\tCopyOf = Null Attachable\n\t\tInheritedRotAngleDegOffset = 1e20", "out of bounds"));
 	expect("not a number", failsWith(pixel + "\n\tPosition = Vector\n\t\tX = nan\n\t\tY = 0", "umber"));
 	expect("custom number", failsWith(pixel + "\n\tAddCustomValue = NumberValue\n\t\tk = 1e999", "too big"));

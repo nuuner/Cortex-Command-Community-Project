@@ -212,6 +212,9 @@ void ContentFile::ReadAndStoreBMPFileInfo(FILE* imageFile) {
 }
 
 void ContentFile::ManuallyLoadDataPNG(const std::string& filePath, SDL_Surface* surface) {
+	if (SDL_Surface* unusedSurface = s_MemoryPNGs[filePath]) {
+		SDL_DestroySurface(unusedSurface);
+	}
 	s_MemoryPNGs[filePath] = surface;
 
 	int bitDepth = SDL_GetPixelFormatDetails(surface->format)->bits_per_pixel;
@@ -224,7 +227,9 @@ void ContentFile::ManuallyLoadDataPNG(const std::string& filePath, SDL_Surface* 
 		       surface->w * SDL_BYTESPERPIXEL(surface->format));
 	}
 
-	s_LoadedBitmaps[BitDepths::Eight].try_emplace(filePath, bitmap);
+	// One left by a refused rebuild would otherwise stand in for this one, at its own size.
+	// shortcut: the old bitmap leaks, since a layer made from it may still be in use; fine while that only happens after a refused rebuild.
+	s_LoadedBitmaps[BitDepths::Eight].insert_or_assign(filePath, bitmap);
 }
 
 void ContentFile::ReloadAllBitmaps() {
