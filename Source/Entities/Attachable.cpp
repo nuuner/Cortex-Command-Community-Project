@@ -64,7 +64,10 @@ void Attachable::Clear() {
 }
 
 int Attachable::Create() {
-	MOSRotating::Create();
+	// One that failed can lack its AtomGroup, which attaching it uses.
+	if (MOSRotating::Create() < 0) {
+		return -1;
+	}
 
 	m_AtomSubgroupID = GetUniqueID();
 
