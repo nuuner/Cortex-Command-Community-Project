@@ -210,6 +210,9 @@ def main():
                 failed = True
             elif options.real_time or options.windowed:
                 print("\n".join(report_lines(name, last_game, options.spike)))
+            if "was too long to send" in last_game:
+                print(f"The {name} had a message that was too long to send.")
+                failed = True
             # The game keeps every datagram within what a connection is sure to carry.
             if "Lockstep: ran " in last_game:
                 sizes = re.findall(r"Lockstep: largest datagram sent (\d+) bytes, (\d+) messages split\.", last_game)
