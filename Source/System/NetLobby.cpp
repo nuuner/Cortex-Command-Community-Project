@@ -161,8 +161,10 @@ namespace {
 		// A whole message that started like a piece would be taken for one.
 		RTEAssert(!text.starts_with(NetFragments::c_PieceMark), "A lobby message starts like a piece of a split one.");
 		std::vector<std::string> pieces = NetFragments::Split(text, NetFragments::NextMessageID());
-		if (pieces.empty()) {
-			g_ConsoleMan.PrintString("Lobby: datagram of " + std::to_string(text.size()) + " bytes");
+		static bool s_TooLongLogged = false;
+		if (pieces.empty() && !s_TooLongLogged) {
+			s_TooLongLogged = true;
+			g_ConsoleMan.PrintString("Lobby: a message of " + std::to_string(text.size()) + " bytes is too long to send.");
 		}
 		static bool s_SplitLogged = false;
 		if (pieces.size() > 1 && !s_SplitLogged) {
@@ -170,10 +172,6 @@ namespace {
 			g_ConsoleMan.PrintString("Lobby: a message of " + std::to_string(text.size()) + " bytes went out in " + std::to_string(pieces.size()) + " pieces.");
 		}
 		for (const std::string& piece: pieces) {
-			if (piece.size() > NetFragments::c_MaxDatagramSize) {
-				g_ConsoleMan.PrintString("Lobby: datagram of " + std::to_string(piece.size()) + " bytes");
-				continue;
-			}
 			if (to) {
 				sendto(s_GameSocket, piece.data(), piece.size(), 0, reinterpret_cast<const sockaddr*>(to), sizeof(*to));
 			} else {
@@ -184,6 +182,10 @@ namespace {
 
 	/// Takes a datagram that arrived on the game socket and gives the whole message once it is there.
 	std::optional<std::string> TakeFromGameSocket(std::string_view datagram, const sockaddr_in& sender) {
+		// A whole datagram needs no joining, and from a new address it must not take over the slot of the one gathering pieces.
+		if (!datagram.starts_with(NetFragments::c_PieceMark)) {
+			return std::string(datagram);
+		}
 		bool fromPeer = NetLobby::IsJoined() || (NetLobby::HasPeer() && sender.sin_addr.s_addr == s_PeerAddress.sin_addr.s_addr && sender.sin_port == s_PeerAddress.sin_port);
 		PieceSource& source = fromPeer ? s_PeerPieces : s_StrangerPieces;
 		if (!source.HasFrom || source.From.sin_addr.s_addr != sender.sin_addr.s_addr || source.From.sin_port != sender.sin_port) {

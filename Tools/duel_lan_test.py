@@ -243,9 +243,11 @@ def verify(run, role, long_agreement=False):
             assert checks[label][field] == value, (role, label, field, checks[label], value)
 
     console = (run / "LogConsole.txt").read_text(errors="replace")
-    assert "Lobby: datagram of" not in console, (role, console[-3500:])
+    assert "is too long to send" not in console, (role, console[-3500:])
     if long_agreement:
-        assert "Lobby: a message of" in console, (role, console[-3500:])
+        # Unpadded lobby messages may be split too, so it is the longest one that has to be the long agreement.
+        sizes = [int(n) for n in re.findall(r"Lobby: a message of (\d+) bytes went out in \d+ pieces\.", console)]
+        assert sizes and max(sizes) > 3000, (role, sizes, console[-3500:])
     assert console.count("PRINT: Fresh Duel with opposing soldiers and custom controls") == 3, console[-3500:]
     hashes = re.findall(r"ran (\d+) updates, (\d+) state hashes matched", log)
     assert len(hashes) == 3 and all(int(count) > 0 for _, count in hashes), hashes
