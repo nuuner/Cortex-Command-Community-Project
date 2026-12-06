@@ -3,6 +3,7 @@
 
 Run from the worktree with python3 Tools/duel_lan_test.py --exe build/CortexCommand.
 Pass --output PATH to keep isolated settings, console logs and screenshots.
+Pass --online list|code|relay to play through a local lobby server instead of the LAN.
 """
 
 import argparse
@@ -228,7 +229,7 @@ def stage(root, run, script):
     (run / "steps").write_text(script)
 
 
-def verify(run, role, long_agreement=False):
+def verify(run, role, long_agreement=False, online=None):
     log = (run / "process.log").read_text(errors="replace")
     checks = {}
     for line in log.splitlines():
@@ -236,7 +237,8 @@ def verify(run, role, long_agreement=False):
             _, label, *fields = line.split("\t")
             checks[label] = dict(zip(
                 ("hosting", "joined", "peer", "scene", "team1", "team2", "ready",
-                 "controls", "active", "overlay", "ending", "fire"), fields, strict=True))
+                 "controls", "active", "overlay", "ending", "fire",
+                 "online", "relayed", "code", "server"), fields, strict=True))
 
     def check(label, **expected):
         for field, value in expected.items():
@@ -281,18 +283,53 @@ def verify(run, role, long_agreement=False):
         assert checks["joined"]["scene"] != checks["changed"]["scene"]
         assert "PAUSED" in checks["paused"]["overlay"] and "PAUSED" in checks["paused2"]["overlay"]
         check("rematch", active="1", fire="17")
-        check("disconnected", active="0", joined="0")
+        # Online the joiner keeps asking the server for the host's lobby after the game, as it might open again.
+        check("disconnected", active="0", peer="0", **({} if online else {"joined": "0"}))
         assert checks["disconnected"]["ending"] in ("Lost the connection to Testhost.", "Testhost left the game.")
+    # In the lobby before and after each match: online and relayed as the mode says, and the server answering.
+    lobby = ("changed", "returned", "won") if role == "host" else ("joined", "changed", "returned")
+    for label in lobby:
+        check(label, online="1" if online else "0", relayed="1" if online == "relay" else "0", server="")
+    if role == "host":
+        # The rematches reopen the lobby under the code it had.
+        code = checks["changed"]["code"]
+        assert len(code) == (6 if online else 0), checks["changed"]
+        check("returned", code=code)
+        check("won", code=code)
     print(f"{role} passed three matches with {hashes} (updates, matched hashes)")
 
 
-def test(exe, output, long_agreement=False):
+def start_lobby_server(output):
+    """Builds and starts the lobby server on a free local port; returns the process and its address."""
+    server_dir = Path("Tools/lobby_server")
+    subprocess.run(["cargo", "build", "--release"], cwd=server_dir, check=True)
+    # Its output goes to a file, which never fills up the way an unread pipe would.
+    log_path = output / "lobby_server.log"
+    with log_path.open("w") as log:
+        server = subprocess.Popen([server_dir / "target/release/lobby_server", "--bind", "127.0.0.1:0"], stdout=log, stderr=subprocess.STDOUT)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and server.poll() is None:
+        first = log_path.read_text().partition("\n")
+        if first[1]:
+            match = re.fullmatch(r"listening on (127\.0\.0\.1:\d+)", first[0])
+            if not match:
+                break
+            return server, match[1]
+        time.sleep(0.05)
+    server.kill()
+    raise RuntimeError("The lobby server didn't start: " + log_path.read_text())
+
+
+def test(exe, output, long_agreement=False, online=None):
     root = Path.cwd()
     processes = []
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as discovery:
         discovery.bind(("127.0.0.1", 0))
         port = str(discovery.getsockname()[1])
+    server = None
     try:
+        if online:
+            server, server_address = start_lobby_server(output)
         for role, script in (("host", HOST), ("join", JOINER)):
             run = output / role
             run.mkdir()
@@ -300,6 +337,16 @@ def test(exe, output, long_agreement=False):
             env = dict(os.environ, CCCP_UI_SCRIPT=str(run / "steps"), CCCP_NET_NAME="Test" + role,
                        SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT="0xFFFF/0xFFFF",
                        CCCP_LAN_TEST_PORT=port, CCCP_SETTINGSPATH=str(run / "Userdata/Settings.ini"))
+            if online:
+                # The game is found through the server alone, not the broadcast shortcut.
+                del env["CCCP_LAN_TEST_PORT"]
+                env.update(CCCP_LOBBY_SERVER=server_address, CCCP_NET_TEST_CODE_FILE=str(output / "CODE"))
+                if role == "host":
+                    env["CCCP_NET_TEST_HOST_REACH"] = "private" if online == "code" else "online"
+                else:
+                    env["CCCP_NET_TEST_JOIN"] = "code" if online == "code" else "list"
+                if online == "relay":
+                    env["CCCP_NET_FORCE_RELAY"] = "1"
             if long_agreement:
                 env["CCCP_NET_AGREEMENT_PAD"] = "3000"
             with (run / "process.log").open("w") as log:
@@ -318,9 +365,9 @@ def test(exe, output, long_agreement=False):
             if proc.wait(timeout=max(1, deadline - time.monotonic())):
                 raise RuntimeError("Game exited with an error")
         for role in ("host", "join"):
-            verify(output / role, role, long_agreement)
+            verify(output / role, role, long_agreement, online)
     finally:
-        for proc in processes:
+        for proc in processes + ([server] if server else []):
             if proc.poll() is None:
                 proc.kill()
             proc.wait()
@@ -331,8 +378,10 @@ if __name__ == "__main__":
     parser.add_argument("--exe", type=Path, default=Path("build/CortexCommand"))
     parser.add_argument("--output", type=Path)
     parser.add_argument("--long-agreement", action="store_true", help="pad the agreement text so lobby messages need splitting")
+    parser.add_argument("--online", choices=("list", "code", "relay"),
+                        help="play through a local lobby server: join from its list, by the code, or with the relay forced")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as scratch:
         output = (args.output or Path(scratch)).resolve()
         output.mkdir(parents=True, exist_ok=True)
-        test(args.exe.resolve(), output, args.long_agreement)
+        test(args.exe.resolve(), output, args.long_agreement, args.online)
