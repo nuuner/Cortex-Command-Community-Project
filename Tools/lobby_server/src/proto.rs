@@ -32,8 +32,9 @@ pub enum Request {
         code: String,
         lan: SocketAddrV4,
     },
+    /// `key` is the private key from this machine's own `peer` notice.
     Relay {
-        token: String,
+        key: String,
     },
 }
 
@@ -58,6 +59,8 @@ pub enum Reply {
     },
     Peer {
         token: String,
+        /// Private to the recipient: proves a `relay` comes from the machine the notice went to.
+        key: String,
         public: SocketAddrV4,
         lan: SocketAddrV4,
         name: String,
@@ -90,10 +93,11 @@ impl Reply {
             }
             Reply::Peer {
                 token,
+                key,
                 public,
                 lan,
                 name,
-            } => format!("CCO1 peer\n{token}\n{public}\n{lan}\n{name}"),
+            } => format!("CCO1 peer\n{token}\n{key}\n{public}\n{lan}\n{name}"),
             Reply::NoGame(c) => format!("CCO1 nogame\n{c}"),
             Reply::Full(c) => format!("CCO1 full\n{c}"),
             Reply::RelayAsked(t) => format!("CCO1 relayasked\n{t}"),
@@ -184,9 +188,7 @@ pub fn parse(datagram: &[u8]) -> Option<Request> {
             code: code(c)?,
             lan: addr(lan)?,
         }),
-        ("relay", [token]) => Some(Request::Relay {
-            token: hex16(token)?,
-        }),
+        ("relay", [key]) => Some(Request::Relay { key: hex16(key)? }),
         _ => None,
     }
 }
@@ -314,7 +316,7 @@ mod tests {
             _ => panic!(),
         }
         match parse(format!("CCO1 relay\n{SECRET}  ").as_bytes()) {
-            Some(Request::Relay { token }) => assert_eq!(token, SECRET),
+            Some(Request::Relay { key }) => assert_eq!(key, SECRET),
             _ => panic!(),
         }
     }
@@ -435,12 +437,13 @@ mod tests {
         assert_eq!(
             Reply::Peer {
                 token: SECRET.into(),
+                key: "fedcba9876543210".into(),
                 public: a,
                 lan: addr("10.0.0.2:6"),
                 name: "Bob".into()
             }
             .to_bytes(),
-            b"CCO1 peer\n0123456789abcdef\n1.2.3.4:5\n10.0.0.2:6\nBob"
+            b"CCO1 peer\n0123456789abcdef\nfedcba9876543210\n1.2.3.4:5\n10.0.0.2:6\nBob"
         );
         assert_eq!(
             Reply::NoGame("K7M2QX".into()).to_bytes(),
