@@ -25,12 +25,13 @@ Build with `cargo build --release --locked`, copy `target/release/lobby_server` 
 
 ## Run on Fly
 
+    cd Tools/lobby_server
     fly launch --no-deploy --copy-config
     fly ips allocate-v4
     fly scale count 1
     fly deploy
 
-Set `app` in `fly.toml` first. UDP on Fly needs a dedicated IPv4 address (about $2/month), and the
+Run them from `Tools/lobby_server` (the Dockerfile and `fly.toml` are there). Set `app` in `fly.toml` (or pass `--name` to `fly launch`) before launching. UDP on Fly needs a dedicated IPv4 address (about $2/month), and the
 smallest machine (`shared-cpu-1x`, 256 MB) is about $2/month.
 
 It must be exactly one always-running machine: games and codes live in that machine's memory, so a

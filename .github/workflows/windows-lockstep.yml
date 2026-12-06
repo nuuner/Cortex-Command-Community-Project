@@ -93,6 +93,7 @@ jobs:
 
   lobby-server:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: Tools/lobby_server

@@ -49,7 +49,10 @@ def stun_address(sock):
     except socket.gaierror:
         return None
     txid = os.urandom(12)
-    sock.sendto(struct.pack(">HHI", 0x0001, 0, COOKIE) + txid, stun)
+    try:
+        sock.sendto(struct.pack(">HHI", 0x0001, 0, COOKIE) + txid, stun)
+    except OSError:
+        return None
     sock.settimeout(TIMEOUT)
     while True:
         try:
@@ -113,4 +116,7 @@ def main():
         join_test(a, server, local_ip(server))
 
 
-main()
+try:
+    main()
+except (OSError, OverflowError) as e:
+    fail(f"probe failed: {e}")
