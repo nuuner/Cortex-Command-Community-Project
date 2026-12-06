@@ -36,6 +36,10 @@ namespace RTE {
 		/// @return Whether all the cases passed.
 		static bool CheckControlSchemeFields();
 
+		/// Checks that messages over the datagram size split into pieces that join back, and that pieces from the other machine can't break the joining.
+		/// @return Whether all cases passed.
+		static bool CheckFragments();
+
 		/// Checks that input lines from the other machine with huge or non-number mouse values change nothing.
 		/// @return Whether every case passed.
 		static bool CheckInputLines();

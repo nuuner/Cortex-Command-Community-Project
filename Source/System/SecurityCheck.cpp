@@ -6,6 +6,7 @@
 #include "ContentFile.h"
 #include "InputRecorder.h"
 #include "InputScheme.h"
+#include "NetFragments.h"
 #include "UInputMan.h"
 #include "LuaMan.h"
 #include "MovableObject.h"
@@ -25,6 +26,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <vector>
 
 using namespace RTE;
 
@@ -377,16 +379,78 @@ bool SecurityCheck::CheckLockDown() {
 	return allPassed;
 }
 
+bool SecurityCheck::CheckFragments() {
+	bool allPassed = true;
+	auto expect = [&allPassed](std::string_view name, bool passed) {
+		if (!passed) {
+			std::cerr << "Security check failed: " << name << std::endl;
+			allPassed = false;
+		}
+	};
+	using namespace NetFragments;
+	std::vector<std::string> fits = Split(std::string(1200, 'x'), 1);
+	expect("fragments: 1200 bytes stay whole", fits.size() == 1 && fits[0] == std::string(1200, 'x'));
+	std::vector<std::string> two = Split(std::string(1201, 'x'), 1);
+	bool piecesFit = two.size() == 2;
+	for (const std::string& piece: two) {
+		piecesFit = piecesFit && piece.size() <= c_MaxDatagramSize && piece.starts_with(c_PieceMark);
+	}
+	expect("fragments: 1201 bytes make two pieces", piecesFit);
+
+	std::string big;
+	for (int i = 0; i < 9000; ++i) {
+		big += static_cast<char>(i % 256);
+	}
+	std::vector<std::string> pieces = Split(big, 5);
+	Joiner joiner;
+	int delivered = 0;
+	bool equal = true;
+	for (auto it = pieces.rbegin(); it != pieces.rend(); ++it) {
+		if (std::optional<std::string> whole = joiner.Take(*it)) {
+			++delivered;
+			equal = equal && *whole == big;
+		}
+	}
+	expect("fragments: reversed pieces come back once, equal", delivered == 1 && equal);
+	delivered = 0;
+	for (const std::string& piece: pieces) {
+		delivered += joiner.Take(piece).has_value();
+	}
+	expect("fragments: a delivered message is not delivered again", delivered == 0);
+
+	Joiner newer;
+	std::vector<std::string> seven = Split(big, 7);
+	std::vector<std::string> eight = Split(big, 8);
+	bool sevenDelivered = false;
+	sevenDelivered |= newer.Take(seven[0]).has_value();
+	sevenDelivered |= newer.Take(eight[0]).has_value();
+	for (size_t i = 1; i < seven.size(); ++i) {
+		sevenDelivered |= newer.Take(seven[i]).has_value();
+	}
+	expect("fragments: a newer id drops the older message", !sevenDelivered);
+
+	Joiner refuser;
+	for (const char* bad: {"F 1 0 0\nx", "F 1 16 16\nx", "F 1 0 17\nx", "F a b c\nx"}) {
+		expect(std::string("fragments: refuses ") + bad, !refuser.Take(bad).has_value());
+	}
+	expect("fragments: refuses a piece over 1200 bytes", !refuser.Take("F 1 0 2\n" + std::string(1300, 'x')).has_value());
+	std::optional<std::string> plain = refuser.Take("12 a\n");
+	expect("fragments: a datagram that is no piece passes", plain && *plain == "12 a\n");
+	expect("fragments: too long for the pieces gives nothing", Split(std::string(16 * 1200 + 1, 'x'), 1).empty());
+	return allPassed;
+}
+
 bool SecurityCheck::Run() {
 	// Every check runs, so that all failing cases are printed.
 	bool untrustedInputPassed = UntrustedInput::Check();
 	bool strictReadingPassed = CheckStrictReading();
 	bool rebuildPacketPassed = RebuildPacket::Check();
 	bool controlSchemePassed = CheckControlSchemeFields();
+	bool fragmentsPassed = CheckFragments();
 	bool inputLinesPassed = CheckInputLines();
 	bool literalParserPassed = CheckLiteralParser();
 	bool lockDownPassed = CheckLockDown();
-	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && inputLinesPassed && literalParserPassed && lockDownPassed;
+	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && fragmentsPassed && inputLinesPassed && literalParserPassed && lockDownPassed;
 	if (allPassed) {
 		std::cerr << "Security check passed." << std::endl;
 	}
