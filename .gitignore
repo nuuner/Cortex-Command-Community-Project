@@ -109,3 +109,6 @@ LogMultiplayerJoiner.txt
 Console.dump.log
 Console.input.log
 imgui.ini
+
+# Lobby server build output
+Tools/lobby_server/target/

@@ -1,0 +1,460 @@
+//! Wire messages. Every byte of a request is hostile: nothing here panics or indexes.
+use std::net::SocketAddrV4;
+
+pub const MAGIC: &[u8] = b"CCO1 ";
+pub const NAME_MAX: usize = 32;
+pub const TITLE_MAX: usize = 64;
+pub const VERSION_MAX: usize = 32;
+pub const CODE_ALPHABET: &str = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+pub const CODE_LEN: usize = 6;
+
+pub enum Request {
+    WhoAmI,
+    /// `secret` is `-` the first time, else 16 lowercase hex.
+    Host {
+        secret: String,
+        public: bool,
+        version: String,
+        name: String,
+        activity: String,
+        scene: String,
+        full: bool,
+        lan: SocketAddrV4,
+    },
+    Unhost {
+        secret: String,
+    },
+    List {
+        version: String,
+        page: u16,
+    },
+    Join {
+        code: String,
+        lan: SocketAddrV4,
+    },
+    Relay {
+        token: String,
+    },
+}
+
+pub struct GameLine {
+    pub code: String,
+    pub name: String,
+    pub activity: String,
+    pub scene: String,
+    pub full: bool,
+}
+
+pub enum Reply {
+    YouAre(SocketAddrV4),
+    Hosted {
+        code: String,
+        secret: String,
+    },
+    Games {
+        page: u16,
+        more: bool,
+        games: Vec<GameLine>,
+    },
+    Peer {
+        token: String,
+        public: SocketAddrV4,
+        lan: SocketAddrV4,
+        name: String,
+    },
+    NoGame(String),
+    Full(String),
+    RelayAsked(String),
+    Relayed(String),
+}
+
+impl Reply {
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let flag = |b: &bool| if *b { "1" } else { "0" };
+        let text = match self {
+            Reply::YouAre(a) => format!("CCO1 youare\n{a}"),
+            Reply::Hosted { code, secret } => format!("CCO1 hosted\n{code}\n{secret}"),
+            Reply::Games { page, more, games } => {
+                let mut s = format!("CCO1 games\n{page}\n{}", flag(more));
+                for g in games {
+                    s += &format!(
+                        "\n{}\n{}\n{}\n{}\n{}",
+                        g.code,
+                        g.name,
+                        g.activity,
+                        g.scene,
+                        flag(&g.full)
+                    );
+                }
+                s
+            }
+            Reply::Peer {
+                token,
+                public,
+                lan,
+                name,
+            } => format!("CCO1 peer\n{token}\n{public}\n{lan}\n{name}"),
+            Reply::NoGame(c) => format!("CCO1 nogame\n{c}"),
+            Reply::Full(c) => format!("CCO1 full\n{c}"),
+            Reply::RelayAsked(t) => format!("CCO1 relayasked\n{t}"),
+            Reply::Relayed(t) => format!("CCO1 relayed\n{t}"),
+        };
+        text.into_bytes()
+    }
+}
+
+/// Printable ASCII only, cut to max bytes.
+pub fn clean(text: &str, max: usize) -> String {
+    text.chars()
+        .filter(|c| (' '..='~').contains(c))
+        .take(max)
+        .collect()
+}
+
+fn hex16(s: &str) -> Option<String> {
+    (s.len() == 16 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        .then(|| s.to_string())
+}
+
+fn code(s: &str) -> Option<String> {
+    let up = s.to_ascii_uppercase();
+    (up.len() == CODE_LEN && up.chars().all(|c| CODE_ALPHABET.contains(c))).then_some(up)
+}
+
+fn addr(s: &str) -> Option<SocketAddrV4> {
+    s.parse::<SocketAddrV4>().ok().filter(|a| a.port() != 0)
+}
+
+fn flag(s: &str) -> Option<bool> {
+    match s {
+        "0" => Some(false),
+        "1" => Some(true),
+        _ => None,
+    }
+}
+
+fn version(s: &str) -> Option<String> {
+    Some(clean(s, VERSION_MAX)).filter(|v| !v.is_empty())
+}
+
+/// None for anything that isn't a well-formed request.
+pub fn parse(datagram: &[u8]) -> Option<Request> {
+    if !datagram.starts_with(MAGIC) || !datagram.is_ascii() {
+        return None;
+    }
+    let text = std::str::from_utf8(datagram).ok()?.trim_end_matches(' ');
+    let mut lines = text.get(MAGIC.len()..)?.split('\n');
+    let verb = lines.next()?;
+    let f: Vec<&str> = lines.collect();
+    match (verb, f.as_slice()) {
+        ("whoami", []) => Some(Request::WhoAmI),
+        ("host", [secret, vis, ver, name, activity, scene, full, lan]) => Some(Request::Host {
+            secret: if *secret == "-" {
+                "-".to_string()
+            } else {
+                hex16(secret)?
+            },
+            public: match *vis {
+                "public" => true,
+                "private" => false,
+                _ => return None,
+            },
+            version: version(ver)?,
+            name: clean(name, NAME_MAX),
+            activity: clean(activity, TITLE_MAX),
+            scene: clean(scene, TITLE_MAX),
+            full: flag(full)?,
+            lan: addr(lan)?,
+        }),
+        ("unhost", [secret]) => Some(Request::Unhost {
+            secret: hex16(secret)?,
+        }),
+        ("list", [ver, page]) => {
+            if page.is_empty() || !page.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            Some(Request::List {
+                version: version(ver)?,
+                page: page.parse().ok()?,
+            })
+        }
+        ("join", [c, lan]) => Some(Request::Join {
+            code: code(c)?,
+            lan: addr(lan)?,
+        }),
+        ("relay", [token]) => Some(Request::Relay {
+            token: hex16(token)?,
+        }),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_host() {
+        let r =
+            parse(b"CCO1 host\n-\npublic\n12\nDomen\nDuel\nKetanot Hills\n0\n192.168.1.5:5000   ");
+        assert!(matches!(
+            r,
+            Some(Request::Host {
+                public: true,
+                full: false,
+                ..
+            })
+        ));
+    }
+    #[test]
+    fn rejects_garbage() {
+        for bad in [
+            &b""[..],
+            b"CCO1",
+            b"CCO1 ",
+            b"CCO1 host",
+            b"CCO1 host\n-\nmaybe\n12\nn\na\ns\n0\n1.2.3.4:5",
+            b"CCO1 host\n-\npublic\n12\nn\na\ns\n0\nnot-an-address",
+            b"CCO1 list\n12\n-1",
+            b"CCO1 list\n12\n70000",
+            b"hello",
+            b"12 a\n",
+            b"CCO1 join\nABC\n1.2.3.4:5",
+            &[0xff, 0xfe, 0x00][..],
+        ] {
+            assert!(parse(bad).is_none(), "{:?}", bad);
+        }
+    }
+    #[test]
+    fn cleans_text() {
+        assert_eq!(clean("a\u{7}b\u{e9}c", 32), "abc");
+        assert_eq!(clean(&"x".repeat(40), 32).len(), 32);
+    }
+    #[test]
+    fn host_fields_are_cleaned_and_cut() {
+        let long = "N".repeat(100);
+        let d = format!("CCO1 host\n-\nprivate\n12\n{long}\nA\nS\n1\n10.0.0.2:1");
+        match parse(d.as_bytes()) {
+            Some(Request::Host { name, .. }) => assert_eq!(name.len(), 32),
+            _ => panic!(),
+        }
+    }
+    #[test]
+    fn code_must_be_six_from_the_alphabet() {
+        assert!(parse(b"CCO1 join\nK7M2QX\n10.0.0.2:1").is_some());
+        assert!(parse(b"CCO1 join\nk7m2qx\n10.0.0.2:1").is_some()); // taken in any case, stored upper
+        assert!(parse(b"CCO1 join\nK7M2Q0\n10.0.0.2:1").is_none()); // 0 isn't in the alphabet
+    }
+    #[test]
+    fn replies_round_trip_as_text() {
+        let b = Reply::Hosted {
+            code: "K7M2QX".into(),
+            secret: "0123456789abcdef".into(),
+        }
+        .to_bytes();
+        assert_eq!(b, b"CCO1 hosted\nK7M2QX\n0123456789abcdef");
+    }
+
+    // Additional cases.
+    const SECRET: &str = "0123456789abcdef";
+    fn addr(s: &str) -> SocketAddrV4 {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn parses_each_request_kind() {
+        assert!(matches!(parse(b"CCO1 whoami"), Some(Request::WhoAmI)));
+        assert!(matches!(parse(b"CCO1 whoami   "), Some(Request::WhoAmI)));
+        let h = parse(
+            format!("CCO1 host\n{SECRET}\nprivate\nv1\nBob\nDuel\nHills\n1\n10.0.0.2:77")
+                .as_bytes(),
+        );
+        match h {
+            Some(Request::Host {
+                secret,
+                public,
+                version,
+                name,
+                activity,
+                scene,
+                full,
+                lan,
+            }) => {
+                assert_eq!(secret, SECRET);
+                assert!(!public && full);
+                assert_eq!(
+                    (
+                        version.as_str(),
+                        name.as_str(),
+                        activity.as_str(),
+                        scene.as_str()
+                    ),
+                    ("v1", "Bob", "Duel", "Hills")
+                );
+                assert_eq!(lan, addr("10.0.0.2:77"));
+            }
+            _ => panic!(),
+        }
+        match parse(format!("CCO1 unhost\n{SECRET}").as_bytes()) {
+            Some(Request::Unhost { secret }) => assert_eq!(secret, SECRET),
+            _ => panic!(),
+        }
+        match parse(b"CCO1 list\nv1\n65535 ") {
+            Some(Request::List { version, page }) => {
+                assert_eq!((version.as_str(), page), ("v1", 65535))
+            }
+            _ => panic!(),
+        }
+        match parse(b"CCO1 join\nk7m2qx\n10.0.0.2:1") {
+            Some(Request::Join { code, lan }) => {
+                assert_eq!((code.as_str(), lan), ("K7M2QX", addr("10.0.0.2:1")))
+            }
+            _ => panic!(),
+        }
+        match parse(format!("CCO1 relay\n{SECRET}  ").as_bytes()) {
+            Some(Request::Relay { token }) => assert_eq!(token, SECRET),
+            _ => panic!(),
+        }
+    }
+    #[test]
+    fn first_host_secret_is_a_dash_and_empty_text_fields_are_allowed() {
+        match parse(b"CCO1 host\n-\npublic\nv\n\n\n\n0\n1.2.3.4:5") {
+            Some(Request::Host {
+                secret,
+                name,
+                activity,
+                scene,
+                ..
+            }) => {
+                assert_eq!(secret, "-");
+                assert!(name.is_empty() && activity.is_empty() && scene.is_empty());
+            }
+            _ => panic!(),
+        }
+    }
+    #[test]
+    fn rejects_wrong_line_counts() {
+        for bad in [
+            &b"CCO1 whoami\nx"[..],
+            b"CCO1 whoami\n",
+            b"CCO1 unhost",
+            b"CCO1 unhost\n0123456789abcdef\nextra",
+            b"CCO1 list\nv1",
+            b"CCO1 list\nv1\n0\n0",
+            b"CCO1 join\nK7M2QX",
+            b"CCO1 relay",
+            b"CCO1 host\n-\npublic\nv\nn\na\ns\n0",
+            b"CCO1 host\n-\npublic\nv\nn\na\ns\n0\n1.2.3.4:5\nx",
+            b"CCO1 nonsense",
+            b"CCO1  whoami",
+            b"cco1 whoami",
+        ] {
+            assert!(parse(bad).is_none(), "{:?}", bad);
+        }
+    }
+    #[test]
+    fn rejects_bad_ports_secrets_and_versions() {
+        for bad in [
+            &b"CCO1 join\nK7M2QX\n1.2.3.4:0"[..],
+            b"CCO1 join\nK7M2QX\n1.2.3.4:65536",
+            b"CCO1 join\nK7M2QX\n1.2.3.4",
+            b"CCO1 join\nK7M2QX\n[::1]:5",
+            b"CCO1 unhost\n-",
+            b"CCO1 unhost\n0123456789ABCDEF",
+            b"CCO1 unhost\n0123456789abcde",
+            b"CCO1 relay\n0123456789abcdeg",
+            b"CCO1 list\n\n0",
+            b"CCO1 list\n\x07\n0",
+            b"CCO1 list\nv\n+1",
+            b"CCO1 list\nv\n",
+            b"CCO1 host\nxyz\npublic\nv\nn\na\ns\n0\n1.2.3.4:5",
+            b"CCO1 host\n-\npublic\n\nn\na\ns\n0\n1.2.3.4:5",
+            b"CCO1 host\n-\npublic\nv\nn\na\ns\n2\n1.2.3.4:5",
+            b"CCO1 host\n-\npublic\nv\nn\na\ns\n0\n1.2.3.4:0",
+        ] {
+            assert!(parse(bad).is_none(), "{:?}", bad);
+        }
+    }
+    #[test]
+    fn rejects_non_ascii_anywhere() {
+        assert!(
+            parse("CCO1 host\n-\npublic\nv\nDom\u{e9}n\na\ns\n0\n1.2.3.4:5".as_bytes()).is_none()
+        );
+        assert!(parse("CCO1 list\nv\u{e9}\n0".as_bytes()).is_none());
+        assert!(parse(b"CCO1 whoami\xff").is_none());
+    }
+    #[test]
+    fn long_version_is_cut() {
+        let d = format!("CCO1 list\n{}\n3", "v".repeat(100));
+        match parse(d.as_bytes()) {
+            Some(Request::List { version, .. }) => assert_eq!(version.len(), VERSION_MAX),
+            _ => panic!(),
+        }
+    }
+    #[test]
+    fn never_panics_on_any_prefix_or_byte() {
+        let d = b"CCO1 host\n-\npublic\n12\nDomen\nDuel\nHills\n0\n192.168.1.5:5000";
+        for i in 0..=d.len() {
+            let _ = parse(&d[..i]);
+        }
+        for b in 0..=255u8 {
+            let _ = parse(&[b'C', b'C', b'O', b'1', b' ', b]);
+        }
+    }
+    #[test]
+    fn every_reply_has_its_text() {
+        let a = addr("1.2.3.4:5");
+        assert_eq!(Reply::YouAre(a).to_bytes(), b"CCO1 youare\n1.2.3.4:5");
+        let g = |c: &str, full| GameLine {
+            code: c.into(),
+            name: "n".into(),
+            activity: "a".into(),
+            scene: "s".into(),
+            full,
+        };
+        assert_eq!(
+            Reply::Games {
+                page: 2,
+                more: true,
+                games: vec![g("AAAAAA", false), g("BBBBBB", true)]
+            }
+            .to_bytes(),
+            b"CCO1 games\n2\n1\nAAAAAA\nn\na\ns\n0\nBBBBBB\nn\na\ns\n1"
+        );
+        assert_eq!(
+            Reply::Games {
+                page: 0,
+                more: false,
+                games: vec![]
+            }
+            .to_bytes(),
+            b"CCO1 games\n0\n0"
+        );
+        assert_eq!(
+            Reply::Peer {
+                token: SECRET.into(),
+                public: a,
+                lan: addr("10.0.0.2:6"),
+                name: "Bob".into()
+            }
+            .to_bytes(),
+            b"CCO1 peer\n0123456789abcdef\n1.2.3.4:5\n10.0.0.2:6\nBob"
+        );
+        assert_eq!(
+            Reply::NoGame("K7M2QX".into()).to_bytes(),
+            b"CCO1 nogame\nK7M2QX"
+        );
+        assert_eq!(
+            Reply::Full("K7M2QX".into()).to_bytes(),
+            b"CCO1 full\nK7M2QX"
+        );
+        assert_eq!(
+            Reply::RelayAsked(SECRET.into()).to_bytes(),
+            b"CCO1 relayasked\n0123456789abcdef"
+        );
+        assert_eq!(
+            Reply::Relayed(SECRET.into()).to_bytes(),
+            b"CCO1 relayed\n0123456789abcdef"
+        );
+    }
+}
