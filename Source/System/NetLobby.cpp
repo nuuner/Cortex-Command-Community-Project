@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <map>
 #include <optional>
 #include <set>
@@ -163,6 +164,11 @@ namespace {
 		std::vector<std::string> pieces = NetFragments::Split(text, ++s_SentMessageID);
 		if (pieces.empty()) {
 			g_ConsoleMan.PrintString("Lobby: datagram of " + std::to_string(text.size()) + " bytes");
+		}
+		static bool s_SplitLogged = false;
+		if (pieces.size() > 1 && !s_SplitLogged) {
+			s_SplitLogged = true;
+			g_ConsoleMan.PrintString("Lobby: a message of " + std::to_string(text.size()) + " bytes went out in " + std::to_string(pieces.size()) + " pieces.");
 		}
 		for (const std::string& piece: pieces) {
 			if (piece.size() > NetFragments::c_MaxDatagramSize) {

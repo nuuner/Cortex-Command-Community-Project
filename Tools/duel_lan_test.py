@@ -228,7 +228,7 @@ def stage(root, run, script):
     (run / "steps").write_text(script)
 
 
-def verify(run, role):
+def verify(run, role, long_agreement=False):
     log = (run / "process.log").read_text(errors="replace")
     checks = {}
     for line in log.splitlines():
@@ -244,6 +244,8 @@ def verify(run, role):
 
     console = (run / "LogConsole.txt").read_text(errors="replace")
     assert "Lobby: datagram of" not in console, (role, console[-3500:])
+    if long_agreement:
+        assert "Lobby: a message of" in console, (role, console[-3500:])
     assert console.count("PRINT: Fresh Duel with opposing soldiers and custom controls") == 3, console[-3500:]
     hashes = re.findall(r"ran (\d+) updates, (\d+) state hashes matched", log)
     assert len(hashes) == 3 and all(int(count) > 0 for _, count in hashes), hashes
@@ -314,7 +316,7 @@ def test(exe, output, long_agreement=False):
             if proc.wait(timeout=max(1, deadline - time.monotonic())):
                 raise RuntimeError("Game exited with an error")
         for role in ("host", "join"):
-            verify(output / role, role)
+            verify(output / role, role, long_agreement)
     finally:
         for proc in processes:
             if proc.poll() is None:
