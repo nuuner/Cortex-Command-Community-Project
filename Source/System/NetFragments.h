@@ -1,6 +1,5 @@
 #pragma once
 
-#include <algorithm>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
@@ -41,7 +40,7 @@ namespace RTE {
 			return pieces;
 		}
 
-		/// Puts pieces back together. One message at a time: a piece with a newer id drops what was being gathered.
+		/// Puts pieces back together. One message at a time: a piece with a newer id (serial number order) drops what was being gathered; older pieces are dropped.
 		class Joiner {
 
 		public:
@@ -65,11 +64,14 @@ namespace RTE {
 				if (count == 0 || count > c_MaxPieces || index >= count || rest.empty()) {
 					return std::nullopt;
 				}
-				if (m_HasDelivered && id == m_DeliveredId) {
+				// Ids are serial numbers: older than the last one delivered or than the one being gathered is late and dropped.
+				if (m_HasDelivered && static_cast<int32_t>(id - m_DeliveredId) <= 0) {
+					return std::nullopt;
+				}
+				if (m_Count != 0 && static_cast<int32_t>(id - m_Id) < 0) {
 					return std::nullopt;
 				}
 				if (m_Count == 0 || id != m_Id) {
-					// A different id than the one being gathered, and than the last one delivered, is a newer message.
 					m_Id = id;
 					m_Count = count;
 					m_Have = 0;

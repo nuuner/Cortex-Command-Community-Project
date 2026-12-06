@@ -429,6 +429,35 @@ bool SecurityCheck::CheckFragments() {
 	}
 	expect("fragments: a newer id drops the older message", !sevenDelivered);
 
+	Joiner serial;
+	std::vector<std::string> older = Split(std::string(2000, 'x'), 7);
+	std::vector<std::string> newest = Split(std::string(2000, 'y'), 8);
+	std::vector<std::string> deliveredIds;
+	for (const std::string* piece: {&newest[0], &older[1], &newest[1]}) {
+		if (std::optional<std::string> whole = serial.Take(*piece)) {
+			deliveredIds.push_back(whole->substr(0, 1));
+		}
+	}
+	expect("fragments: an older piece does not drop the newer message", deliveredIds == std::vector<std::string>{"y"});
+	bool lateDelivered = false;
+	for (const std::string& piece: older) {
+		lateDelivered |= serial.Take(piece).has_value();
+	}
+	expect("fragments: a message older than the delivered one is dropped", !lateDelivered);
+
+	Joiner twice;
+	delivered = 0;
+	delivered += twice.Take(eight[0]).has_value();
+	delivered += twice.Take(eight[0]).has_value();
+	for (size_t i = 1; i < eight.size(); ++i) {
+		delivered += twice.Take(eight[i]).has_value();
+	}
+	expect("fragments: a duplicate piece gives nothing and the message completes once", delivered == 1);
+
+	Joiner limit;
+	expect("fragments: accepts a piece of 1200 bytes", limit.Take("F 1 0 1\n" + std::string(1200 - 8, 'x')).has_value());
+	expect("fragments: refuses a piece of 1201 bytes", !limit.Take("F 2 0 1\n" + std::string(1201 - 8, 'x')).has_value());
+
 	Joiner refuser;
 	for (const char* bad: {"F 1 0 0\nx", "F 1 16 16\nx", "F 1 0 17\nx", "F a b c\nx"}) {
 		expect(std::string("fragments: refuses ") + bad, !refuser.Take(bad).has_value());
