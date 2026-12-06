@@ -13,6 +13,7 @@ import signal
 import socket
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -320,6 +321,43 @@ def start_lobby_server(output):
     raise RuntimeError("The lobby server didn't start: " + log_path.read_text())
 
 
+def intrude(output, server_address, stop, result):
+    """A stranger joins the code before the joiner does, and asks for the relay once the joiner is in the lobby.
+    The host isn't to ask for it too, which would end the joiner's relay."""
+    server = server_address.rsplit(":", 1)
+    server = (server[0], int(server[1]))
+    # From the LAN address, so that the server's limits per address leave the joiner's sessions alone.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.connect(("192.0.2.1", 9))
+        own = probe.getsockname()[0]
+    code_file = output / "CODE"
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.bind((own, 0))
+        sock.settimeout(0.25)
+        while not stop.is_set() and not (code_file.exists() and len(code_file.read_text().strip()) == 6):
+            time.sleep(0.05)
+        key = None
+        while not stop.is_set() and not key:
+            sock.sendto(f"CCO1 join\n{code_file.read_text().strip()}\n{own}:{sock.getsockname()[1]}".encode().ljust(300), server)
+            try:
+                lines = sock.recv(2048).decode().split("\n")
+            except TimeoutError:
+                continue
+            key = lines[4] if lines[0] == "CCO1 peer" else None
+        joined_at = time.monotonic()
+        while not stop.is_set() and not (output / "JOINED.flag").exists():
+            time.sleep(0.05)
+        # The host forgets an introduction after 30 s, which would leave nothing to test.
+        result["asked_in_time"] = time.monotonic() - joined_at < 25
+        deadline = time.monotonic() + 4
+        while not stop.is_set() and time.monotonic() < deadline:
+            sock.sendto(f"CCO1 relay\n{key}".encode().ljust(64), server)
+            try:
+                result["relayed"] = result.get("relayed") or sock.recv(2048).startswith(b"CCO1 relayed")
+            except TimeoutError:
+                pass
+
+
 def test(exe, output, long_agreement=False, online=None):
     root = Path.cwd()
     processes = []
@@ -327,9 +365,12 @@ def test(exe, output, long_agreement=False, online=None):
         discovery.bind(("127.0.0.1", 0))
         port = str(discovery.getsockname()[1])
     server = None
+    stop, intruder = threading.Event(), {}
     try:
         if online:
             server, server_address = start_lobby_server(output)
+        if online == "relay":
+            threading.Thread(target=intrude, args=(output, server_address, stop, intruder), daemon=True).start()
         for role, script in (("host", HOST), ("join", JOINER)):
             run = output / role
             run.mkdir()
@@ -366,7 +407,11 @@ def test(exe, output, long_agreement=False, online=None):
                 raise RuntimeError("Game exited with an error")
         for role in ("host", "join"):
             verify(output / role, role, long_agreement, online)
+        if online == "relay":
+            assert intruder.get("asked_in_time") and not intruder.get("relayed"), intruder
+            print("the host asked no relay for a stranger while it had a peer")
     finally:
+        stop.set()
         for proc in processes + ([server] if server else []):
             if proc.poll() is None:
                 proc.kill()
