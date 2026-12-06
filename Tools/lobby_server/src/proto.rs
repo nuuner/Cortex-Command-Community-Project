@@ -122,6 +122,14 @@ pub fn clean(text: &str, max: usize) -> String {
     s[..s.len().min(max)].trim_end_matches(' ').to_string()
 }
 
+/// Player names: letters and digits only, cut to max.
+pub fn clean_name(text: &str, max: usize) -> String {
+    text.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .take(max)
+        .collect()
+}
+
 fn hex16(s: &str) -> Option<String> {
     (s.len() == 16 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
         .then(|| s.to_string())
@@ -174,7 +182,7 @@ pub fn parse(datagram: &[u8]) -> Option<Request> {
                 _ => return None,
             },
             version: version(ver)?,
-            name: clean(name, NAME_MAX),
+            name: clean_name(name, NAME_MAX),
             activity: clean(activity, TITLE_MAX),
             scene: clean(scene, TITLE_MAX),
             full: flag(full)?,
@@ -248,6 +256,14 @@ mod tests {
         let d = format!("CCO1 host\n-\nprivate\n12\n{long}\nA\nS\n1\n10.0.0.2:1");
         match parse(d.as_bytes()) {
             Some(Request::Host { name, .. }) => assert_eq!(name.len(), 32),
+            _ => panic!(),
+        }
+    }
+    #[test]
+    fn names_keep_letters_and_digits_only() {
+        let d = "CCO1 host\n-\nprivate\n12\nMr / Bl=ob!\nA\nS\n1\n10.0.0.2:1";
+        match parse(d.as_bytes()) {
+            Some(Request::Host { name, .. }) => assert_eq!(name, "MrBlob"),
             _ => panic!(),
         }
     }

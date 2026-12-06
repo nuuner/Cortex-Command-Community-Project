@@ -1,5 +1,5 @@
 //! Hosted games, join codes and the public list. No clock or socket in here.
-//! Every request costs O(log n) in the number of held games (list: O(listed games)).
+//! Every request costs O(log n) in the number of held games (list: O(page returned), at most MAX_LIST_PAGES pages).
 use crate::proto::{parse, GameLine, Reply, Request, CODE_ALPHABET, CODE_LEN, MAGIC};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -27,6 +27,12 @@ pub const MAX_RELAYS: usize = 200;
 pub const RELAY_SILENCE: Duration = Duration::from_secs(150);
 /// Per direction; the burst is one second's worth. Bounds what we spend on one pair.
 pub const RELAY_BYTES_PER_SEC: u64 = 1_000_000;
+/// Total over all relayed pairs; the burst is one second's worth. Bounds what the operator pays for egress.
+pub const RELAY_BYTES_PER_SEC_TOTAL: u64 = 2_000_000;
+/// The game client accepts at most this many games per list reply.
+pub const MAX_GAMES_PER_PAGE: usize = 40;
+/// Pages past this are empty (the client asks for 5), which keeps a `list` request cheap.
+pub const MAX_LIST_PAGES: u16 = 10;
 /// One IP can't take more than this many of a game's session slots.
 pub const MAX_GAME_SESSIONS_PER_IP: usize = 2;
 /// One IP can't hold more than this many introductions open, however many ports it uses.
@@ -120,7 +126,12 @@ pub struct State {
     relays_by_ip: HashMap<Ipv4Addr, usize>,
     /// Games held but no longer listed are capped at this many.
     held_cap: usize,
+    /// Bytes all relayed pairs together may still send, and when it was last refilled.
+    relay_total: (u64, Duration),
     log: Vec<String>,
+    /// Games `list` looked at, for the complexity test.
+    #[cfg(test)]
+    visited: std::cell::Cell<usize>,
 }
 
 fn short(a: Ipv4Addr) -> String {
@@ -144,6 +155,18 @@ fn send(out: &mut Out, to: SocketAddrV4, reply: Reply, budget: usize) {
 }
 
 /// A LAN address is kept only if it can't point us at someone else's machine.
+/// Credits only the time that bought whole bytes, so remainders add up; caps at one second's worth.
+fn refill(allowance: &mut u64, refilled: &mut Duration, now: Duration, rate: u64) {
+    let gained = now.saturating_sub(*refilled).as_micros() * u128::from(rate) / 1_000_000;
+    if u128::from(*allowance) + gained >= u128::from(rate) {
+        *allowance = rate;
+        *refilled = now;
+    } else {
+        *allowance += gained as u64;
+        *refilled += Duration::from_micros((gained * 1_000_000 / u128::from(rate)) as u64);
+    }
+}
+
 fn lan_or(lan: SocketAddrV4, from: SocketAddrV4) -> SocketAddrV4 {
     let ip = lan.ip();
     if ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip == from.ip() {
@@ -205,7 +228,10 @@ impl State {
             relay_expiry: BTreeSet::new(),
             relays_by_ip: HashMap::new(),
             held_cap: 10 * MAX_GAMES,
+            relay_total: (RELAY_BYTES_PER_SEC_TOTAL, Duration::ZERO),
             log: Vec::new(),
+            #[cfg(test)]
+            visited: std::cell::Cell::new(0),
         }
     }
 
@@ -802,20 +828,13 @@ impl State {
             return;
         };
         let old = std::mem::replace(&mut r.last_heard, now);
-        // Credit only the time that bought whole bytes, so remainders add up.
-        let elapsed = now.saturating_sub(r.refilled).as_micros();
-        let gained = elapsed * u128::from(RELAY_BYTES_PER_SEC) / 1_000_000;
-        if u128::from(r.allowance) + gained >= u128::from(RELAY_BYTES_PER_SEC) {
-            r.allowance = RELAY_BYTES_PER_SEC;
-            r.refilled = now;
-        } else {
-            r.allowance += gained as u64;
-            let used = gained * 1_000_000 / u128::from(RELAY_BYTES_PER_SEC);
-            r.refilled += Duration::from_micros(used as u64);
-        }
+        refill(&mut r.allowance, &mut r.refilled, now, RELAY_BYTES_PER_SEC);
+        let (total, total_at) = &mut self.relay_total;
+        refill(total, total_at, now, RELAY_BYTES_PER_SEC_TOTAL);
         let len = datagram.len() as u64;
-        if r.allowance >= len {
+        if r.allowance >= len && *total >= len {
             r.allowance -= len;
+            *total -= len;
             r.bytes += len;
             out.push((r.other, datagram.to_vec()));
         }
@@ -846,52 +865,58 @@ impl State {
             games: vec![],
         };
         let base = empty(page).to_bytes().len();
-        if base > budget {
+        // shortcut: pages past the cap are empty, so a request never walks far into a big list;
+        // no game costs less than 6 + CODE_LEN, so a smaller budget fits none
+        if base + 6 + CODE_LEN > budget || page >= MAX_LIST_PAGES {
             return empty(page);
         }
-        let v: Vec<&Game> = self
+        // Walk the list lazily and add up line lengths; only the returned page's games are cloned.
+        let mut it = self
             .listed_codes
             .iter()
             .filter_map(|c| self.games.get(self.codes.get(c)?))
+            .inspect(|_| {
+                #[cfg(test)]
+                self.visited.set(self.visited.get() + 1)
+            })
             .filter(|g| g.public && g.listed_until > now && g.version == version)
-            .collect();
-        let line = |g: &Game| GameLine {
-            code: g.code.clone(),
-            name: g.name.clone(),
-            activity: g.activity.clone(),
-            scene: g.scene.clone(),
-            full: g.full,
-        };
-        let mut i = 0;
+            .peekable();
         for p in 0..=page {
-            if i >= v.len() {
+            if it.peek().is_none() {
                 return empty(page);
             }
             let base = empty(p).to_bytes().len();
             let mut used = base;
             let mut games = Vec::new();
-            while let Some(g) = v.get(i) {
-                let one = Reply::Games {
-                    page: p,
-                    more: false,
-                    games: vec![line(g)],
-                };
-                let cost = one.to_bytes().len() - base;
+            let mut count = 0;
+            while count < MAX_GAMES_PER_PAGE {
+                let Some(&g) = it.peek() else { break };
+                // "\n" + code, name, activity, scene, flag: five newlines and one flag byte
+                let cost = 6 + g.code.len() + g.name.len() + g.activity.len() + g.scene.len();
                 if used + cost > budget {
-                    if games.is_empty() {
-                        i += 1; // can never fit, skip it
+                    if count == 0 {
+                        it.next(); // can never fit, skip it
                         continue;
                     }
                     break;
                 }
                 used += cost;
-                games.push(line(g));
-                i += 1;
+                count += 1;
+                if p == page {
+                    games.push(GameLine {
+                        code: g.code.clone(),
+                        name: g.name.clone(),
+                        activity: g.activity.clone(),
+                        scene: g.scene.clone(),
+                        full: g.full,
+                    });
+                }
+                it.next();
             }
             if p == page {
                 return Reply::Games {
                     page,
-                    more: i < v.len(),
+                    more: it.peek().is_some() && page + 1 < MAX_LIST_PAGES,
                     games,
                 };
             }
@@ -1084,6 +1109,85 @@ mod tests {
         all.dedup();
         assert_eq!(all.len(), 50);
         list(&mut s, Duration::ZERO, "12", 0, 1200);
+    }
+    #[test]
+    fn a_page_holds_at_most_forty_games_and_paging_reaches_all() {
+        let mut s = st();
+        for i in 0..100 {
+            host_raw(
+                &mut s,
+                Duration::ZERO,
+                &ip(i),
+                "-",
+                "10.0.0.2:5",
+                "public",
+                "12",
+            );
+        }
+        let mut all = vec![];
+        for p in 0..10 {
+            let l = list(&mut s, Duration::ZERO, "12", p, 1200);
+            let c = codes_of(&l);
+            assert!(c.len() <= MAX_GAMES_PER_PAGE);
+            all.extend(c);
+            assert_eq!(l[2] == "0", p == 2, "more is false only on the last page");
+            if l[2] == "0" {
+                break;
+            }
+        }
+        assert_eq!(all.len(), 100);
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), 100);
+    }
+    #[test]
+    fn list_cost_follows_the_page_not_the_list() {
+        let mut s = st();
+        for i in 0..2000 {
+            host(&mut s, Duration::ZERO, &ip(i), "-").unwrap();
+        }
+        for (page, size) in [(0u16, 1200usize), (0, 17), (0, 64), (9999, 1200), (1, 1200)] {
+            s.visited.set(0);
+            let l = list(&mut s, Duration::ZERO, "12", page, size);
+            let n = codes_of(&l).len();
+            assert!(
+                s.visited.get() <= (page as usize + 1) * (n.max(MAX_GAMES_PER_PAGE) + 1) + 3,
+                "page {page} size {size} visited {}",
+                s.visited.get()
+            );
+            if page == 0 {
+                assert!(
+                    s.visited.get() <= n + 3,
+                    "page 0 size {size} visited {}",
+                    s.visited.get()
+                );
+            }
+        }
+    }
+    #[test]
+    fn relay_total_bytes_are_capped_across_pairs() {
+        let mut s = st();
+        let pairs: Vec<String> = (0..3).map(|i| format!("2.2.2.{}:2000", i + 1)).collect();
+        for (i, j) in pairs.iter().enumerate() {
+            relayed_pair(&mut s, Duration::ZERO, &format!("1.1.1.{}:1000", i + 1), j);
+        }
+        let d = vec![b'x'; 1000];
+        let sent = |s: &mut State, now| {
+            pairs
+                .iter()
+                .map(|j| {
+                    (0..1000)
+                        .filter(|_| !s.handle(now, a(j), &d).is_empty())
+                        .count()
+                        * 1000
+                })
+                .sum::<usize>()
+        };
+        assert_eq!(
+            sent(&mut s, Duration::ZERO),
+            RELAY_BYTES_PER_SEC_TOTAL as usize
+        );
+        assert_eq!(sent(&mut s, S), RELAY_BYTES_PER_SEC_TOTAL as usize);
     }
     #[test]
     fn per_ip_limit() {
