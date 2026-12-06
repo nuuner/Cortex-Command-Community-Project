@@ -167,6 +167,20 @@ namespace RTE {
 		/// Gets what this machine's player plays a game with: the device of player 1's control scheme, as a few words to show.
 		static std::string GetOwnControlsName();
 
+		/// @return Whether the player has set a name for lobbies: PlayerNetworkName is neither empty nor "Dummy".
+		static bool HasPlayerName();
+
+		/// Gets the name this machine goes by in lobbies, with no line breaks and 32 characters at most.
+		/// @return CCCP_NET_NAME if set (for testing two games on one machine), else the set name, else the computer's name.
+		static std::string GetPlayerName();
+
+		/// Sets the player's name and saves settings.
+		/// @param name Cut down to printable ASCII, trimmed, 32 at most. If nothing is left the name stays as it is.
+		static void SetPlayerName(const std::string& name);
+
+		/// @return CCCP_LOBBY_SERVER if set and not empty, else the lobby server address setting.
+		static std::string GetServerAddressText();
+
 		/// Changes what this machine's player plays with to the next kind of device: keyboard, mouse and keyboard, or gamepad.
 		static void CycleOwnControls();
 		static int GetOwnDevice();

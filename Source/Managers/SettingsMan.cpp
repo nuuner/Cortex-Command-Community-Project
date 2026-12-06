@@ -47,6 +47,7 @@ void SettingsMan::Clear() {
 	m_NetworkServerAddress = "127.0.0.1:8000";
 	m_PlayerNetworkName = "Dummy";
 	m_NATServiceAddress = "127.0.0.1:61111";
+	m_LobbyServerAddress = ""; // The lobby server isn't deployed yet; empty turns online play off.
 	m_NATServerName = "DefaultServerName";
 	m_NATServerPassword = "DefaultServerPassword";
 	m_UseExperimentalMultiplayerSpeedBoosts = true;
@@ -174,6 +175,8 @@ int SettingsMan::ReadProperty(const std::string_view& propName, Reader& reader) 
 	MatchProperty("SmartBuyMenuNavigation", { reader >> m_EnableSmartBuyMenuNavigation; });
 	MatchProperty("ScrapCompactingHeight", { reader >> g_SceneMan.m_ScrapCompactingHeight; });
 	MatchProperty("AutomaticGoldDeposit", { reader >> m_AutomaticGoldDeposit; });
+	MatchProperty("PlayerNetworkName", { SetPlayerNetworkName(reader.ReadPropValue()); });
+	MatchProperty("LobbyServerAddress", { SetLobbyServerAddress(reader.ReadPropValue()); });
 	MatchProperty("ScreenShakeStrength", { reader >> g_CameraMan.m_ScreenShakeStrength; });
 	MatchProperty("ScreenShakeDecay", { reader >> g_CameraMan.m_ScreenShakeDecay; });
 	MatchProperty("MaxScreenShakeTime", { reader >> g_CameraMan.m_MaxScreenShakeTime; });
@@ -294,6 +297,10 @@ int SettingsMan::Save(Writer& writer) const {
 	writer.NewPropertyWithValue("SmartBuyMenuNavigation", m_EnableSmartBuyMenuNavigation);
 	writer.NewPropertyWithValue("ScrapCompactingHeight", g_SceneMan.m_ScrapCompactingHeight);
 	writer.NewPropertyWithValue("AutomaticGoldDeposit", m_AutomaticGoldDeposit);
+	writer.NewPropertyWithValue("PlayerNetworkName", m_PlayerNetworkName);
+	if (!m_LobbyServerAddress.empty()) {
+		writer.NewPropertyWithValue("LobbyServerAddress", m_LobbyServerAddress); // An empty value would read back as the next line.
+	}
 
 	writer.NewLine(false, 2);
 	writer.NewDivider(false);

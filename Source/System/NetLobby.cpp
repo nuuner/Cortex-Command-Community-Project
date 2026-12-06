@@ -63,17 +63,6 @@ namespace {
 	Clock::time_point s_PeerLastHeardFrom; //!< When the other machine was last heard from.
 	std::vector<Clock::time_point> s_GamesLastHeardFrom; //!< When each of the games on the network was last heard from.
 
-	std::string GetLocalName() {
-		// For trying things out with two games on one machine, which would both be called the same.
-		if (const char* testName = std::getenv("CCCP_NET_NAME")) {
-			return std::string(testName).substr(0, 32);
-		}
-		char name[256] = {};
-		gethostname(name, sizeof(name) - 1);
-		std::string localName(name);
-		return localName.substr(0, localName.find('.')).substr(0, 32);
-	}
-
 	std::vector<std::string> SplitLines(const std::string& text) {
 		std::vector<std::string> lines;
 		std::istringstream stream(text);
@@ -558,13 +547,13 @@ void NetLobby::Update() {
 		}
 		if (s_HasPeer && now - s_LastSend > c_SendInterval) {
 			s_LastSend = now;
-			std::string text = (s_Starting ? "L start\n" : "L lobby\n") + GetLocalName() + "\n" + s_Setup.ToText() + c_ControlSchemeMark + GetOwnControlSchemeText() + c_AgreementMark + GetAgreementText() + c_ExtrasMark + std::to_string(GetOwnDevice());
+			std::string text = (s_Starting ? "L start\n" : "L lobby\n") + GetPlayerName() + "\n" + s_Setup.ToText() + c_ControlSchemeMark + GetOwnControlSchemeText() + c_AgreementMark + GetAgreementText() + c_ExtrasMark + std::to_string(GetOwnDevice());
 			SendOnGameSocket(text, &s_PeerAddress);
 		}
 		if (now - s_LastAnnouncement > c_AnnounceInterval) {
 			s_LastAnnouncement = now;
 			// The names are cut to what listeners keep of them, which keeps an announcement far under the datagram limit.
-			Announce(std::string(c_AnnounceMark) + "\n" + std::to_string(s_GamePort) + "\n" + (s_HasPeer ? "1" : "0") + "\n" + GetLocalName().substr(0, 32) + "\n" + s_Setup.ActivityPreset.substr(s_Setup.ActivityPreset.find('/') + 1).substr(0, 64) + "\n" + s_Setup.ScenePreset.substr(s_Setup.ScenePreset.find('/') + 1).substr(0, 64));
+			Announce(std::string(c_AnnounceMark) + "\n" + std::to_string(s_GamePort) + "\n" + (s_HasPeer ? "1" : "0") + "\n" + GetPlayerName().substr(0, 32) + "\n" + s_Setup.ActivityPreset.substr(s_Setup.ActivityPreset.find('/') + 1).substr(0, 64) + "\n" + s_Setup.ScenePreset.substr(s_Setup.ScenePreset.find('/') + 1).substr(0, 64));
 		}
 	} else if (s_State == State::Joined) {
 		for (int received; (received = NetSocket::ReceiveNow(s_GameSocket, buffer, sizeof(buffer))) > 0;) {
@@ -586,7 +575,7 @@ void NetLobby::Update() {
 		}
 		if (now - s_LastSend > c_SendInterval) {
 			s_LastSend = now;
-			std::string text = "L join\n" + std::string(s_Ready ? "1" : "0") + "\n" + GetLocalName() + c_ControlSchemeMark + GetOwnControlSchemeText() + c_AgreementMark + GetAgreementText();
+			std::string text = "L join\n" + std::string(s_Ready ? "1" : "0") + "\n" + GetPlayerName() + c_ControlSchemeMark + GetOwnControlSchemeText() + c_AgreementMark + GetAgreementText();
 			text += c_ExtrasMark + std::to_string(GetOwnDevice()) + "\n" + std::to_string(s_RequestCount) + "\n" + s_Request + "\n" + (s_Ready ? s_ReadySetup : "");
 			SendOnGameSocket(text);
 		}
@@ -703,6 +692,49 @@ std::string NetLobby::GetDisagreement() {
 
 int NetLobby::GetOwnDevice() {
 	return s_LobbyControls ? s_LobbyControls->GetDevice() : g_UInputMan.GetControlScheme(Players::PlayerOne)->GetDevice();
+}
+
+bool NetLobby::HasPlayerName() {
+	const std::string& name = g_SettingsMan.GetPlayerNetworkName();
+	return !name.empty() && name != "Dummy";
+}
+
+std::string NetLobby::GetPlayerName() {
+	std::string name;
+	if (const char* testName = std::getenv("CCCP_NET_NAME")) {
+		name = testName; // For trying things out with two games on one machine, which would both be called the same.
+	} else if (HasPlayerName()) {
+		name = g_SettingsMan.GetPlayerNetworkName();
+	} else {
+		char host[256] = {};
+		gethostname(host, sizeof(host) - 1);
+		name = host;
+		name = name.substr(0, name.find('.'));
+	}
+	name.erase(std::remove_if(name.begin(), name.end(), [](char c) { return c == '\n' || c == '\r'; }), name.end()); // Names go into line-based messages.
+	return name.substr(0, 32);
+}
+
+void NetLobby::SetPlayerName(const std::string& name) {
+	std::string clean;
+	for (char c : name) {
+		if (c >= ' ' && c <= '~') {
+			clean += c;
+		}
+	}
+	size_t first = clean.find_first_not_of(' ');
+	if (first == std::string::npos) {
+		return;
+	}
+	clean = clean.substr(first, clean.find_last_not_of(' ') - first + 1).substr(0, 32);
+	clean.erase(clean.find_last_not_of(' ') + 1); // The cut can leave a space at the end.
+	g_SettingsMan.SetPlayerNetworkName(clean);
+	g_SettingsMan.UpdateSettingsFile();
+}
+
+std::string NetLobby::GetServerAddressText() {
+	const char* fromEnvironment = std::getenv("CCCP_LOBBY_SERVER");
+	return (fromEnvironment != nullptr && *fromEnvironment != '\0') ? std::string(fromEnvironment) : g_SettingsMan.GetLobbyServerAddress();
 }
 
 std::string NetLobby::GetOwnControlsName() {

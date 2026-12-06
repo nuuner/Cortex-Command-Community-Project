@@ -235,6 +235,14 @@ namespace RTE {
 		/// @param newValue New NAT punch-through server address to connect to.
 		void SetNATServiceAddress(const std::string& newAddress) { m_NATServiceAddress = newAddress.empty() ? "127.0.0.1:61111" : newAddress; }
 
+		/// Gets the lobby server address for online play.
+		/// @return "host:port"; empty turns online play off.
+		const std::string& GetLobbyServerAddress() const { return m_LobbyServerAddress; }
+
+		/// Sets the lobby server address for online play. Unlike the others, an empty address stays empty.
+		/// @param newAddress New "host:port", or empty to turn online play off.
+		void SetLobbyServerAddress(const std::string& newAddress) { m_LobbyServerAddress = newAddress; }
+
 		/// Gets the server name used when connecting via NAT punch-through service.
 		/// @return Name of the NAT punch-through server.
 		const std::string& GetNATServerName() { return m_NATServerName; }
@@ -391,6 +399,7 @@ namespace RTE {
 		std::string m_PlayerNetworkName; //!< Player name used in network multiplayer matches.
 		std::string m_NetworkServerAddress; //!< LAN server address to connect to.
 		std::string m_NATServiceAddress; //!< NAT punch-through server address.
+		std::string m_LobbyServerAddress; //!< Lobby server address for online play, empty for none.
 		std::string m_NATServerName; //!< Server name to use when connecting via NAT punch-through service.
 		std::string m_NATServerPassword; //!< Server password to use when connecting via NAT punch-through service.
 		bool m_UseExperimentalMultiplayerSpeedBoosts; //!< Turns on/off code changes from topkek that may speed up multiplayer.
