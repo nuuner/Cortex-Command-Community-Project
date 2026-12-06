@@ -156,6 +156,8 @@ fn lan_or(lan: SocketAddrV4, from: SocketAddrV4) -> SocketAddrV4 {
 /// Sends both `peer` notices or neither, so the two sides never disagree.
 fn introduce(s: &Session, budget: usize, out: &mut Out) -> bool {
     let to_joiner = Reply::Peer {
+        as_host: false,
+        code: s.code.clone(),
         token: s.token.clone(),
         key: s.joiner_key.clone(),
         public: s.host,
@@ -163,6 +165,8 @@ fn introduce(s: &Session, budget: usize, out: &mut Out) -> bool {
         name: s.host_name.clone(),
     };
     let to_host = Reply::Peer {
+        as_host: true,
+        code: s.code.clone(),
         token: s.token.clone(),
         key: s.host_key.clone(),
         public: s.joiner,
@@ -1315,11 +1319,11 @@ mod tests {
                 .unwrap()
                 .to_string()
         };
-        assert_eq!(field(0, 1), field(1, 1)); // one token for both
+        assert_eq!(field(0, 3), field(1, 3)); // one token for both
         Intro {
-            token: field(0, 1),
-            joiner_key: field(0, 2),
-            host_key: field(1, 2),
+            token: field(0, 3),
+            joiner_key: field(0, 4),
+            host_key: field(1, 4),
         }
     }
     /// Host at `h` (LAN 192.168.1.5:5000) and joiner at `j`.
@@ -1360,7 +1364,7 @@ mod tests {
         assert_eq!(
             o[0].1,
             format!(
-                "CCO1 peer\n{}\n{}\n1.1.1.1:1000\n192.168.1.5:5000\nBob",
+                "CCO1 peer\njoiner\n{code}\n{}\n{}\n1.1.1.1:1000\n192.168.1.5:5000\nBob",
                 i.token, i.joiner_key
             )
             .into_bytes()
@@ -1369,11 +1373,31 @@ mod tests {
         assert_eq!(
             o[1].1,
             format!(
-                "CCO1 peer\n{}\n{}\n2.2.2.2:2000\n192.168.1.6:6000\n-",
+                "CCO1 peer\nhost\n{code}\n{}\n{}\n2.2.2.2:2000\n192.168.1.6:6000\n-",
                 i.token, i.host_key
             )
             .into_bytes()
         );
+    }
+    #[test]
+    fn the_two_notices_name_roles_and_one_code() {
+        let mut s = st();
+        let code = host_at(&mut s, Duration::ZERO, "1.1.1.1:1000", "192.168.1.5:5000");
+        let o = s.handle(
+            S,
+            a("2.2.2.2:2000"),
+            &join_req(&code, "192.168.1.6:6000", 300),
+        );
+        let lines = |i: usize| {
+            String::from_utf8(o[i].1.clone())
+                .unwrap()
+                .split('\n')
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        let (j, h) = (lines(0), lines(1));
+        assert_eq!((j[1].as_str(), h[1].as_str()), ("joiner", "host"));
+        assert_eq!((&j[2], &h[2]), (&code, &code));
     }
     #[test]
     fn join_unknown_code_says_nogame() {

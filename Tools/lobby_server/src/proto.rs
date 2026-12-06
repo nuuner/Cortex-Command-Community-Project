@@ -58,6 +58,9 @@ pub enum Reply {
         games: Vec<GameLine>,
     },
     Peer {
+        /// True in the notice to the game's host, false in the one to the joiner.
+        as_host: bool,
+        code: String,
         token: String,
         /// Private to the recipient: proves a `relay` comes from the machine the notice went to.
         key: String,
@@ -92,12 +95,17 @@ impl Reply {
                 s
             }
             Reply::Peer {
+                as_host,
+                code,
                 token,
                 key,
                 public,
                 lan,
                 name,
-            } => format!("CCO1 peer\n{token}\n{key}\n{public}\n{lan}\n{name}"),
+            } => {
+                let role = if *as_host { "host" } else { "joiner" };
+                format!("CCO1 peer\n{role}\n{code}\n{token}\n{key}\n{public}\n{lan}\n{name}")
+            }
             Reply::NoGame(c) => format!("CCO1 nogame\n{c}"),
             Reply::Full(c) => format!("CCO1 full\n{c}"),
             Reply::RelayAsked(t) => format!("CCO1 relayasked\n{t}"),
@@ -436,6 +444,8 @@ mod tests {
         );
         assert_eq!(
             Reply::Peer {
+                as_host: false,
+                code: "K7M2QX".into(),
                 token: SECRET.into(),
                 key: "fedcba9876543210".into(),
                 public: a,
@@ -443,7 +453,7 @@ mod tests {
                 name: "Bob".into()
             }
             .to_bytes(),
-            b"CCO1 peer\n0123456789abcdef\nfedcba9876543210\n1.2.3.4:5\n10.0.0.2:6\nBob"
+            b"CCO1 peer\njoiner\nK7M2QX\n0123456789abcdef\nfedcba9876543210\n1.2.3.4:5\n10.0.0.2:6\nBob"
         );
         assert_eq!(
             Reply::NoGame("K7M2QX".into()).to_bytes(),
@@ -461,6 +471,24 @@ mod tests {
             Reply::Relayed(SECRET.into()).to_bytes(),
             b"CCO1 relayed\n0123456789abcdef"
         );
+    }
+    #[test]
+    fn worst_case_notices_fit_the_join_padding() {
+        let a: SocketAddrV4 = "255.255.255.255:65535".parse().unwrap();
+        let peer = |as_host| {
+            Reply::Peer {
+                as_host,
+                code: "ZZZZZZ".into(),
+                token: SECRET.into(),
+                key: SECRET.into(),
+                public: a,
+                lan: a,
+                name: "N".repeat(NAME_MAX),
+            }
+            .to_bytes()
+            .len()
+        };
+        assert!(peer(true) + peer(false) <= 300);
     }
     #[test]
     fn oversize_datagram_is_rejected() {
