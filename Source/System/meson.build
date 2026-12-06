@@ -22,6 +22,7 @@ sources += files(
 'DeterminismChecker.cpp',
 'InputRecorder.cpp',
 'NetLobby.cpp',
+'NetLobbyServer.cpp',
 'NetLockstep.cpp',
 'InstantAim.cpp',
 'PendingInput.cpp',

@@ -18,6 +18,8 @@
 #include "allegro.h"
 #include <SDL3/SDL.h>
 
+#include "NetLobbyServer.h"
+
 #include <bit>
 #include <cmath>
 #include <filesystem>
@@ -481,6 +483,85 @@ bool SecurityCheck::CheckFragments() {
 	return allPassed;
 }
 
+bool SecurityCheck::CheckLobbyServerMessages() {
+	bool allPassed = true;
+	auto expect = [&allPassed](std::string_view name, bool passed) {
+		if (!passed) {
+			std::cerr << "Security check failed: " << name << std::endl;
+			allPassed = false;
+		}
+	};
+	using namespace NetLobbyServer;
+	using Kind = Reply::Kind;
+	const std::string token = "0123456789abcdef";
+	const std::string key = "fedcba9876543210";
+	const std::string peerStart = "CCO1 peer\njoiner\nK7M2QX\n" + token + "\n" + key + "\n";
+	auto lanAddress = [] {
+		sockaddr_in lan{};
+		lan.sin_family = AF_INET;
+		lan.sin_port = htons(5000);
+		lan.sin_addr.s_addr = htonl(0xC0A80105);
+		return lan;
+	};
+
+	Reply hosted = Parse("CCO1 hosted\nK7M2QX\n" + token);
+	expect("lobby-server-messages: hosted", hosted.What == Kind::Hosted && hosted.Code == "K7M2QX" && hosted.Secret == token);
+	Reply peer = Parse(peerStart + "8.8.4.4:5000\n192.168.1.5:5000\nBlob\x07" "ert");
+	expect("lobby-server-messages: peer", peer.What == Kind::Peer && !peer.AsHost && peer.Code == "K7M2QX" && peer.Token == token && peer.Key == key && peer.Name == "Blobert" && ntohs(peer.Public.sin_port) == 5000 && ntohs(peer.LAN.sin_port) == 5000 && ntohl(peer.LAN.sin_addr.s_addr) == 0xC0A80105);
+	expect("lobby-server-messages: peer as host", Parse("CCO1 peer\nhost\nK7M2QX\n" + token + "\n" + key + "\n8.8.4.4:5000\n192.168.1.5:5000\nx").AsHost);
+	expect("lobby-server-messages: youare", Parse("CCO1 youare\n8.8.4.4:5000").What == Kind::YouAre);
+	expect("lobby-server-messages: nogame, full", Parse("CCO1 nogame\nK7M2QX").What == Kind::NoGame && Parse("CCO1 full\nK7M2QX").What == Kind::Full);
+	expect("lobby-server-messages: relayasked, relayed", Parse("CCO1 relayasked\n" + token).What == Kind::RelayAsked && Parse("CCO1 relayed\n" + token).Token == token);
+
+	const std::string lanLine = "\n192.168.1.5:5000\nx";
+	const std::vector<std::string> refused = {
+		peerStart + "0.0.0.0:0" + lanLine,
+		"CCO1 peer\nboss\nK7M2QX\n" + token + "\n" + key + "\n8.8.4.4:5000" + lanLine,
+		peerStart + "255.255.255.255:5" + lanLine,
+		peerStart + "224.0.0.1:5" + lanLine,
+		peerStart + "8.8.4.4:65536" + lanLine,
+		peerStart + "8.8.4.256:5" + lanLine,
+		peerStart + "8.8.4.4:+5" + lanLine,
+		peerStart + "8.8.4.4:5\n0.0.0.0:5\nx",
+		"CCO1 hosted\nK7M2Q0\n" + token,
+		"CCO1 hosted\nK7M2QX\nxyz",
+		"CCO1 games\n0\n0\nK7M2QX\nonly-four\nlines\n1",
+		"CCO1 games\n70000\n0",
+		"CCO1 youare\n8.8.4.4:5000\nextra",
+		"hello",
+		"",
+	};
+	for (const std::string& bad : refused) {
+		expect("lobby-server-messages: refuses " + bad.substr(0, 40), Parse(bad).What == Kind::None);
+	}
+	expect("lobby-server-messages: refuses over 1200 bytes", Parse("CCO1 nogame\nK7M2QX" + std::string(1200, ' ')).What == Kind::None);
+
+	Reply games = Parse("CCO1 games\n3\n1\nK7M2QX\nBob\nDuel\nHills\n0\nABCDEF\n\nA\nB\n1");
+	expect("lobby-server-messages: games", games.What == Kind::Games && games.Page == 3 && games.More && games.Games.size() == 2 && games.Games[0].Name == "Bob" && games.Games[0].Scene == "Hills" && !games.Games[0].Full && games.Games[1].Code == "ABCDEF" && games.Games[1].Name.empty() && games.Games[1].Full);
+	auto gamesOf = [](int count) {
+		std::string text = "CCO1 games\n0\n0";
+		for (int i = 0; i < count; ++i) {
+			text += "\nK7M2QX\nn\na\ns\n0";
+		}
+		return Parse(text);
+	};
+	expect("lobby-server-messages: 40 games", gamesOf(40).Games.size() == 40);
+	expect("lobby-server-messages: 41 games", gamesOf(41).What == Kind::None);
+	Reply cut = Parse("CCO1 games\n0\n0\nK7M2QX\n" + std::string(50, 'n') + "\n" + std::string(80, 'a') + "\n" + std::string(80, 's') + "\n0");
+	expect("lobby-server-messages: texts are cut", cut.Games.size() == 1 && cut.Games[0].Name.size() == 32 && cut.Games[0].Activity.size() == 64 && cut.Games[0].Scene.size() == 64);
+
+	expect("lobby-server-messages: CleanCode", CleanCode(" k7m 2qx ") == "K7M2QX" && CleanCode("K7M2Q0").empty() && CleanCode("K7M2Q").empty());
+	expect("lobby-server-messages: IsServerMessage", IsServerMessage("CCO1 x") && !IsServerMessage("CCO1") && !IsServerMessage("L join"));
+
+	sockaddr_in lan = lanAddress();
+	expect("lobby-server-messages: sizes", List("12", 0).size() == 1200 && Join("K7M2QX", lan).size() == 300 && Relay(key).size() == 64 && Unhost(token).size() >= 64);
+	std::string longHost = Host(token, false, std::string(40, 'v'), std::string(40, 'n'), std::string(80, 'a'), std::string(80, 's'), true, lan);
+	expect("lobby-server-messages: host with every text at its limit", longHost.size() >= 64 && longHost.size() <= 1200);
+	expect("lobby-server-messages: host", Host("-", true, "12", "Domen", "Duel", "Ketanot Hills", false, lan).starts_with("CCO1 host\n-\npublic\n12\nDomen\nDuel\nKetanot Hills\n0\n192.168.1.5:5000"));
+	expect("lobby-server-messages: join and relay", Join("K7M2QX", lan).starts_with("CCO1 join\nK7M2QX\n192.168.1.5:5000 ") && Relay(key).starts_with("CCO1 relay\n" + key + " "));
+	return allPassed;
+}
+
 bool SecurityCheck::Run() {
 	// Every check runs, so that all failing cases are printed.
 	bool untrustedInputPassed = UntrustedInput::Check();
@@ -488,10 +569,11 @@ bool SecurityCheck::Run() {
 	bool rebuildPacketPassed = RebuildPacket::Check();
 	bool controlSchemePassed = CheckControlSchemeFields();
 	bool fragmentsPassed = CheckFragments();
+	bool lobbyServerPassed = CheckLobbyServerMessages();
 	bool inputLinesPassed = CheckInputLines();
 	bool literalParserPassed = CheckLiteralParser();
 	bool lockDownPassed = CheckLockDown();
-	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && fragmentsPassed && inputLinesPassed && literalParserPassed && lockDownPassed;
+	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && fragmentsPassed && lobbyServerPassed && inputLinesPassed && literalParserPassed && lockDownPassed;
 	if (allPassed) {
 		std::cerr << "Security check passed." << std::endl;
 	}

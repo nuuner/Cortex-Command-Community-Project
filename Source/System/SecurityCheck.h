@@ -39,6 +39,9 @@ namespace RTE {
 		/// Checks that messages over the datagram size split into pieces that join back, and that pieces from the other machine can't break the joining.
 		/// @return Whether all cases passed.
 		static bool CheckFragments();
+		/// Checks that the lobby server's replies are read as the server writes them and nothing else, and that the requests are formed as the server reads them.
+		/// @return Whether all cases passed.
+		static bool CheckLobbyServerMessages();
 
 		/// Checks that input lines from the other machine with huge or non-number mouse values change nothing.
 		/// @return Whether every case passed.

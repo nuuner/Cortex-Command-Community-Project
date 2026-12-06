@@ -12,6 +12,7 @@
 #include "MovableMan.h"
 #include "NetFragments.h"
 #include "NetLobby.h"
+#include "NetLobbyServer.h"
 #include "NetLockstep.h"
 #include "NetSocket.h"
 #include "PresetMan.h"
@@ -48,7 +49,7 @@ bool Fuzzing::s_Replay = false;
 std::vector<std::string> Fuzzing::s_Command;
 
 namespace {
-	const std::vector<std::string> c_Targets = {"lobby-announce", "lobby-host", "lobby-joiner", "lockstep-message", "fragments", "blob-part", "control-scheme", "lua-literal", "rebuild", "digest", "objects", "input-line"};
+	const std::vector<std::string> c_Targets = {"lobby-announce", "lobby-host", "lobby-joiner", "lockstep-message", "fragments", "lobby-server-message", "blob-part", "control-scheme", "lua-literal", "rebuild", "digest", "objects", "input-line"};
 	constexpr int c_FuzzUpdate = 60; //!< The simulation update of the running game that the game-backed targets start libFuzzer at.
 	constexpr int c_ReplayInterval = 200; //!< How many simulation updates a replay with a game runs between inputs, and after the last one.
 	constexpr size_t c_MaxRebuildTextSize = 8 * 1024 * 1024; //!< As NetLockstep's.
@@ -264,6 +265,8 @@ int Fuzzing::RunOne(std::string_view target, const uint8_t* data, size_t size) {
 		if (++inputs % 64 == 0) {
 			joiner.Clear();
 		}
+	} else if (target == "lobby-server-message") {
+		NetLobbyServer::Parse(text);
 	} else if (target == "blob-part") {
 		NetLockstep::FuzzDatagram(text.starts_with("S ") || text.starts_with("K ") ? text : "S " + text);
 	} else if (target == "control-scheme") {

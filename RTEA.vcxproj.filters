@@ -97,6 +97,9 @@
     <ClInclude Include="Source\System\NetLobby.h">
       <Filter>System</Filter>
     </ClInclude>
+    <ClInclude Include="Source\System\NetLobbyServer.h">
+      <Filter>System</Filter>
+    </ClInclude>
     <ClInclude Include="Source\System\NetLockstep.h">
       <Filter>System</Filter>
     </ClInclude>
@@ -734,6 +737,9 @@
       <Filter>System</Filter>
     </ClCompile>
     <ClCompile Include="Source\System\NetLobby.cpp">
+      <Filter>System</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\System\NetLobbyServer.cpp">
       <Filter>System</Filter>
     </ClCompile>
     <ClCompile Include="Source\System\NetLockstep.cpp">
