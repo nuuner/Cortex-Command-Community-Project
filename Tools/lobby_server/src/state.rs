@@ -1,6 +1,7 @@
 //! Hosted games, join codes and the public list. No clock or socket in here.
+//! Every request costs O(log n) in the number of held games (list: O(listed games)).
 use crate::proto::{parse, GameLine, Reply, Request, CODE_ALPHABET, CODE_LEN, MAGIC};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::Duration;
 
@@ -31,14 +32,25 @@ struct Game {
     activity: String,
     scene: String,
     full: bool,
+    listed: bool,
     listed_until: Duration,
     held_until: Duration,
 }
 
+/// `games` is the truth. The other collections are indexes that only
+/// `put` and `detach` touch, so they cannot drift from it.
 pub struct State {
     random: Box<dyn FnMut() -> u64>,
-    games: HashMap<String, Game>,
-    codes: HashMap<String, String>,
+    games: HashMap<String /* secret */, Game>,
+    codes: HashMap<String /* code */, String /* secret */>,
+    /// Listed games by code: the stable order of the list.
+    listed_codes: BTreeSet<String>,
+    /// Listed games by when they stop being listed.
+    expiry: BTreeSet<(Duration, String)>,
+    /// Listed games per source IP.
+    by_ip: HashMap<Ipv4Addr, usize>,
+    /// Unlisted games by last-heard order (their `held_until`).
+    unlisted_order: BTreeSet<(Duration, String)>,
     rates: HashMap<Ipv4Addr, (u64, u32)>,
     /// Games held but no longer listed are capped at this many.
     held_cap: usize,
@@ -64,6 +76,10 @@ impl State {
             random,
             games: HashMap::new(),
             codes: HashMap::new(),
+            listed_codes: BTreeSet::new(),
+            expiry: BTreeSet::new(),
+            by_ip: HashMap::new(),
+            unlisted_order: BTreeSet::new(),
             rates: HashMap::new(),
             held_cap: 10 * MAX_GAMES,
             log: Vec::new(),
@@ -80,9 +96,93 @@ impl State {
         std::mem::take(&mut self.log)
     }
 
-    /// The LAN address a game was hosted with (for the join step).
-    pub(crate) fn lan_of(&self, code: &str) -> Option<SocketAddrV4> {
-        self.games.get(self.codes.get(code)?).map(|g| g.lan)
+    /// The LAN address of a game that is listed right now (for the join step).
+    #[allow(dead_code)]
+    pub(crate) fn lan_of(&self, now: Duration, code: &str) -> Option<SocketAddrV4> {
+        let g = self.games.get(self.codes.get(code)?)?;
+        (g.listed && g.listed_until > now).then_some(g.lan)
+    }
+
+    /// Takes a game out of the games map and every index.
+    fn detach(&mut self, secret: &str) -> Option<Game> {
+        let g = self.games.remove(secret)?;
+        self.codes.remove(&g.code);
+        if g.listed {
+            self.expiry.remove(&(g.listed_until, secret.to_string()));
+            self.listed_codes.remove(&g.code);
+            if let Some(n) = self.by_ip.get_mut(g.addr.ip()) {
+                *n -= 1;
+                if *n == 0 {
+                    self.by_ip.remove(g.addr.ip());
+                }
+            }
+        } else {
+            self.unlisted_order
+                .remove(&(g.held_until, secret.to_string()));
+        }
+        Some(g)
+    }
+
+    /// Stores a game and indexes it by its `listed` state; the cap evicts the oldest unlisted.
+    fn put(&mut self, secret: String, g: Game) {
+        self.codes.insert(g.code.clone(), secret.clone());
+        if g.listed {
+            self.expiry.insert((g.listed_until, secret.clone()));
+            self.listed_codes.insert(g.code.clone());
+            *self.by_ip.entry(*g.addr.ip()).or_insert(0) += 1;
+        } else {
+            self.unlisted_order.insert((g.held_until, secret.clone()));
+        }
+        self.games.insert(secret, g);
+        while self.unlisted_order.len() > self.held_cap {
+            let Some((_, k)) = self.unlisted_order.first().cloned() else {
+                break;
+            };
+            self.detach(&k);
+        }
+    }
+
+    /// Moves a listed game to the unlisted state.
+    fn unlist(&mut self, secret: &str, now: Duration) {
+        if let Some(mut g) = self.detach(secret) {
+            g.listed = false;
+            g.listed_until = g.listed_until.min(now);
+            self.put(secret.to_string(), g);
+        }
+    }
+
+    /// Applies the passing of time: unlists lapsed games and forgets games held too long.
+    fn sweep(&mut self, now: Duration) {
+        while let Some((t, k)) = self.expiry.first().cloned() {
+            if t > now {
+                break;
+            }
+            self.unlist(&k, now);
+        }
+        while let Some((t, k)) = self.unlisted_order.first().cloned() {
+            if t > now {
+                break;
+            }
+            self.detach(&k);
+        }
+    }
+
+    /// Debug builds only: the indexes agree with a recount of the games.
+    fn check(&self) {
+        if !cfg!(debug_assertions) {
+            return;
+        }
+        let listed = self.games.values().filter(|g| g.listed).count();
+        assert_eq!(self.codes.len(), self.games.len());
+        assert_eq!(self.expiry.len(), listed);
+        assert_eq!(self.listed_codes.len(), listed);
+        assert_eq!(self.unlisted_order.len(), self.games.len() - listed);
+        assert_eq!(self.by_ip.values().sum::<usize>(), listed);
+        let mut recount: HashMap<Ipv4Addr, usize> = HashMap::new();
+        for g in self.games.values().filter(|g| g.listed) {
+            *recount.entry(*g.addr.ip()).or_insert(0) += 1;
+        }
+        assert_eq!(recount, self.by_ip);
     }
 
     fn rate_ok(&mut self, now: Duration, ip: Ipv4Addr) -> bool {
@@ -107,6 +207,7 @@ impl State {
         let Some(req) = parse(datagram) else {
             return out;
         };
+        self.sweep(now);
         let budget = datagram.len();
         match req {
             Request::WhoAmI => send(&mut out, from, Reply::YouAre(from), budget),
@@ -130,53 +231,8 @@ impl State {
                 } else {
                     from
                 };
-                if self.games.get(&secret).is_some_and(|g| g.held_until <= now) {
-                    self.drop_game(&secret);
-                }
-                let known = self.games.contains_key(&secret);
-                let listed = |(k, g): &(&String, &Game)| g.listed_until > now && **k != secret;
-                let (total, mine) = self
-                    .games
-                    .iter()
-                    .filter(|kv| listed(&(kv.0, kv.1)))
-                    .fold((0, 0), |(t, m), (_, g)| {
-                        (t + 1, m + usize::from(g.addr.ip() == from.ip()))
-                    });
-                if total >= MAX_GAMES || mine >= MAX_GAMES_PER_IP {
-                    self.note(format!("host refused for {}", short(*from.ip())));
-                    return out;
-                }
-                let secret = if known {
-                    secret
-                } else {
-                    let Some((code, secret)) = self.fresh_ids() else {
-                        return out;
-                    };
-                    self.codes.insert(code.clone(), secret.clone());
-                    self.games.insert(
-                        secret.clone(),
-                        Game {
-                            code,
-                            addr: from,
-                            lan,
-                            public,
-                            version: String::new(),
-                            name: String::new(),
-                            activity: String::new(),
-                            scene: String::new(),
-                            full,
-                            listed_until: now,
-                            held_until: now,
-                        },
-                    );
-                    self.note(format!("new game from {}", short(*from.ip())));
-                    secret
-                };
-                let Some(g) = self.games.get_mut(&secret) else {
-                    return out;
-                };
-                *g = Game {
-                    code: g.code.clone(),
+                let game = Game {
+                    code: String::new(),
                     addr: from,
                     lan,
                     public,
@@ -185,18 +241,15 @@ impl State {
                     activity,
                     scene,
                     full,
+                    listed: true,
                     listed_until: now + GAME_TTL,
                     held_until: now + CODE_HOLD,
                 };
-                let code = g.code.clone();
-                send(&mut out, from, Reply::Hosted { code, secret }, budget);
-                if self.games.len() > self.held_cap {
-                    self.trim(now);
-                }
+                self.host(from, budget, secret, game, &mut out);
             }
             Request::Unhost { secret } => {
-                if let Some(g) = self.games.get_mut(&secret) {
-                    g.listed_until = now;
+                if self.games.get(&secret).is_some_and(|g| g.listed) {
+                    self.unlist(&secret, now);
                     self.note(format!("unhost from {}", short(*from.ip())));
                 }
             }
@@ -206,13 +259,62 @@ impl State {
             }
             Request::Join { .. } | Request::Relay { .. } => {}
         }
+        self.check();
         out
     }
 
-    fn drop_game(&mut self, secret: &str) {
-        if let Some(g) = self.games.remove(secret) {
-            self.codes.remove(&g.code);
+    /// `game` is complete except for its code. Stores it only if the reply fits.
+    fn host(
+        &mut self,
+        from: SocketAddrV4,
+        budget: usize,
+        secret: String,
+        mut game: Game,
+        out: &mut Out,
+    ) {
+        let old = self
+            .games
+            .get(&secret)
+            .map(|g| (g.code.clone(), g.listed, *g.addr.ip()));
+        let (was_listed, was_here) = match &old {
+            Some((_, l, ip)) => (*l, *l && ip == from.ip()),
+            None => (false, false),
+        };
+        let total = self.expiry.len() - usize::from(was_listed);
+        let mine = self.by_ip.get(from.ip()).copied().unwrap_or(0) - usize::from(was_here);
+        if total >= MAX_GAMES || mine >= MAX_GAMES_PER_IP {
+            self.note(format!("host refused for {}", short(*from.ip())));
+            return;
         }
+        let existed = old.is_some();
+        let secret = match old {
+            Some((code, _, _)) => {
+                game.code = code;
+                secret
+            }
+            None => {
+                let Some((code, secret)) = self.fresh_ids() else {
+                    return;
+                };
+                game.code = code;
+                secret
+            }
+        };
+        let reply = Reply::Hosted {
+            code: game.code.clone(),
+            secret: secret.clone(),
+        };
+        let before = out.len();
+        send(out, from, reply, budget);
+        if out.len() == before {
+            return;
+        }
+        if existed {
+            self.detach(&secret);
+        } else {
+            self.note(format!("new game from {}", short(*from.ip())));
+        }
+        self.put(secret, game);
     }
 
     /// A free code and a new secret, or None if the random source can't find one.
@@ -232,17 +334,21 @@ impl State {
 
     /// Greedy pages of the same budget, so page n continues where page n-1 ended.
     fn list(&self, now: Duration, version: &str, page: u16, budget: usize) -> Reply {
-        let mut v: Vec<&Game> = self
-            .games
-            .values()
-            .filter(|g| g.public && g.listed_until > now && g.version == version)
-            .collect();
-        v.sort_by(|a, b| a.code.cmp(&b.code));
         let empty = |p| Reply::Games {
             page: p,
             more: false,
             games: vec![],
         };
+        let base = empty(page).to_bytes().len();
+        if base > budget {
+            return empty(page);
+        }
+        let v: Vec<&Game> = self
+            .listed_codes
+            .iter()
+            .filter_map(|c| self.games.get(self.codes.get(c)?))
+            .filter(|g| g.public && g.listed_until > now && g.version == version)
+            .collect();
         let line = |g: &Game| GameLine {
             code: g.code.clone(),
             name: g.name.clone(),
@@ -287,34 +393,10 @@ impl State {
         empty(page)
     }
 
-    /// Drops the unlisted games heard from longest ago when over the cap.
-    fn trim(&mut self, now: Duration) {
-        let mut held: Vec<(Duration, String)> = self
-            .games
-            .iter()
-            .filter(|(_, g)| g.listed_until <= now)
-            .map(|(k, g)| (g.held_until, k.clone()))
-            .collect();
-        if held.len() > self.held_cap {
-            held.sort();
-            for (_, k) in held.iter().take(held.len() - self.held_cap) {
-                self.drop_game(k);
-            }
-        }
-    }
-
     pub fn expire(&mut self, now: Duration) {
         self.rates.clear();
-        let gone: Vec<String> = self
-            .games
-            .iter()
-            .filter(|(_, g)| g.held_until <= now)
-            .map(|(k, _)| k.clone())
-            .collect();
-        for k in gone {
-            self.drop_game(&k);
-        }
-        self.trim(now);
+        self.sweep(now);
+        self.check();
     }
 }
 
@@ -579,19 +661,19 @@ mod tests {
         assert_eq!(s.codes.len(), 3);
         assert!(secrets[3..].iter().all(|k| s.games.contains_key(k)));
     }
+    fn hostv_lan(s: &mut State, from: &str, lan: &str) -> (String, String) {
+        let l = lines(&host_raw(s, Duration::ZERO, from, "-", lan, "public", "12"));
+        (l[1].clone(), l[2].clone())
+    }
     #[test]
     fn lan_address_must_be_private_or_the_source_ip() {
         let mut s = st();
         let (code, _) = hostv_lan(&mut s, "9.9.9.9:1000", "8.8.8.8:53");
-        assert_eq!(s.lan_of(&code), Some(a("9.9.9.9:1000")));
+        assert_eq!(s.lan_of(Duration::ZERO, &code), Some(a("9.9.9.9:1000")));
         let (code, _) = hostv_lan(&mut s, "9.9.9.8:1000", "192.168.1.5:7");
-        assert_eq!(s.lan_of(&code), Some(a("192.168.1.5:7")));
+        assert_eq!(s.lan_of(Duration::ZERO, &code), Some(a("192.168.1.5:7")));
         let (code, _) = hostv_lan(&mut s, "9.9.9.7:1000", "9.9.9.7:55");
-        assert_eq!(s.lan_of(&code), Some(a("9.9.9.7:55")));
-    }
-    fn hostv_lan(s: &mut State, from: &str, lan: &str) -> (String, String) {
-        let l = lines(&host_raw(s, Duration::ZERO, from, "-", lan, "public", "12"));
-        (l[1].clone(), l[2].clone())
+        assert_eq!(s.lan_of(Duration::ZERO, &code), Some(a("9.9.9.7:55")));
     }
     #[test]
     fn logs_hide_names_and_shorten_addresses() {
@@ -599,5 +681,108 @@ mod tests {
         host(&mut s, Duration::ZERO, "9.9.3.4:1000", "-").unwrap();
         let log = s.take_log().join("\n");
         assert!(log.contains("9.9.x.x") && !log.contains("9.9.3") && !log.contains("Bob"));
+    }
+    #[test]
+    fn lan_of_answers_only_for_listed_games() {
+        let mut s = st();
+        let (code, secret) = hostv_lan(&mut s, "9.9.9.9:1000", "10.0.0.2:5");
+        assert!(s.lan_of(Duration::ZERO, &code).is_some());
+        assert!(s.lan_of(11 * S, &code).is_none()); // lapsed, even before a sweep
+        s.handle(
+            S,
+            a("9.9.9.9:1000"),
+            format!("CCO1 unhost\n{secret}").as_bytes(),
+        );
+        assert!(s.lan_of(S, &code).is_none());
+        assert!(s.lan_of(S, "NOSUCH").is_none());
+    }
+    #[test]
+    fn refresh_of_an_unlisted_game_respects_the_limits() {
+        let mut s = st();
+        let (code, secret) = host(&mut s, Duration::ZERO, "1.1.1.1:1", "-").unwrap();
+        s.handle(
+            S,
+            a("1.1.1.1:1"),
+            format!("CCO1 unhost\n{secret}").as_bytes(),
+        );
+        for i in 0..MAX_GAMES_PER_IP {
+            assert!(host(&mut s, S, &format!("1.1.1.1:{}", 10 + i), "-").is_some());
+        }
+        assert!(host(&mut s, 2 * S, "1.1.1.1:99", &secret).is_none());
+        assert!(!s.games[&secret].listed); // still held, not listed
+        assert_eq!(
+            codes_of(&list(&mut s, 2 * S, "12", 0, 1200)).len(),
+            MAX_GAMES_PER_IP
+        );
+        assert!(host(&mut s, 2 * S, "1.1.1.2:1", &secret).is_some_and(|(c, _)| c == code));
+        s.check();
+    }
+    #[test]
+    fn refresh_does_not_count_against_itself() {
+        let mut s = st();
+        let mut last = None;
+        for i in 0..=MAX_GAMES_PER_IP {
+            last = host(&mut s, Duration::ZERO, &format!("1.1.1.1:{}", 1 + i), "-");
+        }
+        assert!(last.is_none());
+        let first = s.games.keys().next().unwrap().clone();
+        assert!(host(&mut s, S, "1.1.1.1:2000", &first).is_some()); // a port change still works
+    }
+    #[test]
+    fn a_game_too_big_for_any_page_is_skipped() {
+        let mut s = st();
+        let long = format!(
+            "CCO1 host\n-\npublic\n12\n{}\n{}\n{}\n0\n10.0.0.2:5",
+            "N".repeat(32),
+            "A".repeat(64),
+            "S".repeat(64)
+        );
+        assert_eq!(
+            s.handle(Duration::ZERO, a("2.2.2.2:1"), long.as_bytes())
+                .len(),
+            1
+        );
+        let mut shorts = vec![];
+        for i in 0..2 {
+            shorts.push(host(&mut s, Duration::ZERO, &ip(i), "-").unwrap().0);
+        }
+        let mut seen = vec![];
+        for p in 0..10 {
+            let l = list(&mut s, Duration::ZERO, "12", p, 62);
+            seen.extend(codes_of(&l));
+            if l[2] == "0" {
+                break;
+            }
+        }
+        seen.sort();
+        shorts.sort();
+        assert_eq!(seen, shorts);
+    }
+    #[test]
+    fn list_with_a_budget_below_an_empty_reply_gets_nothing() {
+        let mut s = st();
+        hostv(&mut s, Duration::ZERO, "1.1.1.1:1", "-", "public", "1").unwrap();
+        assert!(s
+            .handle(Duration::ZERO, a("7.7.7.7:7"), b"CCO1 list\n1\n0")
+            .is_empty());
+    }
+    #[test]
+    fn churn_keeps_the_maps_within_their_caps() {
+        let mut s = st();
+        s.held_cap = 50;
+        for i in 0..5000 {
+            let now = Duration::from_millis(i as u64);
+            let from = ip(i);
+            let (_, secret) = host(&mut s, now, &from, "-").unwrap();
+            s.handle(now, a(&from), format!("CCO1 unhost\n{secret}").as_bytes());
+            assert!(s.games.len() <= 50);
+        }
+        s.expire(Duration::from_secs(5));
+        s.check();
+        assert_eq!((s.games.len(), s.codes.len()), (50, 50));
+        assert_eq!(s.unlisted_order.len(), 50);
+        assert!(s.by_ip.is_empty() && s.expiry.is_empty() && s.listed_codes.is_empty());
+        s.expire(Duration::from_secs(4 * 3600));
+        assert!(s.games.is_empty() && s.codes.is_empty() && s.unlisted_order.is_empty());
     }
 }
