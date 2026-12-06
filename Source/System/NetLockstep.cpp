@@ -21,6 +21,7 @@
 #include "InstantAim.h"
 #include "InputDelayRule.h"
 #include "InstantInput.h"
+#include "NetFragments.h"
 #include "NetLobby.h"
 #include "UInputMan.h"
 #include "RTETools.h"
@@ -80,7 +81,7 @@ std::string NetLockstep::s_Attack;
 namespace {
 	using Clock = std::chrono::steady_clock;
 
-	constexpr size_t c_MaxMessageSize = 7000; //!< How long a message's input can get before the rest is left for the next one, in bytes. Each message starts over from what the other machine last confirmed, so this has to hold all the input of a round trip at high ping, while the whole message stays under the 9 KB that a Mac can send.
+	constexpr size_t c_MaxMessageSize = 7000; //!< How long a message's input can get before the rest is left for the next one, in bytes. Each message starts over from what the other machine last confirmed, so this has to hold all the input of a round trip at high ping. A message over 1,200 bytes is split into pieces of that size when it is sent, and put back together when it comes in.
 	constexpr int c_PlayerCount = 2; //!< How many machines, and so players, there are.
 	constexpr long long c_HashInterval = 1; //!< How many simulation updates there are between the state hashes that get compared. Every one, so that a desync names the update it started at, not one up to a second later.
 	constexpr size_t c_ResentHashCount = 3; //!< How many of the latest state hashes each message repeats.
@@ -195,6 +196,12 @@ namespace {
 	double s_StalledMS = 0; //!< How long simulation updates have waited for the other machine's input in total, in milliseconds.
 	long long s_SentMessageCount = 0; //!< How many messages this machine has sent.
 	long long s_LostMessageCount = 0; //!< How many messages the artificial loss has thrown away.
+	std::mutex s_SendMutex; //!< Keeps the pieces of a message together, and guards the numbers below, since the sender thread sends too.
+	uint32_t s_SentMessageID = 0; //!< The number of the last message sent, which only goes up so that the receiver can tell older pieces from newer.
+	size_t s_LargestDatagramSent = 0; //!< The most bytes a datagram this machine sent had.
+	long long s_SplitMessageCount = 0; //!< How many messages went as more than one piece.
+	bool s_TooLongLogged = false; //!< Whether a message that was too long to send has been logged.
+	NetFragments::Joiner s_Joiner; //!< Puts what comes in back together.
 
 	std::mutex s_HeldBackMutex; //!< Guards what is being held back, which the sender thread shares with the main thread.
 	std::deque<std::pair<Clock::time_point, std::string>> s_HeldBackMessages; //!< What is being held back for the artificial latency, with when each is to be sent.
@@ -474,8 +481,23 @@ namespace {
 
 	/// Sends a message right away. A lost message is made up for by the next, so whether it got there isn't checked.
 	void SendNow(const std::string& text) {
-		if (s_Socket >= 0 && send(s_Socket, text.data(), text.size(), 0) < 0 && NetSocket::WasRefused()) {
-			s_SendWasRefused = true;
+		// A whole message that started like a piece would be taken for one.
+		RTEAssert(!text.starts_with(NetFragments::c_PieceMark), "A lockstep message starts like a piece of a split one.");
+		std::lock_guard<std::mutex> lock(s_SendMutex);
+		if (s_Socket < 0) {
+			return;
+		}
+		std::vector<std::string> pieces = NetFragments::Split(text, ++s_SentMessageID);
+		if (pieces.empty() && !s_TooLongLogged) {
+			s_TooLongLogged = true;
+			s_Log << "Lockstep: a message of " << text.size() << " bytes was too long to send." << std::endl;
+		}
+		s_SplitMessageCount += pieces.size() > 1;
+		for (const std::string& piece: pieces) {
+			s_LargestDatagramSent = std::max(s_LargestDatagramSent, piece.size());
+			if (send(s_Socket, piece.data(), piece.size(), 0) < 0 && NetSocket::WasRefused()) {
+				s_SendWasRefused = true;
+			}
 		}
 	}
 
@@ -769,7 +791,6 @@ void NetLockstep::BeginSimUpdate() {
 	// This machine's input since the last update goes to a later update, to give it time to get to the other machine. It can't go to an update that was already said to be complete.
 	long long inputUpdate = std::max(s_SimUpdate + s_InputDelay, s_LocalCompleteThrough + 1);
 	// Mouse movements in a row go as one, and so do the positions of a gamepad's sticks and triggers, since a wait piles up a lot of them for the update after it, and an update's input has to fit in a message.
-	// shortcut: the rest of an update's input still goes in one message, which a Mac can't send past 9 KB. Split it across messages if keys pressed during long waits ever get there.
 	std::vector<std::string> lines;
 	for (std::string& line: s_PendingLines) {
 		DropEarlierAxisPosition(lines, line);
@@ -1192,6 +1213,8 @@ void NetLockstep::Stop() {
 	}
 	s_Log << "Lockstep: ran " << s_SimUpdate << " updates, " << s_MatchedHashCount << " state hashes matched" << (s_Desynced ? ", and then the machines DESYNCED." : ".") << std::endl;
 	s_Log << "Lockstep: the other machine's state was set to the host's " << s_PatchCount << " times, and the machines were rebuilt from the host's game " << s_Epoch << " times." << std::endl;
+	s_Joiner.Clear();
+	s_Log << std::format("Lockstep: largest datagram sent {} bytes, {} messages split.", s_LargestDatagramSent, s_SplitMessageCount) << std::endl;
 	s_Log << std::format("Lockstep: {} updates waited for the other player's input, for {:.0f} ms in total.", s_StalledUpdateCount, s_StalledMS) << std::endl;
 	if (s_WaitCountingStart) {
 		double playedS = std::chrono::duration<double>(Clock::now() - *s_WaitCountingStart).count();
@@ -1309,6 +1332,7 @@ void NetLockstep::PrepareGameStart() {
 		Stop();
 		s_Socket = s_PendingSocket;
 		s_PendingSocket = -1;
+		s_Joiner.Clear();
 		s_LocalPlayer = s_PendingLocalPlayer;
 		s_StartedFromMenus = true;
 		s_LeaveIsWanted = false;
@@ -1459,9 +1483,12 @@ void NetLockstep::Receive() {
 			}
 			break;
 		}
-		std::string text(buffer, static_cast<size_t>(received));
-		Fuzzing::SaveSeed(text.starts_with("S ") || text.starts_with("K ") ? "blob-part" : "lockstep-message", text);
-		HandleDatagram(text);
+		std::optional<std::string> text = s_Joiner.Take(std::string_view(buffer, static_cast<size_t>(received)));
+		if (!text) {
+			continue;
+		}
+		Fuzzing::SaveSeed(text->starts_with("S ") || text->starts_with("K ") ? "blob-part" : "lockstep-message", *text);
+		HandleDatagram(*text);
 	}
 }
 

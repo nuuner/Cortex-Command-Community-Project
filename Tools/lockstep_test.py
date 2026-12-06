@@ -13,6 +13,7 @@ Run this from the game's working directory. For example:
 
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -209,6 +210,17 @@ def main():
                 failed = True
             elif options.real_time or options.windowed:
                 print("\n".join(report_lines(name, last_game, options.spike)))
+            # The game keeps every datagram within what a connection is sure to carry.
+            if "Lockstep: ran " in last_game:
+                sizes = re.findall(r"Lockstep: largest datagram sent (\d+) bytes, (\d+) messages split\.", last_game)
+                if not sizes:
+                    print(f"The {name}'s {log} has no datagram size line.")
+                    failed = True
+                elif int(sizes[-1][0]) > 1200:
+                    print(f"The {name} sent a datagram of {sizes[-1][0]} bytes.")
+                    failed = True
+                else:
+                    print(f"The {name}'s largest datagram was {sizes[-1][0]} bytes, {sizes[-1][1]} messages split.")
 
         host_trace, joiner_trace = (trace.read_text().splitlines() if trace.exists() else [] for trace in traces)
         # The two aren't expected to match from when they stopped matching up to when the joiner was last corrected, which is what that is for.
