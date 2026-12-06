@@ -400,8 +400,8 @@ void ScenarioActivityConfigGUI::ApplySetup(const NetLobby::Setup& setup) {
 	}
 }
 
-bool ScenarioActivityConfigGUI::StartHostingLANGame() {
-	if (!NetLobby::StartHosting()) {
+bool ScenarioActivityConfigGUI::StartHostingLANGame(NetLobby::Reach reach) {
+	if (!NetLobby::StartHosting(reach)) {
 		m_HostLANGameCheckbox->SetCheck(GUICheckbox::Unchecked);
 		return false;
 	}
@@ -415,9 +415,9 @@ bool ScenarioActivityConfigGUI::StartHostingLANGame() {
 	return true;
 }
 
-void ScenarioActivityConfigGUI::RestoreHostedGame(const NetLobby::Setup& setup) {
+void ScenarioActivityConfigGUI::RestoreHostedGame(const NetLobby::Setup& setup, NetLobby::Reach reach) {
 	ApplySetup(setup);
-	StartHostingLANGame();
+	StartHostingLANGame(reach);
 }
 
 void ScenarioActivityConfigGUI::UpdateLANLook() {

@@ -52,7 +52,8 @@ namespace RTE {
 
 		/// Sets the screen up the way a LAN game was hosted from it, and hosts it again, for the players to get back to after their game. The screen has to be enabled for the game's Activity and Scene.
 		/// @param setup How the game was set up.
-		void RestoreHostedGame(const NetLobby::Setup& setup);
+		/// @param reach Who could join it.
+		void RestoreHostedGame(const NetLobby::Setup& setup, NetLobby::Reach reach);
 #pragma endregion
 
 	private:
@@ -148,8 +149,9 @@ namespace RTE {
 		std::string GetLANGameStatus(const std::string& gridError, bool& canStart);
 
 		/// Starts hosting a LAN game from this screen.
+		/// @param reach Who can join it.
 		/// @return Whether that worked.
-		bool StartHostingLANGame();
+		bool StartHostingLANGame(NetLobby::Reach reach = NetLobby::Reach::LAN);
 
 		/// Lays the screen out for hosting a LAN game, for having joined one, or for neither.
 		void UpdateLANLook();

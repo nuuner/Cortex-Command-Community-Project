@@ -434,12 +434,13 @@ ScenarioGUI::ScenarioMenuUpdateResult ScenarioGUI::Update() {
 	m_GUIControlManager->Update();
 
 	// The host of a LAN game comes back here when it is over, and gets its lobby back as it was for the other player to come back to.
-	if (NetLobby::Setup lobbySetup; !m_ActivityConfigBox->IsEnabled() && NetLobby::TakeHostReturn(lobbySetup)) {
+	NetLobby::Reach lobbyReach = NetLobby::Reach::LAN;
+	if (NetLobby::Setup lobbySetup; !m_ActivityConfigBox->IsEnabled() && NetLobby::TakeHostReturn(lobbySetup, lobbyReach)) {
 		const Activity* lobbyActivity = dynamic_cast<const Activity*>(g_PresetMan.GetEntityPreset(lobbySetup.ActivityClass, lobbySetup.ActivityPreset));
 		const Scene* lobbyScene = dynamic_cast<const Scene*>(g_PresetMan.GetEntityPreset("Scene", lobbySetup.ScenePreset));
 		if (lobbyScene && m_ScenarioActivities.contains(lobbyActivity)) {
 			m_ActivityConfigBox->SetEnabled(true, lobbyActivity, lobbyScene, m_ScenarioActivities.at(lobbyActivity));
-			m_ActivityConfigBox->RestoreHostedGame(lobbySetup);
+			m_ActivityConfigBox->RestoreHostedGame(lobbySetup, lobbyReach);
 		}
 	}
 

@@ -21,12 +21,17 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <fstream>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <sstream>
+#include <thread>
 #include <utility>
 
+#include "NetLobbyServer.h"
 #include "NetSocket.h"
 
 using namespace RTE;
@@ -76,7 +81,7 @@ namespace {
 	std::string s_PeerControlScheme; //!< The control scheme that the other machine's player plays with, as text.
 
 	constexpr char c_AgreementMark = '\x1d'; //!< What comes before what the sender's simulation depends on, after everything else in a message.
-	constexpr int c_SimVersion = 12; //!< Goes up with every change to the game that makes its simulation play out differently, or that an older build couldn't start a game with, since builds of the same game version can't be told apart otherwise.
+	constexpr int c_SimVersion = 13; //!< Goes up with every change to the game that makes its simulation play out differently, or that an older build couldn't start a game with, since builds of the same game version can't be told apart otherwise.
 	std::string s_PeerAgreement; //!< What the other machine's simulation depends on, as its GetAgreementText gave it.
 
 	constexpr char c_ExtrasMark = '\x1c'; //!< What comes before the rest of what the lobby screen needs, at the very end of a message: the sender's input device on the first line, and from the machine that joined its request number, its request, and the setup that it is ready for.
@@ -201,6 +206,225 @@ namespace {
 			sendto(s_AnnounceSocket, text.data(), text.size(), 0, reinterpret_cast<sockaddr*>(&address), sizeof(address));
 		}
 	}
+
+	/// The name of a preset without the mod it is from, as games are listed with.
+	std::string ShortPresetName(const std::string& preset) {
+		return preset.substr(preset.find('/') + 1);
+	}
+
+	// Online play: the lobby server lists games and knows them by code, introduces the two machines so that their routers let each other through, and passes on what they send each other when that fails.
+	constexpr auto c_ServerAnswerTimeout = std::chrono::seconds(5); //!< How long the server can leave a request unanswered before the player is told that it can't be reached. Also how long a joiner asks it for the game.
+	constexpr auto c_HostInterval = std::chrono::seconds(2); //!< How often a game hosted online is put on the server again, which keeps it listed.
+	constexpr auto c_ListInterval = std::chrono::seconds(3); //!< How often the server is asked for its list while browsing.
+	constexpr int c_ListPages = 5; //!< How many pages of the list are asked for at most.
+	constexpr auto c_JoinInterval = std::chrono::milliseconds(500); //!< How often a joiner asks the server for the game.
+	constexpr auto c_PunchInterval = std::chrono::milliseconds(250); //!< How often the two machines send each other's way before they have heard each other, and ask for the relay.
+	constexpr auto c_PunchTime = std::chrono::seconds(5); //!< How long the two machines try to reach each other directly before the joiner asks for the relay.
+	constexpr auto c_IntroductionTime = std::chrono::seconds(30); //!< How long the host lets in a machine that the server introduced.
+	constexpr auto c_RelayTimeout = std::chrono::seconds(10); //!< How long a joiner waits for the relay to open, and then for the host through it.
+	constexpr auto c_RejoinInterval = std::chrono::seconds(2); //!< How often the lobby of the online game that just ended is tried, after the game.
+	const std::string c_CantReachServer = "Can't reach the game server. LAN games still work.";
+	const bool s_ForceRelay = [] {
+		const char* force = std::getenv("CCCP_NET_FORCE_RELAY");
+		return force && std::string_view(force) == "1";
+	}(); //!< For trying the relay on one machine: the two machines take nothing from each other directly.
+
+	/// Where the server is, which a thread looks up so that the menus don't wait for it. The thread has a share of its own, so a game that quits first leaves it nothing freed to write to.
+	struct ServerLookup {
+		std::mutex Mutex;
+		bool Done = false;
+		std::optional<sockaddr_in> Address;
+	};
+	std::shared_ptr<ServerLookup> s_ServerLookup; //!< The look-up under way, if one is.
+	std::optional<sockaddr_in> s_ServerAddress; //!< Where the server is, once it was looked up.
+	bool s_ServerLookupFailed = false;
+	in_addr s_OwnAddress{}; //!< The address that this machine sends to the server from, which another machine behind the same router reaches it at.
+	bool s_ServerAnswered = false; //!< Whether the server answered since it was looked up.
+	std::optional<Clock::time_point> s_ServerAskedAt; //!< When the first request that the server hasn't answered yet went out.
+	std::string s_ServerStatus;
+	int s_ListSocket = -1; //!< The socket that the server's list is asked for on, while browsing.
+	Clock::time_point s_LastListing; //!< When the list was last asked for.
+	int s_ListingPage = -1; //!< The page of the list that is waited for, or -1.
+	std::vector<NetLobby::Game> s_Listing; //!< The games on the pages of the list that came in so far.
+
+	NetLobby::Reach s_HostedReach = NetLobby::Reach::LAN;
+	std::string s_HostedCode;
+	std::string s_HostSecret = "-"; //!< What the server gave for getting the code back, kept for the life of the process, so that a rematch gets the same code.
+	std::string s_LastHostRequest; //!< The last request to list the hosted game, which goes again at once when it changes.
+	Clock::time_point s_LastHostRequestTime;
+	/// A machine that the server introduced to the game hosted online.
+	struct Introduction {
+		NetLobbyServer::Reply Peer; //!< The server's notice: the session token, the host's own key for asking for the relay, and the joiner's addresses.
+		Clock::time_point Time; //!< When it came.
+		bool RelayIsAsked = false; //!< Whether the joiner asked for the relay, which the host then asks for too.
+		bool Relayed = false;
+	};
+	std::vector<Introduction> s_Introductions; //!< The ones of the last 30 s.
+	std::string s_PeerToken; //!< The session token of the machine that joined the game hosted online, which it is known by whichever way it comes.
+	Clock::time_point s_LastPunch;
+
+	std::string s_JoinCode; //!< The code of the online game that is being joined, or nothing for a LAN game.
+	std::optional<NetLobbyServer::Reply> s_Session; //!< The server's notice of the host of that game.
+	Clock::time_point s_JoinTime; //!< When joining it started.
+	Clock::time_point s_SessionTime; //!< When the notice came.
+	std::optional<Clock::time_point> s_RelayedTime; //!< When the relay opened, on the machine that joined.
+
+	std::string s_LastGameCode; //!< The code of the online game that was last started, for finding its lobby by after it.
+	NetLobby::Reach s_LastGameReach = NetLobby::Reach::LAN; //!< Who could join the game that was last hosted.
+	Clock::time_point s_LastRejoin; //!< When the lobby of the online game that just ended was last tried.
+
+	bool IsSameAddress(const sockaddr_in& one, const sockaddr_in& other) {
+		return one.sin_addr.s_addr == other.sin_addr.s_addr && one.sin_port == other.sin_port;
+	}
+
+	bool IsFromServer(const sockaddr_in& sender) {
+		return s_ServerAddress && IsSameAddress(sender, *s_ServerAddress);
+	}
+
+	bool IsLoopback(const sockaddr_in& address) {
+		return (ntohl(address.sin_addr.s_addr) >> 24) == 127;
+	}
+
+	/// Gets whether to send to an address that the server gave. A server on another machine isn't to aim this machine's datagrams at its own ports.
+	bool MaySendTo(const sockaddr_in& address) {
+		return !IsLoopback(address) || (s_ServerAddress && IsLoopback(*s_ServerAddress));
+	}
+
+	/// This machine's address towards the server, with the port of the game socket, for another machine behind the same router.
+	sockaddr_in GetOwnAddress() {
+		sockaddr_in address{};
+		address.sin_family = AF_INET;
+		address.sin_addr = s_OwnAddress;
+		address.sin_port = htons(static_cast<uint16_t>(s_GamePort));
+		return address;
+	}
+
+	/// Sends a request to the server, once it is known where it is.
+	/// @param isAnswered Whether the server answers this kind of request, so that its silence counts against it.
+	void SendToServer(int socket, const std::string& request, bool isAnswered) {
+		if (!s_ServerAddress || socket < 0) {
+			return;
+		}
+		sendto(socket, request.data(), request.size(), 0, reinterpret_cast<const sockaddr*>(&*s_ServerAddress), sizeof(sockaddr_in));
+		if (isAnswered && !s_ServerAskedAt) {
+			s_ServerAskedAt = Clock::now();
+		}
+	}
+
+	/// Starts looking the server up, and forgets what was known of it.
+	void StartServerLookup() {
+		s_ServerAddress.reset();
+		s_ServerLookupFailed = false;
+		s_OwnAddress = {};
+		s_ServerAnswered = false;
+		s_ServerAskedAt.reset();
+		std::string text = NetLobby::GetServerAddressText();
+		size_t portStart = text.rfind(':');
+		std::string host = text.substr(0, portStart);
+		// The server's own port, when the setting leaves it out.
+		std::string port = portStart == std::string::npos ? "27650" : text.substr(portStart + 1);
+		if (host.empty()) {
+			s_ServerLookup.reset();
+			s_ServerLookupFailed = true;
+			return;
+		}
+		s_ServerLookup = std::make_shared<ServerLookup>();
+		std::thread([lookup = s_ServerLookup, host, port] {
+			addrinfo hints{};
+			hints.ai_family = AF_INET;
+			hints.ai_socktype = SOCK_DGRAM;
+			addrinfo* found = nullptr;
+			std::optional<sockaddr_in> address;
+			if (getaddrinfo(host.c_str(), port.c_str(), &hints, &found) == 0 && found && found->ai_addrlen >= sizeof(sockaddr_in)) {
+				address = *reinterpret_cast<const sockaddr_in*>(found->ai_addr);
+			}
+			if (found) {
+				freeaddrinfo(found);
+			}
+			std::lock_guard<std::mutex> lock(lookup->Mutex);
+			lookup->Address = address;
+			lookup->Done = true;
+		}).detach();
+	}
+
+	/// Takes the server's address once the look-up is done, and this machine's address towards it.
+	void TakeServerLookup() {
+		std::shared_ptr<ServerLookup> lookup = s_ServerLookup;
+		if (!lookup) {
+			return;
+		}
+		{
+			std::lock_guard<std::mutex> lock(lookup->Mutex);
+			if (!lookup->Done) {
+				return;
+			}
+			s_ServerAddress = lookup->Address;
+		}
+		s_ServerLookup.reset();
+		s_ServerLookupFailed = !s_ServerAddress;
+		// A connected datagram socket sends nothing, but has the system pick the address it would send from.
+		int probe = NetSocket::OpenUDP();
+		sockaddr_in own{};
+		socklen_t ownSize = sizeof(own);
+		if (s_ServerAddress && probe >= 0 && connect(probe, reinterpret_cast<const sockaddr*>(&*s_ServerAddress), sizeof(sockaddr_in)) == 0 && getsockname(probe, reinterpret_cast<sockaddr*>(&own), &ownSize) == 0) {
+			s_OwnAddress = own.sin_addr;
+		}
+		NetSocket::Close(probe);
+	}
+
+	/// Says what there is to say about the server, which is nothing once it answers, unless it goes quiet again.
+	void UpdateServerStatus() {
+		if (!s_ServerLookup && !s_ServerAddress && !s_ServerLookupFailed) {
+			s_ServerStatus.clear();
+		} else if (s_ServerLookupFailed || (s_ServerAskedAt && Clock::now() - *s_ServerAskedAt > c_ServerAnswerTimeout)) {
+			s_ServerStatus = c_CantReachServer;
+		} else {
+			s_ServerStatus = s_ServerAnswered ? "" : "Contacting the game server...";
+		}
+	}
+
+	/// Takes the game hosted online off the server's list at once, rather than when it stops being put on it.
+	void UnhostOnline() {
+		if (NetLobby::IsHosting() && s_HostedReach != NetLobby::Reach::LAN && s_HostSecret != "-") {
+			SendToServer(s_GameSocket, NetLobbyServer::Unhost(s_HostSecret), false);
+		}
+	}
+
+	/// Gives up joining an online game, though not looking for the lobby of the game that just ended, which may not have opened again yet.
+	void FailJoin(const std::string& error) {
+		Clock::time_point rejoinUntil = s_RejoinUntil;
+		bool isRejoining = Clock::now() < rejoinUntil && s_JoinCode == s_LastGameCode;
+		NetLobby::LeaveBecause(isRejoining ? "" : error);
+		s_RejoinUntil = rejoinUntil;
+	}
+
+	// Test hooks, for scripts to host online and join by code until the screens have controls for that. They go when the controls come.
+	const char* s_TestHostReach = std::getenv("CCCP_NET_TEST_HOST_REACH"); //!< "online" or "private": who can join the first game hosted.
+	const char* const s_TestJoin = std::getenv("CCCP_NET_TEST_JOIN"); //!< "list": the games screen's Join Game joins the first online game listed, as it does anyway. "code": the code that the host wrote shows as an online game to join.
+	const char* const s_TestCodeFile = std::getenv("CCCP_NET_TEST_CODE_FILE"); //!< Where the host writes the code of its online game.
+
+	NetLobby::Reach TestHostReach(NetLobby::Reach reach) {
+		std::string_view test = s_TestHostReach ? std::exchange(s_TestHostReach, nullptr) : "";
+		return test == "online" ? NetLobby::Reach::Online : (test == "private" ? NetLobby::Reach::OnlinePrivate : reach);
+	}
+
+	void TestWriteCode(const std::string& code) {
+		if (s_TestCodeFile) {
+			std::ofstream(s_TestCodeFile) << code;
+		}
+	}
+
+	void TestListCodeToJoin(std::vector<NetLobby::Game>& games, std::vector<Clock::time_point>& gamesLastHeardFrom) {
+		std::string code;
+		if (s_TestJoin && s_TestCodeFile && std::string_view(s_TestJoin) == "code") {
+			std::ifstream(s_TestCodeFile) >> code;
+		}
+		code = NetLobbyServer::CleanCode(code);
+		if (!code.empty() && std::none_of(games.begin(), games.end(), [&code](const NetLobby::Game& game) { return game.Code == code; })) {
+			games.push_back({"", 0, code, "", "", false, true, code});
+			gamesLastHeardFrom.push_back(Clock::now());
+		}
+	}
 } // namespace
 
 std::string NetLobby::Setup::ToText() const {
@@ -262,9 +486,16 @@ void NetLobby::StartBrowsing() {
 		return;
 	}
 	s_State = State::Browsing;
+	// Online games are asked for on a socket of their own, from the server looked up anew.
+	if (!GetServerAddressText().empty()) {
+		s_ListSocket = NetSocket::OpenUDP();
+		s_LastListing = {};
+		StartServerLookup();
+	}
 }
 
-bool NetLobby::StartHosting() {
+bool NetLobby::StartHosting(Reach reach) {
+	reach = TestHostReach(reach);
 	Leave();
 	s_AnnounceSocket = NetSocket::OpenUDP();
 	NetSocket::Enable(s_AnnounceSocket, SO_BROADCAST);
@@ -274,8 +505,16 @@ bool NetLobby::StartHosting() {
 	sockaddr_in address{};
 	address.sin_family = AF_INET;
 	address.sin_addr.s_addr = htonl(s_TestLobbyPort ? INADDR_LOOPBACK : INADDR_ANY);
+	// Online, the lobby opens again on the port that it had if it can, so that the server takes it for the same machine and ends the relay of the game before. Kept, that relay's introduction would count against the server's limit of two per game for the joiner's next one.
+	static uint16_t s_OnlineGamePort = 0;
+	address.sin_port = htons(reach == Reach::LAN ? uint16_t{0} : s_OnlineGamePort);
+	bool isBound = s_GameSocket >= 0 && bind(s_GameSocket, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0;
+	if (!isBound && address.sin_port != 0) {
+		address.sin_port = 0;
+		isBound = bind(s_GameSocket, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0;
+	}
 	socklen_t addressSize = sizeof(address);
-	if (s_AnnounceSocket < 0 || s_GameSocket < 0 || bind(s_GameSocket, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0 || getsockname(s_GameSocket, reinterpret_cast<sockaddr*>(&address), &addressSize) != 0) {
+	if (s_AnnounceSocket < 0 || s_GameSocket < 0 || !isBound || getsockname(s_GameSocket, reinterpret_cast<sockaddr*>(&address), &addressSize) != 0) {
 		NetSocket::Close(s_AnnounceSocket);
 		NetSocket::Close(s_GameSocket);
 		s_Error = "Can't host a game on this network.";
@@ -284,7 +523,33 @@ bool NetLobby::StartHosting() {
 	s_GamePort = ntohs(address.sin_port);
 	s_LastAnnouncement = {};
 	s_State = State::Hosting;
+	s_HostedReach = reach;
+	if (reach != Reach::LAN) {
+		s_OnlineGamePort = static_cast<uint16_t>(s_GamePort);
+		s_LastHostRequest.clear();
+		StartServerLookup();
+	}
 	return true;
+}
+
+NetLobby::Reach NetLobby::GetHostedReach() {
+	return s_HostedReach;
+}
+
+const std::string& NetLobby::GetHostedCode() {
+	return s_HostedCode;
+}
+
+bool NetLobby::IsOnline() {
+	return (s_State == State::Hosting && s_HostedReach != Reach::LAN) || (s_State == State::Joined && !s_JoinCode.empty());
+}
+
+bool NetLobby::IsRelayed() {
+	return s_State == State::Hosting ? s_HasPeer && IsFromServer(s_PeerAddress) : s_State == State::Joined && s_RelayedTime.has_value();
+}
+
+const std::string& NetLobby::GetServerStatus() {
+	return s_ServerStatus;
 }
 
 void NetLobby::SetHostedSetup(const Setup& setup) {
@@ -294,6 +559,14 @@ void NetLobby::SetHostedSetup(const Setup& setup) {
 }
 
 bool NetLobby::Join(const Game& game) {
+	if (game.Online) {
+		std::string hostName = game.HostName;
+		bool isJoining = JoinByCode(game.Code);
+		if (isJoining) {
+			s_PeerName = hostName;
+		}
+		return isJoining;
+	}
 	Leave();
 	sockaddr_in address{};
 	address.sin_family = AF_INET;
@@ -311,12 +584,54 @@ bool NetLobby::Join(const Game& game) {
 	return true;
 }
 
+bool NetLobby::JoinByCode(const std::string& typedCode) {
+	std::string code = NetLobbyServer::CleanCode(typedCode);
+	if (code.empty()) {
+		s_Error = "That isn't a game code.";
+		return false;
+	}
+	Leave();
+	// The socket stays unconnected until it is known which way the host is reached, and it is bound now for the server to be told its port.
+	s_GameSocket = NetSocket::OpenUDP();
+	sockaddr_in address{};
+	address.sin_family = AF_INET;
+	address.sin_addr.s_addr = htonl(INADDR_ANY);
+	socklen_t addressSize = sizeof(address);
+	if (s_GameSocket < 0 || bind(s_GameSocket, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0 || getsockname(s_GameSocket, reinterpret_cast<sockaddr*>(&address), &addressSize) != 0) {
+		NetSocket::Close(s_GameSocket);
+		s_Error = "Can't connect to " + code + ".";
+		return false;
+	}
+	s_GamePort = ntohs(address.sin_port);
+	s_JoinCode = code;
+	s_PeerName = code;
+	s_JoinTime = Clock::now();
+	s_LastSend = {};
+	s_State = State::Joined;
+	StartServerLookup();
+	return true;
+}
+
 void NetLobby::Leave() {
+	UnhostOnline();
 	if (s_GameSocket >= 0 && (s_State == State::Joined || s_HasPeer)) {
 		SendOnGameSocket("L leave", s_State == State::Joined ? nullptr : &s_PeerAddress);
 	}
 	NetSocket::Close(s_AnnounceSocket);
 	NetSocket::Close(s_GameSocket);
+	NetSocket::Close(s_ListSocket);
+	s_ServerLookup.reset();
+	s_ServerAddress.reset();
+	s_ServerLookupFailed = false;
+	s_ServerStatus.clear();
+	s_ListingPage = -1;
+	s_HostedReach = Reach::LAN;
+	s_HostedCode.clear();
+	s_Introductions.clear();
+	s_PeerToken.clear();
+	s_JoinCode.clear();
+	s_Session.reset();
+	s_RelayedTime.reset();
 	s_PeerPieces = {};
 	s_StrangerPieces = {};
 	s_State = State::Idle;
@@ -370,8 +685,9 @@ void NetLobby::GameEnded() {
 	}
 }
 
-bool NetLobby::TakeHostReturn(Setup& setup) {
+bool NetLobby::TakeHostReturn(Setup& setup, Reach& reach) {
 	setup = s_LobbySetup;
+	reach = s_LastGameReach;
 	return std::exchange(s_HostReturnIsPending, false);
 }
 
@@ -380,7 +696,8 @@ bool NetLobby::TakeJoinerReturn() {
 }
 
 bool NetLobby::IsLobbyToRejoin(const Game& game) {
-	return s_State == State::Browsing && Clock::now() < s_RejoinUntil && game.HostName == s_LastHostName && !game.Full;
+	// An online lobby is found again by its code, since names aren't unique online.
+	return s_State == State::Browsing && Clock::now() < s_RejoinUntil && game.HostName == s_LastHostName && !game.Full && !game.Online && s_LastGameCode.empty();
 }
 
 std::string NetLobby::GetHostToRejoin() {
@@ -409,16 +726,19 @@ void NetLobby::HandleAnnouncement(const std::string& text, const sockaddr_in& se
 	char address[INET_ADDRSTRLEN] = {};
 	inet_ntop(AF_INET, &sender.sin_addr, address, sizeof(address));
 	Game game{address, std::atoi(lines[1].c_str()), lines[3].substr(0, 32), lines[4].substr(0, 64), lines[5].substr(0, 64), lines[2] == "1"};
+	// The games on the network come before the online ones.
+	size_t networkGames = static_cast<size_t>(std::find_if(s_Games.begin(), s_Games.end(), [](const Game& listed) { return listed.Online; }) - s_Games.begin());
 	// A host on this same machine is heard both directly and over the network, and only has to be listed once.
 	size_t index = 0;
-	while (index < s_Games.size() && (s_Games[index].Port != game.Port || s_Games[index].HostName != game.HostName)) {
+	while (index < networkGames && (s_Games[index].Port != game.Port || s_Games[index].HostName != game.HostName)) {
 		++index;
 	}
-	if (index == s_Games.size() && s_Games.size() < 32) {
-		s_Games.emplace_back();
-		s_GamesLastHeardFrom.emplace_back();
+	if (index == networkGames && networkGames < 32) {
+		s_Games.emplace(s_Games.begin() + static_cast<std::ptrdiff_t>(index));
+		s_GamesLastHeardFrom.emplace(s_GamesLastHeardFrom.begin() + static_cast<std::ptrdiff_t>(index));
+		++networkGames;
 	}
-	if (index < s_Games.size()) {
+	if (index < networkGames) {
 		// The direct way to a host on this machine is the one that is sure to work.
 		if (s_Games[index].Address == "127.0.0.1") {
 			game.Address = s_Games[index].Address;
@@ -435,9 +755,18 @@ void NetLobby::HandleHostSide(const std::string& received, const sockaddr_in& se
 	std::string controlScheme = TakePart(message, c_ControlSchemeMark);
 	std::vector<std::string> lines = SplitLines(message);
 	bool fromPeer = s_HasPeer && sender.sin_addr.s_addr == s_PeerAddress.sin_addr.s_addr && sender.sin_port == s_PeerAddress.sin_port;
+	bool isOnline = s_HostedReach != Reach::LAN;
+	if (isOnline && s_ForceRelay && !IsFromServer(sender)) {
+		return;
+	}
+	// Online, only a machine that the server introduced in the last 30 s is let in, by the session token that came with the introduction. The one that joined is known by it whichever way it comes, as it comes another way once it is relayed.
+	std::string token = lines.size() > 3 ? lines[3] : "";
+	bool isIntroduced = std::any_of(s_Introductions.begin(), s_Introductions.end(), [&token](const Introduction& introduction) { return introduction.Peer.Token == token; });
+	bool isPeer = isOnline ? s_HasPeer && token == s_PeerToken : fromPeer;
+	bool mayJoin = !s_HasPeer && (!isOnline || isIntroduced);
 	if (lines.empty()) {
 		return;
-	} else if (lines[0] == "L join" && lines.size() >= 3 && (fromPeer || !s_HasPeer)) {
+	} else if (lines[0] == "L join" && lines.size() >= 3 && (isPeer || mayJoin)) {
 		// The device, the request number and the request are a line each, and the setup that the player is ready for is the rest.
 		std::vector<std::string> extraLines = SplitLines(extras);
 		extraLines.resize(std::max<size_t>(extraLines.size(), 3));
@@ -457,19 +786,25 @@ void NetLobby::HandleHostSide(const std::string& received, const sockaddr_in& se
 		if (lines[1] != "1") {
 			s_Starting = false;
 		}
+		// A new machine's pieces start over, as its message numbers do.
+		if (!s_HasPeer) {
+			s_PeerPieces = {};
+		}
 		s_HasPeer = true;
 		s_PeerAddress = sender;
+		s_PeerToken = token;
 		s_PeerLastHeardFrom = Clock::now();
 		s_PeerReady = lines[1] == "1";
-		s_PeerName = lines[2].substr(0, 32);
+		s_PeerName = SettingsMan::PlayerNameSafe(lines[2]);
 		s_PeerControlScheme = controlScheme;
 		s_PeerAgreement = agreement;
-	} else if (lines[0] == "L join") {
+	} else if (lines[0] == "L join" && (!isOnline || (isIntroduced && token != s_PeerToken))) {
 		SendOnGameSocket("L full", &sender);
 	} else if (fromPeer && lines[0] == "L leave") {
 		s_HasPeer = false;
 		s_Starting = false;
 		s_PeerRequest.clear();
+		s_PeerPieces = {};
 	} else if (fromPeer && lines[0] == "L started" && s_Starting) {
 		s_GameIsToStart = true;
 	}
@@ -493,7 +828,7 @@ void NetLobby::HandleJoinerSide(const std::string& received) {
 		if (setup.FromText(text.substr(setupStart + 1))) {
 			s_HasPeer = true;
 			s_PeerLastHeardFrom = Clock::now();
-			s_PeerName = text.substr(nameStart + 1, setupStart - nameStart - 1).substr(0, 32);
+			s_PeerName = SettingsMan::PlayerNameSafe(text.substr(nameStart + 1, setupStart - nameStart - 1));
 			// Being ready was for the game as it was set up then. The game that starts is that one with its random techs settled, so it differing is as it should be.
 			if (!isStart && s_Ready && setup.ToText() != s_ReadySetup) {
 				Setup readySetup;
@@ -511,9 +846,92 @@ void NetLobby::HandleJoinerSide(const std::string& received) {
 	}
 }
 
+void NetLobby::HandleServerMessage(std::string_view datagram, const sockaddr_in& sender) {
+	if (!IsFromServer(sender)) {
+		return;
+	}
+	Fuzzing::SaveSeed("lobby-server-message", std::string(datagram));
+	using Kind = NetLobbyServer::Reply::Kind;
+	NetLobbyServer::Reply reply = NetLobbyServer::Parse(datagram);
+	if (reply.What == Kind::None) {
+		return;
+	}
+	s_ServerAnswered = true;
+	s_ServerAskedAt.reset();
+	auto now = Clock::now();
+	// Anything else that the server sends is not what this machine is waiting for, and is dropped.
+	if (s_State == State::Browsing && reply.What == Kind::Games && reply.Page == s_ListingPage) {
+		for (const NetLobbyServer::ListedGame& listed: reply.Games) {
+			s_Listing.push_back({"", 0, listed.Name, listed.Activity, listed.Scene, listed.Full, true, listed.Code});
+		}
+		if (reply.More && s_ListingPage + 1 < c_ListPages) {
+			SendToServer(s_ListSocket, NetLobbyServer::List(std::to_string(c_SimVersion), ++s_ListingPage), true);
+			return;
+		}
+		// The whole list is in, and the online games that it doesn't have are gone.
+		s_ListingPage = -1;
+		auto firstOnline = std::find_if(s_Games.begin(), s_Games.end(), [](const Game& game) { return game.Online; });
+		s_GamesLastHeardFrom.resize(static_cast<size_t>(firstOnline - s_Games.begin()));
+		s_Games.erase(firstOnline, s_Games.end());
+		for (Game& game: s_Listing) {
+			s_Games.push_back(std::move(game));
+			s_GamesLastHeardFrom.push_back(now);
+		}
+		s_Listing.clear();
+	} else if (s_State == State::Hosting && s_HostedReach != Reach::LAN) {
+		auto introduction = std::find_if(s_Introductions.begin(), s_Introductions.end(), [&reply](const Introduction& introduced) { return introduced.Peer.Token == reply.Token; });
+		if (reply.What == Kind::Hosted) {
+			s_HostSecret = reply.Secret;
+			if (reply.Code != s_HostedCode) {
+				s_HostedCode = reply.Code;
+				TestWriteCode(s_HostedCode);
+			}
+		} else if (reply.What == Kind::Peer && reply.AsHost && reply.Code == s_HostedCode && introduction == s_Introductions.end()) {
+			// A hostile server isn't to grow this without end: the server itself has at most 8 sessions per game.
+			if (s_Introductions.size() >= 8) {
+				s_Introductions.erase(s_Introductions.begin());
+			}
+			s_Introductions.push_back({reply, now});
+			// What a relayed machine sends comes from the server's address too, so the pieces of the one before are forgotten.
+			s_StrangerPieces = {};
+			g_ConsoleMan.PrintString("Lobby: the game server introduced a player.");
+		} else if (reply.What == Kind::RelayAsked && introduction != s_Introductions.end()) {
+			introduction->RelayIsAsked = true;
+		} else if (reply.What == Kind::Relayed && introduction != s_Introductions.end() && !introduction->Relayed) {
+			introduction->Relayed = true;
+			if (s_HasPeer && s_PeerToken == reply.Token) {
+				s_PeerAddress = sender;
+			}
+			g_ConsoleMan.PrintString("Lobby: the game server relays what the two machines send each other.");
+		}
+	} else if (s_State == State::Joined && !s_JoinCode.empty()) {
+		bool answersJoin = !s_Session && reply.Code == s_JoinCode;
+		if (reply.What == Kind::Peer && !reply.AsHost && answersJoin) {
+			s_Session = reply;
+			s_SessionTime = now;
+			s_LastSend = {};
+			if (!reply.Name.empty()) {
+				s_PeerName = reply.Name;
+			}
+			g_ConsoleMan.PrintString("Lobby: the game server introduced the host.");
+		} else if (reply.What == Kind::NoGame && answersJoin) {
+			FailJoin("No game has the code " + s_JoinCode + ".");
+		} else if (reply.What == Kind::Full && answersJoin) {
+			FailJoin(s_PeerName + "'s game is full.");
+		} else if (reply.What == Kind::Relayed && s_Session && reply.Token == s_Session->Token && !s_RelayedTime) {
+			connect(s_GameSocket, reinterpret_cast<const sockaddr*>(&sender), sizeof(sender));
+			s_RelayedTime = now;
+			s_LastSend = {};
+			g_ConsoleMan.PrintString("Lobby: the game server relays what the two machines send each other.");
+		}
+	}
+}
+
 void NetLobby::Update() {
 	auto now = Clock::now();
 	char buffer[16384];
+	TakeServerLookup();
+	UpdateServerStatus();
 
 	if (s_State == State::Browsing) {
 		sockaddr_in sender{};
@@ -524,16 +942,42 @@ void NetLobby::Update() {
 			HandleAnnouncement(text, sender);
 		}
 		for (size_t index = s_Games.size(); index-- > 0;) {
-			if (now - s_GamesLastHeardFrom[index] > c_Timeout) {
+			// Online games stay until a listing no longer has them.
+			if (!s_Games[index].Online && now - s_GamesLastHeardFrom[index] > c_Timeout) {
 				s_Games.erase(s_Games.begin() + static_cast<std::ptrdiff_t>(index));
 				s_GamesLastHeardFrom.erase(s_GamesLastHeardFrom.begin() + static_cast<std::ptrdiff_t>(index));
 			}
+		}
+		for (int received; s_ListSocket >= 0 && (received = NetSocket::ReceiveNow(s_ListSocket, buffer, sizeof(buffer), reinterpret_cast<sockaddr*>(&sender), &senderSize)) > 0; senderSize = sizeof(sender)) {
+			HandleServerMessage(std::string_view(buffer, static_cast<size_t>(received)), sender);
+		}
+		if (s_ListSocket >= 0 && s_ServerAddress && now - s_LastListing > c_ListInterval) {
+			s_LastListing = now;
+			s_ListingPage = 0;
+			s_Listing.clear();
+			SendToServer(s_ListSocket, NetLobbyServer::List(std::to_string(c_SimVersion), 0), true);
+		}
+		TestListCodeToJoin(s_Games, s_GamesLastHeardFrom);
+		// After an online game the host's lobby is joined again by its code, once it is open again.
+		if (!s_LastGameCode.empty() && now < s_RejoinUntil && now - s_LastRejoin > c_RejoinInterval) {
+			s_LastRejoin = now;
+			Clock::time_point rejoinUntil = s_RejoinUntil;
+			std::string hostName = s_LastHostName;
+			if (JoinByCode(s_LastGameCode)) {
+				s_PeerName = hostName;
+			}
+			s_RejoinUntil = rejoinUntil;
 		}
 	} else if (s_State == State::Hosting) {
 		sockaddr_in sender{};
 		socklen_t senderSize = sizeof(sender);
 		for (int received; (received = NetSocket::ReceiveNow(s_GameSocket, buffer, sizeof(buffer), reinterpret_cast<sockaddr*>(&sender), &senderSize)) > 0; senderSize = sizeof(sender)) {
-			std::optional<std::string> message = TakeFromGameSocket(std::string_view(buffer, static_cast<size_t>(received)), sender);
+			std::string_view datagram(buffer, static_cast<size_t>(received));
+			if (NetLobbyServer::IsServerMessage(datagram)) {
+				HandleServerMessage(datagram, sender);
+				continue;
+			}
+			std::optional<std::string> message = TakeFromGameSocket(datagram, sender);
 			if (!message) {
 				continue;
 			}
@@ -544,30 +988,101 @@ void NetLobby::Update() {
 		if (s_HasPeer && now - s_PeerLastHeardFrom > (s_Starting ? c_StartTimeout : c_Timeout) && !s_GameIsToStart) {
 			s_HasPeer = false;
 			s_Starting = false;
+			s_PeerPieces = {};
 		}
 		if (s_HasPeer && now - s_LastSend > c_SendInterval) {
 			s_LastSend = now;
 			std::string text = (s_Starting ? "L start\n" : "L lobby\n") + GetPlayerName() + "\n" + s_Setup.ToText() + c_ControlSchemeMark + GetOwnControlSchemeText() + c_AgreementMark + GetAgreementText() + c_ExtrasMark + std::to_string(GetOwnDevice());
 			SendOnGameSocket(text, &s_PeerAddress);
 		}
-		if (now - s_LastAnnouncement > c_AnnounceInterval) {
+		if (s_HostedReach == Reach::LAN && now - s_LastAnnouncement > c_AnnounceInterval) {
 			s_LastAnnouncement = now;
 			// The names are cut to what listeners keep of them, which keeps an announcement far under the datagram limit.
-			Announce(std::string(c_AnnounceMark) + "\n" + std::to_string(s_GamePort) + "\n" + (s_HasPeer ? "1" : "0") + "\n" + GetPlayerName().substr(0, 32) + "\n" + s_Setup.ActivityPreset.substr(s_Setup.ActivityPreset.find('/') + 1).substr(0, 64) + "\n" + s_Setup.ScenePreset.substr(s_Setup.ScenePreset.find('/') + 1).substr(0, 64));
+			Announce(std::string(c_AnnounceMark) + "\n" + std::to_string(s_GamePort) + "\n" + (s_HasPeer ? "1" : "0") + "\n" + GetPlayerName().substr(0, 32) + "\n" + ShortPresetName(s_Setup.ActivityPreset).substr(0, 64) + "\n" + ShortPresetName(s_Setup.ScenePreset).substr(0, 64));
+		} else if (s_HostedReach != Reach::LAN) {
+			// The game goes on the server again every 2 s to stay listed, and at once when what the list shows of it changes.
+			std::string request = NetLobbyServer::Host(s_HostSecret, s_HostedReach == Reach::Online, std::to_string(c_SimVersion), GetPlayerName(), ShortPresetName(s_Setup.ActivityPreset), ShortPresetName(s_Setup.ScenePreset), s_HasPeer, GetOwnAddress());
+			if (s_ServerAddress && (request != s_LastHostRequest || now - s_LastHostRequestTime > c_HostInterval)) {
+				s_LastHostRequest = request;
+				s_LastHostRequestTime = now;
+				SendToServer(s_GameSocket, request, true);
+			}
+			std::erase_if(s_Introductions, [&now](const Introduction& introduction) { return now - introduction.Time > c_IntroductionTime; });
+			if (now - s_LastPunch > c_PunchInterval) {
+				s_LastPunch = now;
+				for (const Introduction& introduction: s_Introductions) {
+					// Sending the joiner's way gets its router to let the joiner's L join through, and the host's router to let the answer to it through.
+					for (const sockaddr_in& address: {introduction.Peer.Public, introduction.Peer.LAN}) {
+						if (now - introduction.Time < c_PunchTime && !s_ForceRelay && MaySendTo(address)) {
+							SendOnGameSocket("L punch", &address);
+						}
+					}
+					if (introduction.RelayIsAsked && !introduction.Relayed) {
+						SendToServer(s_GameSocket, NetLobbyServer::Relay(introduction.Peer.Key), false);
+					}
+				}
+			}
 		}
 	} else if (s_State == State::Joined) {
-		for (int received; (received = NetSocket::ReceiveNow(s_GameSocket, buffer, sizeof(buffer))) > 0;) {
-			std::optional<std::string> text = TakeFromGameSocket(std::string_view(buffer, static_cast<size_t>(received)), sockaddr_in{});
+		sockaddr_in sender{};
+		socklen_t senderSize = sizeof(sender);
+		for (int received; (received = NetSocket::ReceiveNow(s_GameSocket, buffer, sizeof(buffer), reinterpret_cast<sockaddr*>(&sender), &senderSize)) > 0; senderSize = sizeof(sender)) {
+			std::string_view datagram(buffer, static_cast<size_t>(received));
+			if (NetLobbyServer::IsServerMessage(datagram)) {
+				HandleServerMessage(datagram, sender);
+				if (s_State != State::Joined) {
+					return;
+				}
+				continue;
+			}
+			std::optional<std::string> text = TakeFromGameSocket(datagram, sockaddr_in{});
 			if (!text) {
 				continue;
 			}
 			Fuzzing::SaveSeed("lobby-joiner", *text);
+			bool hadPeer = s_HasPeer;
 			HandleJoinerSide(*text);
 			if (s_State != State::Joined) {
 				return;
 			}
+			// Online, the first answer from the host decides which way it is reached: at one of its addresses, or through the relay.
+			if (!hadPeer && s_HasPeer && !s_JoinCode.empty()) {
+				connect(s_GameSocket, reinterpret_cast<sockaddr*>(&sender), sizeof(sender));
+			}
 		}
-		if (now - s_PeerLastHeardFrom > c_Timeout && !s_GameIsToStart) {
+		auto joinText = [] {
+			std::string text = "L join\n" + std::string(s_Ready ? "1" : "0") + "\n" + GetPlayerName() + "\n" + (s_Session ? s_Session->Token : "") + c_ControlSchemeMark + GetOwnControlSchemeText() + c_AgreementMark + GetAgreementText();
+			return text + c_ExtrasMark + std::to_string(GetOwnDevice()) + "\n" + std::to_string(s_RequestCount) + "\n" + s_Request + "\n" + (s_Ready ? s_ReadySetup : "");
+		};
+		if (!s_JoinCode.empty() && !s_HasPeer && !s_Session) {
+			if (s_ServerLookupFailed || now - s_JoinTime > c_ServerAnswerTimeout) {
+				FailJoin(c_CantReachServer);
+			} else if (s_ServerAddress && now - s_LastSend > c_JoinInterval) {
+				s_LastSend = now;
+				SendToServer(s_GameSocket, NetLobbyServer::Join(s_JoinCode, GetOwnAddress()), true);
+			}
+			return;
+		} else if (!s_JoinCode.empty() && !s_HasPeer && !s_RelayedTime) {
+			if (now - s_SessionTime > c_PunchTime + c_RelayTimeout) {
+				FailJoin("Can't connect to " + s_PeerName + ".");
+			} else if (now - s_LastSend > c_PunchInterval) {
+				s_LastSend = now;
+				std::string text = joinText();
+				for (const sockaddr_in& address: {s_Session->Public, s_Session->LAN}) {
+					if (MaySendTo(address)) {
+						SendOnGameSocket(text, &address);
+					}
+				}
+				// Some routers let nothing through that their own machine didn't ask for first, and with one of those at each end the server passes everything on.
+				if (s_ForceRelay || now - s_SessionTime > c_PunchTime) {
+					SendToServer(s_GameSocket, NetLobbyServer::Relay(s_Session->Key), false);
+				}
+			}
+			return;
+		} else if (!s_JoinCode.empty() && !s_HasPeer && now - *s_RelayedTime > c_RelayTimeout) {
+			FailJoin("Can't connect to " + s_PeerName + ".");
+			return;
+		} else if ((s_JoinCode.empty() || s_HasPeer) && now - s_PeerLastHeardFrom > c_Timeout && !s_GameIsToStart) {
 			std::string error = s_HasPeer ? "Lost the connection to " + s_PeerName + "." : s_PeerName + " didn't answer.";
 			Leave();
 			s_Error = error;
@@ -575,9 +1090,7 @@ void NetLobby::Update() {
 		}
 		if (now - s_LastSend > c_SendInterval) {
 			s_LastSend = now;
-			std::string text = "L join\n" + std::string(s_Ready ? "1" : "0") + "\n" + GetPlayerName() + c_ControlSchemeMark + GetOwnControlSchemeText() + c_AgreementMark + GetAgreementText();
-			text += c_ExtrasMark + std::to_string(GetOwnDevice()) + "\n" + std::to_string(s_RequestCount) + "\n" + s_Request + "\n" + (s_Ready ? s_ReadySetup : "");
-			SendOnGameSocket(text);
+			SendOnGameSocket(joinText());
 		}
 	}
 }
@@ -789,6 +1302,8 @@ bool NetLobby::LaunchGame() {
 	}
 	g_ActivityMan.SetStartActivity(gameActivity);
 
+	// A game being played isn't listed, and its lobby gets the same code when it opens again after it. This goes before the socket is connected to the other machine, after which it can't send elsewhere.
+	UnhostOnline();
 	if (s_State == State::Hosting) {
 		connect(s_GameSocket, reinterpret_cast<sockaddr*>(&s_PeerAddress), sizeof(s_PeerAddress));
 	} else {
@@ -802,6 +1317,8 @@ bool NetLobby::LaunchGame() {
 	NetLockstep::SetPeerName(s_PeerName);
 	s_LastGameWasHosted = s_State == State::Hosting;
 	s_LastHostName = s_PeerName;
+	s_LastGameCode = s_State == State::Hosting ? s_HostedCode : s_JoinCode;
+	s_LastGameReach = s_HostedReach;
 	s_HostReturnIsPending = false;
 	s_JoinerReturnIsPending = false;
 	// The connection is NetLockstep's now, and isn't to be closed or said goodbye over.

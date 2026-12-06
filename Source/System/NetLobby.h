@@ -1,18 +1,22 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 #include <vector>
 
 struct sockaddr_in;
 
 namespace RTE {
 
-	/// Gets two machines on the same local network together for a game of NetLockstep, from the menus.
-	/// The machine that hosts keeps announcing its game to the network, and the other one picks it from the games that it hears of. The host then shows the other machine how the game is set up, and starts it once the other player is ready.
-	/// shortcut: local network only, and two players. Finding games further away takes a server that both machines can reach, see the punch-through item of the todo.
+	/// Gets two machines together for a game of NetLockstep, from the menus.
+	/// On a LAN the machine that hosts keeps announcing its game to the network, and the other one picks it from the games that it hears of. Online the lobby server lists the game or knows it by code, introduces the two machines so that they can reach each other through their routers, and passes their traffic on when they still can't. The host then shows the other machine how the game is set up, and starts it once the other player is ready.
+	/// shortcut: two players.
 	class NetLobby {
 
 	public:
+		/// Who can join a hosted game: machines on the network, anyone through the lobby server's list, or only those who have its code.
+		enum class Reach { LAN, Online, OnlinePrivate };
+
 		/// A game that a machine on the network is hosting.
 		struct Game {
 			std::string Address; //!< The address of the host.
@@ -21,6 +25,8 @@ namespace RTE {
 			std::string Activity; //!< The name of the Activity that is set up.
 			std::string Scene; //!< The name of the Scene that is set up.
 			bool Full = false; //!< Whether someone has already joined it.
+			bool Online = false; //!< Whether the lobby server listed it, rather than the host announcing it on the network. Online games have no address or port, only a code.
+			std::string Code; //!< The code that the lobby server knows an online game by.
 		};
 
 		/// How a game is set up, which is all that the two machines need to agree on to start the same one.
@@ -55,22 +61,43 @@ namespace RTE {
 			}
 		};
 
-		/// Starts listening for the games that are being hosted on the network. Does nothing if already listening.
+		/// Starts listening for the games that are being hosted on the network, and asking the lobby server for its list if there is one. Does nothing if already listening.
 		static void StartBrowsing();
 
-		/// Gets the games that are being hosted on the network right now.
+		/// Gets the games that are being hosted right now: the ones on the network, then the online ones.
 		static const std::vector<Game>& GetGames() { return s_Games; }
 
-		/// Starts hosting a game, and announcing it to the network.
+		/// Starts hosting a game, and announcing it to the network or putting it on the lobby server.
+		/// @param reach Who can join it.
 		/// @return Whether that worked.
-		static bool StartHosting();
+		static bool StartHosting(Reach reach = Reach::LAN);
+
+		/// Gets who can join the hosted game.
+		static Reach GetHostedReach();
+
+		/// Gets the code of the game hosted online, or nothing until the server has answered.
+		static const std::string& GetHostedCode();
 
 		/// Sets how the hosted game is set up, for the other player to see.
 		static void SetHostedSetup(const Setup& setup);
 
-		/// Joins a game that is being hosted.
+		/// Joins a game that is being hosted. An online game is joined by its code, see JoinByCode.
 		/// @return Whether that could be tried. It takes hearing from the host for it to have worked, see HasPeer.
 		static bool Join(const Game& game);
+
+		/// Joins an online game by its code, through the lobby server.
+		/// @param typedCode The code as the player typed it.
+		/// @return Whether that could be tried. If it isn't a code, false, and GetError says so.
+		static bool JoinByCode(const std::string& typedCode);
+
+		/// Gets whether this machine is hosting a game online, or joined to an online game.
+		static bool IsOnline();
+
+		/// Gets whether the lobby server passes on what the two machines send each other, since they couldn't reach each other directly.
+		static bool IsRelayed();
+
+		/// Gets what there is to say about the lobby server, or nothing: "Contacting the game server..." or "Can't reach the game server. LAN games still work."
+		static const std::string& GetServerStatus();
 
 		/// Sets whether this machine's player is ready to start, when it joined a game. Being ready is for the game as it is set up right then, and ends when the setup changes.
 		static void SetReady(bool ready);
@@ -95,8 +122,9 @@ namespace RTE {
 
 		/// Takes the setup of the lobby to open again, on the machine that hosted the game that just ended.
 		/// @param setup Gets set to how the lobby was set up when the game started.
+		/// @param reach Gets set to who could join the lobby.
 		/// @return Whether there is one to open again, which there is once after each game.
-		static bool TakeHostReturn(Setup& setup);
+		static bool TakeHostReturn(Setup& setup, Reach& reach);
 
 		/// Takes whether this machine joined the game that just ended, and so is to go back to where games are joined.
 		static bool TakeJoinerReturn();
@@ -204,6 +232,11 @@ namespace RTE {
 		static const std::string& GetError() { return s_Error; }
 
 	private:
+		/// Takes in a datagram that starts like a lobby server's message. It is believed only from the server's address, and only when it is what this machine is waiting for.
+		/// @param datagram What arrived.
+		/// @param sender Where it came from.
+		static void HandleServerMessage(std::string_view datagram, const sockaddr_in& sender);
+
 		enum class State { Idle, Browsing, Hosting, Joined };
 
 		static State s_State;

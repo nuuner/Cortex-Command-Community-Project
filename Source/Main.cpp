@@ -450,7 +450,8 @@ static void RunUIScript() {
 			std::cerr << "LAN check\t" << label << '\t' << NetLobby::IsHosting() << '\t' << NetLobby::IsJoined() << '\t' << NetLobby::HasPeer()
 			          << '\t' << setup.ScenePreset << '\t' << setup.PlayerTeams[0] << '\t' << setup.PlayerTeams[1] << '\t' << NetLobby::IsReady()
 			          << '\t' << NetLobby::GetOwnControlsName() << '\t' << NetLockstep::IsActive() << '\t' << overlay << '\t' << NetLockstep::GetLastGameEnding() << '\t'
-			          << g_UInputMan.GetControlScheme(NetLockstep::IsActive() ? NetLockstep::GetLocalPlayer() : 0)->GetKeyMapping(InputElements::INPUT_FIRE) << std::endl;
+			          << g_UInputMan.GetControlScheme(NetLockstep::IsActive() ? NetLockstep::GetLocalPlayer() : 0)->GetKeyMapping(InputElements::INPUT_FIRE) << '\t'
+			          << NetLobby::IsOnline() << '\t' << NetLobby::IsRelayed() << '\t' << NetLobby::GetHostedCode() << '\t' << NetLobby::GetServerStatus() << std::endl;
 		} else if (command == "shot") {
 			std::string name;
 			script >> name;
@@ -819,6 +820,10 @@ int main(int argc, char** argv) {
 	DeterminismChecker::Stop();
 	InputRecorder::Stop();
 	NetLockstep::Stop();
+	// A game hosted online leaves the server's list at once, rather than seconds after its host quit.
+	if (NetLobby::IsOnline()) {
+		NetLobby::Leave();
+	}
 
 	DestroyManagers();
 
