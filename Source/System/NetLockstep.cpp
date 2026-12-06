@@ -481,8 +481,8 @@ namespace {
 
 	/// Sends a message right away. A lost message is made up for by the next, so whether it got there isn't checked.
 	/// @param text The message.
-	/// @param artificialLoss Whether the artificial loss may throw away each datagram of it, a piece of a split message on its own as well.
-	void SendNow(const std::string& text, bool artificialLoss = false) {
+	/// @param lossPercent How many of each hundred datagrams of it the artificial loss throws away, a piece of a split message on its own as well. -1 for no artificial loss at all, which is for what is not to be lost.
+	void SendNow(const std::string& text, int lossPercent = -1) {
 		// A whole message that started like a piece would be taken for one.
 		RTEAssert(!text.starts_with(NetFragments::c_PieceMark), "A lockstep message starts like a piece of a split one.");
 		std::lock_guard<std::mutex> lock(s_SendMutex);
@@ -497,9 +497,9 @@ namespace {
 		s_SplitMessageCount += pieces.size() > 1;
 		for (const std::string& piece: pieces) {
 			s_LargestDatagramSent = std::max(s_LargestDatagramSent, piece.size());
-			if (artificialLoss) {
+			if (lossPercent >= 0) {
 				++s_SentMessageCount;
-				if (s_ArtificialLossPercent > 0 && static_cast<int>(s_SendRandom() % 100) < s_ArtificialLossPercent) {
+				if (lossPercent > 0 && static_cast<int>(s_SendRandom() % 100) < lossPercent) {
 					++s_LostMessageCount;
 					continue;
 				}
@@ -536,10 +536,10 @@ namespace {
 	}
 
 	/// Sends what has been held back for long enough, or all of it.
-	void SendHeldBackMessages(bool everything = false) {
+	void SendHeldBackMessages(int lossPercent, bool everything = false) {
 		std::lock_guard<std::mutex> lock(s_HeldBackMutex);
 		while (!s_HeldBackMessages.empty() && (everything || s_HeldBackMessages.front().first <= Clock::now())) {
-			SendNow(s_HeldBackMessages.front().second, true);
+			SendNow(s_HeldBackMessages.front().second, lossPercent);
 			s_HeldBackMessages.pop_front();
 		}
 	}
@@ -614,7 +614,7 @@ void NetLockstep::Connect() {
 		s_SenderThreadRunning = true;
 		s_SenderThread = std::thread([]() {
 			while (s_SenderThreadRunning) {
-				SendHeldBackMessages();
+				SendHeldBackMessages(s_ArtificialLossPercent);
 				std::this_thread::sleep_for(std::chrono::milliseconds(1));
 			}
 		});
@@ -1214,7 +1214,7 @@ void NetLockstep::Stop() {
 		// The other machine may still need this machine's last input to get as far as this one did, so it is sent a few more times in case it gets lost, and so is the goodbye.
 		for (int repeat = 0; repeat < 3 && !s_PeerIsGone; ++repeat) {
 			SendState();
-			SendHeldBackMessages(true);
+			SendHeldBackMessages(s_ArtificialLossPercent, true);
 			SendNow("bye");
 			std::this_thread::sleep_for(std::chrono::milliseconds(5));
 		}
@@ -1479,7 +1479,7 @@ void NetLockstep::SendToPeer(const std::string& text) {
 		// Kept in the order they're to be sent in, so that a message held back for less can overtake one held back for more.
 		s_HeldBackMessages.emplace(std::upper_bound(s_HeldBackMessages.begin(), s_HeldBackMessages.end(), sendAt, [](const Clock::time_point& time, const auto& message) { return time < message.first; }), sendAt, text);
 	} else {
-		SendNow(text, true);
+		SendNow(text, s_ArtificialLossPercent);
 	}
 }
 
