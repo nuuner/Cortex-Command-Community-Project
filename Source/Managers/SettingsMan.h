@@ -4,6 +4,7 @@
 #include "Singleton.h"
 
 #include <list>
+#include <string_view>
 #include <cmath>
 #include <algorithm>
 
@@ -234,6 +235,33 @@ namespace RTE {
 		/// Sets the NAT punch-through server address.
 		/// @param newValue New NAT punch-through server address to connect to.
 		void SetNATServiceAddress(const std::string& newAddress) { m_NATServiceAddress = newAddress.empty() ? "127.0.0.1:61111" : newAddress; }
+
+		/// Makes a string safe to write as a value in Settings.ini: drops what the reader takes as a comment or as the end of the name ('/' and '='), and trims spaces.
+		/// @param value The string to make safe.
+		/// @return The safe string, which may be empty.
+		static std::string IniSafe(const std::string& value) {
+			std::string safe;
+			for (char c : value) {
+				if (c != '/' && c != '=') {
+					safe += c;
+				}
+			}
+			size_t first = safe.find_first_not_of(' ');
+			return first == std::string::npos ? "" : safe.substr(first, safe.find_last_not_of(' ') - first + 1);
+		}
+
+		/// Makes a player name safe to save, to put in a line-based message and to show: letters and digits only, 32 at most.
+		/// @param name The name to make safe.
+		/// @return The safe name, which may be empty.
+		static std::string PlayerNameSafe(std::string_view name) {
+			std::string safe;
+			for (char c : name) {
+				if (safe.size() < 32 && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))) {
+					safe += c;
+				}
+			}
+			return safe;
+		}
 
 		/// Gets the lobby server address for online play.
 		/// @return "host:port"; empty turns online play off.

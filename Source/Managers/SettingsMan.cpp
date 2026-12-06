@@ -297,9 +297,12 @@ int SettingsMan::Save(Writer& writer) const {
 	writer.NewPropertyWithValue("SmartBuyMenuNavigation", m_EnableSmartBuyMenuNavigation);
 	writer.NewPropertyWithValue("ScrapCompactingHeight", g_SceneMan.m_ScrapCompactingHeight);
 	writer.NewPropertyWithValue("AutomaticGoldDeposit", m_AutomaticGoldDeposit);
-	writer.NewPropertyWithValue("PlayerNetworkName", m_PlayerNetworkName);
-	if (!m_LobbyServerAddress.empty()) {
-		writer.NewPropertyWithValue("LobbyServerAddress", m_LobbyServerAddress); // An empty value would read back as the next line.
+	// An empty value would read back as the next line, so those aren't written.
+	if (std::string name = PlayerNameSafe(m_PlayerNetworkName); !name.empty()) {
+		writer.NewPropertyWithValue("PlayerNetworkName", name);
+	}
+	if (std::string address = IniSafe(m_LobbyServerAddress); !address.empty()) {
+		writer.NewPropertyWithValue("LobbyServerAddress", address);
 	}
 
 	writer.NewLine(false, 2);

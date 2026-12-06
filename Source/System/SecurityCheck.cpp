@@ -13,6 +13,7 @@
 #include "PresetMan.h"
 #include "Reader.h"
 #include "Scene.h"
+#include "SettingsMan.h"
 #include "Writer.h"
 
 #include "allegro.h"
@@ -562,6 +563,30 @@ bool SecurityCheck::CheckLobbyServerMessages() {
 	return allPassed;
 }
 
+bool SecurityCheck::CheckSettingsNames() {
+	// Names are saved to Settings.ini and read back, so what the reader treats as a comment or a separator mustn't corrupt it.
+	const std::string path = (std::filesystem::temp_directory_path() / "cccp_names_check.ini").string();
+	const std::vector<std::pair<std::string, std::string>> cases = {{"//x", "x"}, {"/* hi", "hi"}, {"a=b", "ab"}, {"x=", "x"}, {"Mr / Blob", "MrBlob"}, {"plain name", "plainname"}};
+	bool passed = true;
+	for (const auto& [typed, expected] : cases) {
+		g_SettingsMan.SetPlayerNetworkName(typed);
+		g_SettingsMan.SetLobbyServerAddress("host.example:27650");
+		{
+			Writer writer(path);
+			g_SettingsMan.Save(writer);
+		}
+		g_SettingsMan.SetPlayerNetworkName("Dummy");
+		g_SettingsMan.SetLobbyServerAddress("");
+		Reader reader(path, false, nullptr, true, true);
+		g_SettingsMan.Create(reader);
+		bool ok = g_SettingsMan.GetPlayerNetworkName() == expected && g_SettingsMan.GetLobbyServerAddress() == "host.example:27650";
+		std::cout << "Settings name '" << typed << "' came back as '" << g_SettingsMan.GetPlayerNetworkName() << "', address after it " << g_SettingsMan.GetLobbyServerAddress() << (ok ? " ok" : " FAILED") << std::endl;
+		passed = passed && ok;
+	}
+	std::filesystem::remove(path);
+	return passed;
+}
+
 bool SecurityCheck::Run() {
 	// Every check runs, so that all failing cases are printed.
 	bool untrustedInputPassed = UntrustedInput::Check();
@@ -573,7 +598,8 @@ bool SecurityCheck::Run() {
 	bool inputLinesPassed = CheckInputLines();
 	bool literalParserPassed = CheckLiteralParser();
 	bool lockDownPassed = CheckLockDown();
-	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && fragmentsPassed && lobbyServerPassed && inputLinesPassed && literalParserPassed && lockDownPassed;
+	bool settingsNamesPassed = CheckSettingsNames(); // Last, since it changes the settings in memory.
+	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && fragmentsPassed && lobbyServerPassed && inputLinesPassed && literalParserPassed && lockDownPassed && settingsNamesPassed;
 	if (allPassed) {
 		std::cerr << "Security check passed." << std::endl;
 	}

@@ -1,5 +1,7 @@
 #include "NetLobbyServer.h"
 
+#include "SettingsMan.h"
+
 #include <algorithm>
 #include <charconv>
 #include <cstring>
@@ -140,7 +142,7 @@ namespace RTE::NetLobbyServer {
 			for (size_t at = 2; at < fields; at += 5) {
 				ListedGame game;
 				game.Code = CleanCode(field(at));
-				game.Name = Clean(field(at + 1), c_NameMax);
+				game.Name = SettingsMan::PlayerNameSafe(field(at + 1));
 				game.Activity = Clean(field(at + 2), c_TitleMax);
 				game.Scene = Clean(field(at + 3), c_TitleMax);
 				if (game.Code.empty() || (field(at + 4) != "0" && field(at + 4) != "1")) {
@@ -158,7 +160,7 @@ namespace RTE::NetLobbyServer {
 			reply.Code = CleanCode(field(1));
 			reply.Token = std::string(field(2));
 			reply.Key = std::string(field(3));
-			reply.Name = Clean(field(6), c_NameMax);
+			reply.Name = SettingsMan::PlayerNameSafe(field(6));
 			if (reply.Code.empty() || !IsHex16(reply.Token) || !IsHex16(reply.Key) || !ReadAddress(field(4), reply.Public) || !ReadAddress(field(5), reply.LAN)) {
 				return none;
 			}

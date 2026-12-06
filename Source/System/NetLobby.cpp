@@ -711,23 +711,15 @@ std::string NetLobby::GetPlayerName() {
 		name = host;
 		name = name.substr(0, name.find('.'));
 	}
-	name.erase(std::remove_if(name.begin(), name.end(), [](char c) { return c == '\n' || c == '\r'; }), name.end()); // Names go into line-based messages.
-	return name.substr(0, 32);
+	name = SettingsMan::PlayerNameSafe(name);
+	return name.empty() ? "Player" : name;
 }
 
 void NetLobby::SetPlayerName(const std::string& name) {
-	std::string clean;
-	for (char c : name) {
-		if (c >= ' ' && c <= '~') {
-			clean += c;
-		}
-	}
-	size_t first = clean.find_first_not_of(' ');
-	if (first == std::string::npos) {
+	std::string clean = SettingsMan::PlayerNameSafe(name);
+	if (clean.empty()) {
 		return;
 	}
-	clean = clean.substr(first, clean.find_last_not_of(' ') - first + 1).substr(0, 32);
-	clean.erase(clean.find_last_not_of(' ') + 1); // The cut can leave a space at the end.
 	g_SettingsMan.SetPlayerNetworkName(clean);
 	g_SettingsMan.UpdateSettingsFile();
 }

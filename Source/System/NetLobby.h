@@ -170,12 +170,12 @@ namespace RTE {
 		/// @return Whether the player has set a name for lobbies: PlayerNetworkName is neither empty nor "Dummy".
 		static bool HasPlayerName();
 
-		/// Gets the name this machine goes by in lobbies, with no line breaks and 32 characters at most.
+		/// Gets the name this machine goes by in lobbies, as letters and digits only, 32 at most ("Player" if none are left).
 		/// @return CCCP_NET_NAME if set (for testing two games on one machine), else the set name, else the computer's name.
 		static std::string GetPlayerName();
 
 		/// Sets the player's name and saves settings.
-		/// @param name Cut down to printable ASCII, trimmed, 32 at most. If nothing is left the name stays as it is.
+		/// @param name Cut down to letters and digits, 32 at most. If nothing is left the name stays as it is.
 		static void SetPlayerName(const std::string& name);
 
 		/// @return CCCP_LOBBY_SERVER if set and not empty, else the lobby server address setting.

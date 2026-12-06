@@ -54,5 +54,9 @@ namespace RTE {
 		/// Checks that the Lua states are locked down the way a multiplayer game leaves them: no system libraries, bytecode or file writing. Run last, since it locks this process down.
 		/// @return Whether all the cases passed.
 		static bool CheckLockDown();
+
+		/// Checks that names with comment marks or "=" in them survive a save to Settings.ini and a load, with the setting after them intact.
+		/// @return Whether all the cases passed.
+		static bool CheckSettingsNames();
 	};
 } // namespace RTE
