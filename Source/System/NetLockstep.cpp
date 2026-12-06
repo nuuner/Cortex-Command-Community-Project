@@ -1346,6 +1346,12 @@ void NetLockstep::PrepareGameStart() {
 		s_StartedFromMenus = true;
 		s_LeaveIsWanted = false;
 		s_LastGameEnding.clear();
+		{
+			// So that the log line at the end is about this game.
+			std::lock_guard<std::mutex> lock(s_SendMutex);
+			s_LargestDatagramSent = 0;
+			s_SplitMessageCount = 0;
+		}
 
 		// Whatever is left of a game before this one is forgotten.
 		StartEpoch(0);
