@@ -261,6 +261,8 @@ namespace {
 	};
 	std::vector<Introduction> s_Introductions; //!< The ones of the last 30 s.
 	std::string s_PeerToken; //!< The session token of the machine that joined the game hosted online, which it is known by whichever way it comes.
+	std::vector<sockaddr_in> s_PeerAddresses; //!< Where that machine may come from besides the relay: where it was first heard from, and the two addresses that the server gave for it.
+	std::string s_RelayedToken; //!< The session that the server last said it relays for the game hosted online. It relays one pair for an address, so what comes from it is that machine's.
 	Clock::time_point s_LastPunch;
 
 	std::string s_JoinCode; //!< The code of the online game that is being joined, or nothing for a LAN game.
@@ -317,7 +319,6 @@ namespace {
 		s_ServerLookupFailed = false;
 		s_OwnAddress = {};
 		s_ServerAnswered = false;
-		s_ServerAskedAt.reset();
 		std::string text = NetLobby::GetServerAddressText();
 		size_t portStart = text.rfind(':');
 		std::string host = text.substr(0, portStart);
@@ -328,6 +329,8 @@ namespace {
 			s_ServerLookupFailed = true;
 			return;
 		}
+		// The look-up counts as the first request, as a resolver that hangs can take far longer than the server has to answer.
+		s_ServerAskedAt = Clock::now();
 		s_ServerLookup = std::make_shared<ServerLookup>();
 		std::thread([lookup = s_ServerLookup, host, port] {
 			addrinfo hints{};
@@ -629,6 +632,7 @@ void NetLobby::Leave() {
 	s_HostedCode.clear();
 	s_Introductions.clear();
 	s_PeerToken.clear();
+	s_RelayedToken.clear();
 	s_JoinCode.clear();
 	s_Session.reset();
 	s_RelayedTime.reset();
@@ -754,15 +758,18 @@ void NetLobby::HandleHostSide(const std::string& received, const sockaddr_in& se
 	std::string agreement = TakePart(message, c_AgreementMark);
 	std::string controlScheme = TakePart(message, c_ControlSchemeMark);
 	std::vector<std::string> lines = SplitLines(message);
-	bool fromPeer = s_HasPeer && sender.sin_addr.s_addr == s_PeerAddress.sin_addr.s_addr && sender.sin_port == s_PeerAddress.sin_port;
 	bool isOnline = s_HostedReach != Reach::LAN;
 	if (isOnline && s_ForceRelay && !IsFromServer(sender)) {
 		return;
 	}
 	// Online, only a machine that the server introduced in the last 30 s is let in, by the session token that came with the introduction. The one that joined is known by it whichever way it comes, as it comes another way once it is relayed.
-	std::string token = lines.size() > 3 ? lines[3] : "";
-	bool isIntroduced = std::any_of(s_Introductions.begin(), s_Introductions.end(), [&token](const Introduction& introduction) { return introduction.Peer.Token == token; });
-	bool isPeer = isOnline ? s_HasPeer && token == s_PeerToken : fromPeer;
+	// What comes through the relay is from the machine that the server last said it relays, whatever token it has in it.
+	bool isRelayed = isOnline && IsFromServer(sender);
+	std::string token = isRelayed ? s_RelayedToken : lines.size() > 3 ? lines[3] : "";
+	bool fromPeer = s_HasPeer && IsSameAddress(sender, s_PeerAddress) && (!isRelayed || token == s_PeerToken);
+	auto introduction = std::find_if(s_Introductions.begin(), s_Introductions.end(), [&token](const Introduction& introduced) { return introduced.Peer.Token == token; });
+	bool isIntroduced = introduction != s_Introductions.end();
+	bool isPeer = isOnline ? s_HasPeer && token == s_PeerToken && (isRelayed || std::any_of(s_PeerAddresses.begin(), s_PeerAddresses.end(), [&sender](const sockaddr_in& address) { return IsSameAddress(sender, address); })) : fromPeer;
 	bool mayJoin = !s_HasPeer && (!isOnline || isIntroduced);
 	if (lines.empty()) {
 		return;
@@ -789,6 +796,9 @@ void NetLobby::HandleHostSide(const std::string& received, const sockaddr_in& se
 		// A new machine's pieces start over, as its message numbers do.
 		if (!s_HasPeer) {
 			s_PeerPieces = {};
+			if (isIntroduced) {
+				s_PeerAddresses = {sender, introduction->Peer.Public, introduction->Peer.LAN};
+			}
 		}
 		s_HasPeer = true;
 		s_PeerAddress = sender;
@@ -880,7 +890,10 @@ void NetLobby::HandleServerMessage(std::string_view datagram, const sockaddr_in&
 		s_Listing.clear();
 	} else if (s_State == State::Hosting && s_HostedReach != Reach::LAN) {
 		auto introduction = std::find_if(s_Introductions.begin(), s_Introductions.end(), [&reply](const Introduction& introduced) { return introduced.Peer.Token == reply.Token; });
-		if (reply.What == Kind::Hosted) {
+		if (reply.What == Kind::Hosted && s_HostSecret != "-" && reply.Secret != s_HostSecret) {
+			// A notice with another secret is anyone's who can pass as the server, so it isn't believed. A server that restarted no longer knows the secret, so the next request asks for a new code.
+			s_HostSecret = "-";
+		} else if (reply.What == Kind::Hosted) {
 			s_HostSecret = reply.Secret;
 			if (reply.Code != s_HostedCode) {
 				s_HostedCode = reply.Code;
@@ -897,12 +910,15 @@ void NetLobby::HandleServerMessage(std::string_view datagram, const sockaddr_in&
 			g_ConsoleMan.PrintString("Lobby: the game server introduced a player.");
 		} else if (reply.What == Kind::RelayAsked && introduction != s_Introductions.end()) {
 			introduction->RelayIsAsked = true;
-		} else if (reply.What == Kind::Relayed && introduction != s_Introductions.end() && !introduction->Relayed) {
-			introduction->Relayed = true;
+		} else if (reply.What == Kind::Relayed && introduction != s_Introductions.end()) {
+			s_RelayedToken = reply.Token;
 			if (s_HasPeer && s_PeerToken == reply.Token) {
 				s_PeerAddress = sender;
 			}
-			g_ConsoleMan.PrintString("Lobby: the game server relays what the two machines send each other.");
+			if (!introduction->Relayed) {
+				introduction->Relayed = true;
+				g_ConsoleMan.PrintString("Lobby: the game server relays what the two machines send each other.");
+			}
 		}
 	} else if (s_State == State::Joined && !s_JoinCode.empty()) {
 		bool answersJoin = !s_Session && reply.Code == s_JoinCode;
@@ -919,7 +935,10 @@ void NetLobby::HandleServerMessage(std::string_view datagram, const sockaddr_in&
 		} else if (reply.What == Kind::Full && answersJoin) {
 			FailJoin(s_PeerName + "'s game is full.");
 		} else if (reply.What == Kind::Relayed && s_Session && reply.Token == s_Session->Token && !s_RelayedTime) {
-			connect(s_GameSocket, reinterpret_cast<const sockaddr*>(&sender), sizeof(sender));
+			if (connect(s_GameSocket, reinterpret_cast<const sockaddr*>(&sender), sizeof(sender)) != 0) {
+				FailJoin("Can't connect to " + s_PeerName + ".");
+				return;
+			}
 			s_RelayedTime = now;
 			s_LastSend = {};
 			g_ConsoleMan.PrintString("Lobby: the game server relays what the two machines send each other.");
@@ -1017,7 +1036,8 @@ void NetLobby::Update() {
 							SendOnGameSocket("L punch", &address);
 						}
 					}
-					if (introduction.RelayIsAsked && !introduction.Relayed) {
+					// A relay for another machine would end the peer's, as the server relays one pair for an address.
+					if (introduction.RelayIsAsked && !introduction.Relayed && (!s_HasPeer || introduction.Peer.Token == s_PeerToken)) {
 						SendToServer(s_GameSocket, NetLobbyServer::Relay(introduction.Peer.Key), false);
 					}
 				}
@@ -1046,8 +1066,9 @@ void NetLobby::Update() {
 				return;
 			}
 			// Online, the first answer from the host decides which way it is reached: at one of its addresses, or through the relay.
-			if (!hadPeer && s_HasPeer && !s_JoinCode.empty()) {
-				connect(s_GameSocket, reinterpret_cast<sockaddr*>(&sender), sizeof(sender));
+			if (!hadPeer && s_HasPeer && !s_JoinCode.empty() && connect(s_GameSocket, reinterpret_cast<sockaddr*>(&sender), sizeof(sender)) != 0) {
+				FailJoin("Can't connect to " + s_PeerName + ".");
+				return;
 			}
 		}
 		auto joinText = [] {
