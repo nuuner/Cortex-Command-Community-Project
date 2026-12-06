@@ -1,0 +1,18 @@
+app = "CHANGE-ME"
+primary_region = "fra"
+
+[env]
+  LOBBY_BIND = "fly-global-services:27650"
+
+[[services]]
+  internal_port = 27650
+  protocol = "udp"
+  auto_stop_machines = false
+  auto_start_machines = false
+  min_machines_running = 1
+  [[services.ports]]
+    port = 27650
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"

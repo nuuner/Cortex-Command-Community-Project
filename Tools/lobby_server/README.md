@@ -1,0 +1,86 @@
+# Lobby server
+
+A small UDP server for Cortex Command's online multiplayer. It keeps the list of public games and
+looks up games by invite code. It introduces two players to each other so their NATs let the game
+through (punch-through), and relays their traffic when that fails. Standard library only, no dependencies.
+
+## Run locally
+
+    cargo run --release -- --bind 127.0.0.1:27650
+
+Without `--bind` it uses `LOBBY_BIND`, then `0.0.0.0:27650`. IPv4 only.
+
+## Run on any Linux machine
+
+Build with `cargo build --release --locked`, copy `target/release/lobby_server` to `/usr/local/bin`, open UDP 27650, and run it under systemd:
+
+    [Unit]
+    Description=Cortex Command lobby server
+    [Service]
+    ExecStart=/usr/local/bin/lobby_server
+    Restart=always
+    DynamicUser=yes
+    [Install]
+    WantedBy=multi-user.target
+
+## Run on Fly
+
+    fly launch --no-deploy --copy-config
+    fly ips allocate-v4
+    fly scale count 1
+    fly deploy
+
+Set `app` in `fly.toml` first. UDP on Fly needs a dedicated IPv4 address (about $2/month), and the
+smallest machine (`shared-cpu-1x`, 256 MB) is about $2/month.
+
+It must be exactly one always-running machine: games and codes live in that machine's memory, so a
+second machine would have its own list, and a stopped machine would lose every game.
+
+`LOBBY_BIND` is `fly-global-services:27650` because Fly delivers UDP to that address only. Bound to
+`0.0.0.0`, replies leave from the wrong source address and clients drop them.
+
+## Checking a deployment
+
+    uv run --no-project python probe.py <host>:27650 --join-test
+
+Run it from two different connections (home, phone hotspot). Python standard library only.
+
+- `MATCH`: the lobby server and a STUN server see the same public address and port, so Fly keeps source ports and a player's NAT mapping is what the server records.
+- `DIFFERENT`: the two addresses differ. Expected when testing against a local server. Against Fly it means source ports are rewritten.
+- `peer notice received`: a message the server started itself reached a player behind NAT. `NOT received` means those messages are dropped.
+
+If Fly rewrites source ports or drops server-started messages, punch-through cannot work there and
+the server needs another host (the Linux machine section). Relaying still works.
+
+The probe registers a private game named `probe` and removes it again. It contacts only the given server and `stun.l.google.com:19302`.
+
+## Limits
+
+| Limit | Value |
+| --- | --- |
+| Datagram size | 1200 bytes |
+| Listed games | 2000 |
+| Listed games per IP | 4 |
+| Requests per IP | 50 per second |
+| Game stays in the list | 10 s after its last `host` |
+| Code and secret held | 3 hours |
+| Introductions in flight (including relayed) | 2000 |
+| Introductions per IP | 8 |
+| Introductions per game per IP | 2 |
+| Introduction lapses if not relayed | 30 s |
+| Relayed pairs | 200 |
+| Relayed pairs per IP | 4 |
+| Relay rate | 1,000,000 bytes/s per direction (burst: one second's worth) |
+| Relay closes after silence | 150 s |
+
+## What the server can see
+
+Player addresses (public and LAN), game names, player names, activity and scene names, and all relayed
+game traffic. Relayed traffic is not encrypted. Logs mask the last two bytes of addresses.
+
+## Known limits
+
+- There is no authentication. Someone who can spoof source IP addresses can fill the public list, push held codes out, burn another IP's rate allowance, or use up a victim IP's session allowance with spoofed joins.
+- A former peer who can spoof the other side's address can keep a dead relay pair alive.
+- Per-IP caps may refuse honest players who share one address behind carrier-grade NAT.
+- Relayed players must keep sending: the relay closes after 150 s of silence.
