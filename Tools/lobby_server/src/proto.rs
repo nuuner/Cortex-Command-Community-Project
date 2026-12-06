@@ -70,12 +70,12 @@ pub enum Reply {
 
 impl Reply {
     pub fn to_bytes(&self) -> Vec<u8> {
-        let flag = |b: &bool| if *b { "1" } else { "0" };
+        let bit = |b: &bool| if *b { "1" } else { "0" };
         let text = match self {
             Reply::YouAre(a) => format!("CCO1 youare\n{a}"),
             Reply::Hosted { code, secret } => format!("CCO1 hosted\n{code}\n{secret}"),
             Reply::Games { page, more, games } => {
-                let mut s = format!("CCO1 games\n{page}\n{}", flag(more));
+                let mut s = format!("CCO1 games\n{page}\n{}", bit(more));
                 for g in games {
                     s += &format!(
                         "\n{}\n{}\n{}\n{}\n{}",
@@ -83,7 +83,7 @@ impl Reply {
                         g.name,
                         g.activity,
                         g.scene,
-                        flag(&g.full)
+                        bit(&g.full)
                     );
                 }
                 s
@@ -103,12 +103,11 @@ impl Reply {
     }
 }
 
-/// Printable ASCII only, cut to max bytes.
+/// Printable ASCII only, trimmed, cut to max bytes.
 pub fn clean(text: &str, max: usize) -> String {
-    text.chars()
-        .filter(|c| (' '..='~').contains(c))
-        .take(max)
-        .collect()
+    let s: String = text.chars().filter(|c| (' '..='~').contains(c)).collect();
+    let s = s.trim_matches(' ');
+    s[..s.len().min(max)].trim_end_matches(' ').to_string()
 }
 
 fn hex16(s: &str) -> Option<String> {
@@ -139,7 +138,10 @@ fn version(s: &str) -> Option<String> {
 
 /// None for anything that isn't a well-formed request.
 pub fn parse(datagram: &[u8]) -> Option<Request> {
-    if !datagram.starts_with(MAGIC) || !datagram.is_ascii() {
+    if datagram.len() > crate::state::MAX_DATAGRAM
+        || !datagram.starts_with(MAGIC)
+        || !datagram.is_ascii()
+    {
         return None;
     }
     let text = std::str::from_utf8(datagram).ok()?.trim_end_matches(' ');
@@ -456,5 +458,34 @@ mod tests {
             Reply::Relayed(SECRET.into()).to_bytes(),
             b"CCO1 relayed\n0123456789abcdef"
         );
+    }
+    #[test]
+    fn oversize_datagram_is_rejected() {
+        let mut d = b"CCO1 whoami".to_vec();
+        d.resize(1200, b' ');
+        assert!(parse(&d).is_some());
+        d.push(b' ');
+        assert!(parse(&d).is_none());
+    }
+    #[test]
+    fn clean_trims_spaces() {
+        assert_eq!(clean("  1 2 \u{7} ", 32), "1 2");
+        match parse(b"CCO1 list\n 12\n0") {
+            Some(Request::List { version, .. }) => assert_eq!(version, "12"),
+            _ => panic!(),
+        }
+    }
+    #[test]
+    fn activity_and_scene_are_cut() {
+        let long = "A".repeat(100);
+        let d = format!("CCO1 host\n-\npublic\n12\nn\n{long}\n{long}\n0\n10.0.0.2:1");
+        match parse(d.as_bytes()) {
+            Some(Request::Host {
+                activity, scene, ..
+            }) => {
+                assert_eq!((activity.len(), scene.len()), (TITLE_MAX, TITLE_MAX))
+            }
+            _ => panic!(),
+        }
     }
 }
