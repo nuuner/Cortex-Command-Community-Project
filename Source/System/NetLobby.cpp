@@ -9,13 +9,16 @@
 #include "Scene.h"
 #include "SceneMan.h"
 #include "DataModule.h"
+#include "ConsoleMan.h"
 #include "Fuzzing.h"
+#include "NetFragments.h"
 #include "GameVersion.h"
 #include "MovableMan.h"
 #include "SettingsMan.h"
 #include "TimerMan.h"
 #include "WindowMan.h"
 
+#include <algorithm>
 #include <chrono>
 #include <map>
 #include <optional>
@@ -83,7 +86,7 @@ namespace {
 	std::string s_PeerControlScheme; //!< The control scheme that the other machine's player plays with, as text.
 
 	constexpr char c_AgreementMark = '\x1d'; //!< What comes before what the sender's simulation depends on, after everything else in a message.
-	constexpr int c_SimVersion = 11; //!< Goes up with every change to the game that makes its simulation play out differently, or that an older build couldn't start a game with, since builds of the same game version can't be told apart otherwise.
+	constexpr int c_SimVersion = 12; //!< Goes up with every change to the game that makes its simulation play out differently, or that an older build couldn't start a game with, since builds of the same game version can't be told apart otherwise.
 	std::string s_PeerAgreement; //!< What the other machine's simulation depends on, as its GetAgreementText gave it.
 
 	constexpr char c_ExtrasMark = '\x1c'; //!< What comes before the rest of what the lobby screen needs, at the very end of a message: the sender's input device on the first line, and from the machine that joined its request number, its request, and the setup that it is ready for.
@@ -141,6 +144,49 @@ namespace {
 		std::string controlScheme = message.substr(mark + 1);
 		message.erase(mark);
 		return controlScheme;
+	}
+
+	/// What puts back together the pieces from one machine, and which machine that is. A machine that sends from another address starts over, since its message numbers start over too.
+	struct PieceSource {
+		sockaddr_in From{};
+		NetFragments::Joiner Joiner;
+		bool HasFrom = false;
+	};
+	PieceSource s_PeerPieces; //!< For the machine in the lobby with this one.
+	PieceSource s_StrangerPieces; //!< For anyone else, so that a stranger's pieces can't drop the peer's message.
+	uint32_t s_SentMessageID = 0; //!< The number of the last message sent on the game socket, which tells its pieces from another message's.
+
+	/// Sends a lobby message on the game socket, in pieces if it is long. With no address, to whom the socket is connected.
+	void SendOnGameSocket(std::string_view text, const sockaddr_in* to = nullptr) {
+		// A whole message that started like a piece would be taken for one.
+		RTEAssert(!text.starts_with(NetFragments::c_PieceMark), "A lobby message starts like a piece of a split one.");
+		std::vector<std::string> pieces = NetFragments::Split(text, ++s_SentMessageID);
+		if (pieces.empty()) {
+			g_ConsoleMan.PrintString("Lobby: datagram of " + std::to_string(text.size()) + " bytes");
+		}
+		for (const std::string& piece: pieces) {
+			if (piece.size() > NetFragments::c_MaxDatagramSize) {
+				g_ConsoleMan.PrintString("Lobby: datagram of " + std::to_string(piece.size()) + " bytes");
+				continue;
+			}
+			if (to) {
+				sendto(s_GameSocket, piece.data(), piece.size(), 0, reinterpret_cast<const sockaddr*>(to), sizeof(*to));
+			} else {
+				send(s_GameSocket, piece.data(), piece.size(), 0);
+			}
+		}
+	}
+
+	/// Takes a datagram that arrived on the game socket and gives the whole message once it is there.
+	std::optional<std::string> TakeFromGameSocket(std::string_view datagram, const sockaddr_in& sender) {
+		bool fromPeer = NetLobby::IsJoined() || (NetLobby::HasPeer() && sender.sin_addr.s_addr == s_PeerAddress.sin_addr.s_addr && sender.sin_port == s_PeerAddress.sin_port);
+		PieceSource& source = fromPeer ? s_PeerPieces : s_StrangerPieces;
+		if (!source.HasFrom || source.From.sin_addr.s_addr != sender.sin_addr.s_addr || source.From.sin_port != sender.sin_port) {
+			source.Joiner.Clear();
+			source.From = sender;
+			source.HasFrom = true;
+		}
+		return source.Joiner.Take(datagram);
 	}
 
 	/// Sends an announcement to every network that this machine is on, and to this machine itself, for trying things out with two games on one machine.
@@ -271,15 +317,12 @@ bool NetLobby::Join(const Game& game) {
 
 void NetLobby::Leave() {
 	if (s_GameSocket >= 0 && (s_State == State::Joined || s_HasPeer)) {
-		std::string_view leave = "L leave";
-		if (s_State == State::Joined) {
-			send(s_GameSocket, leave.data(), leave.size(), 0);
-		} else {
-			sendto(s_GameSocket, leave.data(), leave.size(), 0, reinterpret_cast<sockaddr*>(&s_PeerAddress), sizeof(s_PeerAddress));
-		}
+		SendOnGameSocket("L leave", s_State == State::Joined ? nullptr : &s_PeerAddress);
 	}
 	NetSocket::Close(s_AnnounceSocket);
 	NetSocket::Close(s_GameSocket);
+	s_PeerPieces = {};
+	s_StrangerPieces = {};
 	s_State = State::Idle;
 	s_Games.clear();
 	s_GamesLastHeardFrom.clear();
@@ -426,8 +469,7 @@ void NetLobby::HandleHostSide(const std::string& received, const sockaddr_in& se
 		s_PeerControlScheme = controlScheme;
 		s_PeerAgreement = agreement;
 	} else if (lines[0] == "L join") {
-		std::string_view full = "L full";
-		sendto(s_GameSocket, full.data(), full.size(), 0, reinterpret_cast<const sockaddr*>(&sender), sizeof(sender));
+		SendOnGameSocket("L full", &sender);
 	} else if (fromPeer && lines[0] == "L leave") {
 		s_HasPeer = false;
 		s_Starting = false;
@@ -495,9 +537,12 @@ void NetLobby::Update() {
 		sockaddr_in sender{};
 		socklen_t senderSize = sizeof(sender);
 		for (int received; (received = NetSocket::ReceiveNow(s_GameSocket, buffer, sizeof(buffer), reinterpret_cast<sockaddr*>(&sender), &senderSize)) > 0; senderSize = sizeof(sender)) {
-			std::string message(buffer, static_cast<size_t>(received));
-			Fuzzing::SaveSeed("lobby-host", message);
-			HandleHostSide(message, sender);
+			std::optional<std::string> message = TakeFromGameSocket(std::string_view(buffer, static_cast<size_t>(received)), sender);
+			if (!message) {
+				continue;
+			}
+			Fuzzing::SaveSeed("lobby-host", *message);
+			HandleHostSide(*message, sender);
 		}
 		// Once the game is starting, the machine that joined only answers again when it has loaded the game, if its one "L started" got lost.
 		if (s_HasPeer && now - s_PeerLastHeardFrom > (s_Starting ? c_StartTimeout : c_Timeout) && !s_GameIsToStart) {
@@ -507,17 +552,21 @@ void NetLobby::Update() {
 		if (s_HasPeer && now - s_LastSend > c_SendInterval) {
 			s_LastSend = now;
 			std::string text = (s_Starting ? "L start\n" : "L lobby\n") + GetLocalName() + "\n" + s_Setup.ToText() + c_ControlSchemeMark + GetOwnControlSchemeText() + c_AgreementMark + GetAgreementText() + c_ExtrasMark + std::to_string(GetOwnDevice());
-			sendto(s_GameSocket, text.data(), text.size(), 0, reinterpret_cast<sockaddr*>(&s_PeerAddress), sizeof(s_PeerAddress));
+			SendOnGameSocket(text, &s_PeerAddress);
 		}
 		if (now - s_LastAnnouncement > c_AnnounceInterval) {
 			s_LastAnnouncement = now;
-			Announce(std::string(c_AnnounceMark) + "\n" + std::to_string(s_GamePort) + "\n" + (s_HasPeer ? "1" : "0") + "\n" + GetLocalName() + "\n" + s_Setup.ActivityPreset.substr(s_Setup.ActivityPreset.find('/') + 1) + "\n" + s_Setup.ScenePreset.substr(s_Setup.ScenePreset.find('/') + 1));
+			// The names are cut to what listeners keep of them, which keeps an announcement far under the datagram limit.
+			Announce(std::string(c_AnnounceMark) + "\n" + std::to_string(s_GamePort) + "\n" + (s_HasPeer ? "1" : "0") + "\n" + GetLocalName().substr(0, 32) + "\n" + s_Setup.ActivityPreset.substr(s_Setup.ActivityPreset.find('/') + 1).substr(0, 64) + "\n" + s_Setup.ScenePreset.substr(s_Setup.ScenePreset.find('/') + 1).substr(0, 64));
 		}
 	} else if (s_State == State::Joined) {
 		for (int received; (received = NetSocket::ReceiveNow(s_GameSocket, buffer, sizeof(buffer))) > 0;) {
-			std::string text(buffer, static_cast<size_t>(received));
-			Fuzzing::SaveSeed("lobby-joiner", text);
-			HandleJoinerSide(text);
+			std::optional<std::string> text = TakeFromGameSocket(std::string_view(buffer, static_cast<size_t>(received)), sockaddr_in{});
+			if (!text) {
+				continue;
+			}
+			Fuzzing::SaveSeed("lobby-joiner", *text);
+			HandleJoinerSide(*text);
 			if (s_State != State::Joined) {
 				return;
 			}
@@ -532,7 +581,7 @@ void NetLobby::Update() {
 			s_LastSend = now;
 			std::string text = "L join\n" + std::string(s_Ready ? "1" : "0") + "\n" + GetLocalName() + c_ControlSchemeMark + GetOwnControlSchemeText() + c_AgreementMark + GetAgreementText();
 			text += c_ExtrasMark + std::to_string(GetOwnDevice()) + "\n" + std::to_string(s_RequestCount) + "\n" + s_Request + "\n" + (s_Ready ? s_ReadySetup : "");
-			send(s_GameSocket, text.data(), text.size(), 0);
+			SendOnGameSocket(text);
 		}
 	}
 }
@@ -585,6 +634,10 @@ std::string NetLobby::GetAgreementText() {
 	}
 	// Which mod comes before which decides the numbers that the game knows them by.
 	text << "mod loading order\t" << moduleOrder << "\n";
+	// For trying messages longer than a datagram.
+	if (const char* pad = std::getenv("CCCP_NET_AGREEMENT_PAD")) {
+		text << "test pad\t" << std::string(static_cast<size_t>(std::clamp(std::atoi(pad), 0, 8000)), 'x') << "\n";
+	}
 	return text.str();
 }
 
@@ -709,8 +762,7 @@ bool NetLobby::LaunchGame() {
 		connect(s_GameSocket, reinterpret_cast<sockaddr*>(&s_PeerAddress), sizeof(s_PeerAddress));
 	} else {
 		// The host keeps saying to start until it hears that this machine is, and NetLockstep answers it from here on.
-		std::string_view started = "L started";
-		send(s_GameSocket, started.data(), started.size(), 0);
+		SendOnGameSocket("L started");
 	}
 	// Each player plays with the controls that their own machine has for its first player.
 	std::string ownControlScheme = GetOwnControlSchemeText();

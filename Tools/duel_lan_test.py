@@ -243,6 +243,7 @@ def verify(run, role):
             assert checks[label][field] == value, (role, label, field, checks[label], value)
 
     console = (run / "LogConsole.txt").read_text(errors="replace")
+    assert "Lobby: datagram of" not in console, (role, console[-3500:])
     assert console.count("PRINT: Fresh Duel with opposing soldiers and custom controls") == 3, console[-3500:]
     hashes = re.findall(r"ran (\d+) updates, (\d+) state hashes matched", log)
     assert len(hashes) == 3 and all(int(count) > 0 for _, count in hashes), hashes
@@ -281,7 +282,7 @@ def verify(run, role):
     print(f"{role} passed three matches with {hashes} (updates, matched hashes)")
 
 
-def test(exe, output):
+def test(exe, output, long_agreement=False):
     root = Path.cwd()
     processes = []
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as discovery:
@@ -295,6 +296,8 @@ def test(exe, output):
             env = dict(os.environ, CCCP_UI_SCRIPT=str(run / "steps"), CCCP_NET_NAME="Test" + role,
                        SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT="0xFFFF/0xFFFF",
                        CCCP_LAN_TEST_PORT=port, CCCP_SETTINGSPATH=str(run / "Userdata/Settings.ini"))
+            if long_agreement:
+                env["CCCP_NET_AGREEMENT_PAD"] = "3000"
             with (run / "process.log").open("w") as log:
                 processes.append(subprocess.Popen([exe, *MACOS_ARGS], cwd=run, env=env, stdout=log, stderr=subprocess.STDOUT))
         deadline = time.monotonic() + 200
@@ -323,8 +326,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, default=Path("build/CortexCommand"))
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--long-agreement", action="store_true", help="pad the agreement text so lobby messages need splitting")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as scratch:
         output = (args.output or Path(scratch)).resolve()
         output.mkdir(parents=True, exist_ok=True)
-        test(args.exe.resolve(), output)
+        test(args.exe.resolve(), output, args.long_agreement)
