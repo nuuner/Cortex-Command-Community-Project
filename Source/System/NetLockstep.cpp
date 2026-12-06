@@ -194,8 +194,9 @@ namespace {
 
 	long long s_StalledUpdateCount = 0; //!< How many simulation updates had to wait for the other machine's input.
 	double s_StalledMS = 0; //!< How long simulation updates have waited for the other machine's input in total, in milliseconds.
-	long long s_SentMessageCount = 0; //!< How many messages this machine has sent.
-	long long s_LostMessageCount = 0; //!< How many messages the artificial loss has thrown away.
+	long long s_SentMessageCount = 0; //!< How many datagrams this machine has sent, counting the pieces of a split message one by one, and those the artificial loss threw away. Only what goes through SendToPeer.
+	long long s_LostMessageCount = 0; //!< How many of those datagrams the artificial loss has thrown away.
+	std::mt19937_64 s_SendRandom{std::random_device{}()}; //!< Which datagrams the artificial loss throws away. Apart from s_LocalRandom, which is the main thread's, since the sender thread sends too. Guarded by s_SendMutex.
 	std::mutex s_SendMutex; //!< Keeps the pieces of a message together, and guards the numbers below, since the sender thread sends too.
 	size_t s_LargestDatagramSent = 0; //!< The most bytes a datagram this machine sent had.
 	long long s_SplitMessageCount = 0; //!< How many messages went as more than one piece.
@@ -216,7 +217,7 @@ namespace {
 	constexpr std::chrono::milliseconds c_ArtificialLinkQueue(500); //!< How long what the artificially slow connection was given can wait to be sent before more of it is thrown away, as a router's buffer does.
 	std::thread s_SenderThread; //!< Sends what is being held back when its time comes, so that the artificial latency doesn't also wait for the next simulation update.
 	std::atomic<bool> s_SenderThreadRunning = false; //!< Whether the sender thread is to keep going.
-	std::mt19937_64 s_LocalRandom{std::random_device{}()}; //!< Random numbers for what has nothing to do with the simulation: which messages the artificial loss throws away, and new seeds for the simulation's random numbers.
+	std::mt19937_64 s_LocalRandom{std::random_device{}()}; //!< Random numbers for what has nothing to do with the simulation: how long the artificial jitter holds a message, and new seeds for the simulation's random numbers.
 
 	/// Adds a value to the end of something to send, as its bytes.
 	template <typename ValueType>
@@ -479,7 +480,9 @@ namespace {
 	}
 
 	/// Sends a message right away. A lost message is made up for by the next, so whether it got there isn't checked.
-	void SendNow(const std::string& text) {
+	/// @param text The message.
+	/// @param artificialLoss Whether the artificial loss may throw away each datagram of it, a piece of a split message on its own as well.
+	void SendNow(const std::string& text, bool artificialLoss = false) {
 		// A whole message that started like a piece would be taken for one.
 		RTEAssert(!text.starts_with(NetFragments::c_PieceMark), "A lockstep message starts like a piece of a split one.");
 		std::lock_guard<std::mutex> lock(s_SendMutex);
@@ -494,6 +497,13 @@ namespace {
 		s_SplitMessageCount += pieces.size() > 1;
 		for (const std::string& piece: pieces) {
 			s_LargestDatagramSent = std::max(s_LargestDatagramSent, piece.size());
+			if (artificialLoss) {
+				++s_SentMessageCount;
+				if (s_ArtificialLossPercent > 0 && static_cast<int>(s_SendRandom() % 100) < s_ArtificialLossPercent) {
+					++s_LostMessageCount;
+					continue;
+				}
+			}
 			if (send(s_Socket, piece.data(), piece.size(), 0) < 0 && NetSocket::WasRefused()) {
 				s_SendWasRefused = true;
 			}
@@ -529,7 +539,7 @@ namespace {
 	void SendHeldBackMessages(bool everything = false) {
 		std::lock_guard<std::mutex> lock(s_HeldBackMutex);
 		while (!s_HeldBackMessages.empty() && (everything || s_HeldBackMessages.front().first <= Clock::now())) {
-			SendNow(s_HeldBackMessages.front().second);
+			SendNow(s_HeldBackMessages.front().second, true);
 			s_HeldBackMessages.pop_front();
 		}
 	}
@@ -1219,7 +1229,7 @@ void NetLockstep::Stop() {
 		double playedS = std::chrono::duration<double>(Clock::now() - *s_WaitCountingStart).count();
 		s_Log << std::format("Lockstep: waited for the other machine's input {:.1f}% of the time, {:.0f} ms over {:.0f} s.", playedS > 0.0 ? 0.1 * s_WaitedMS / playedS : 0.0, s_WaitedMS, playedS) << std::endl;
 	}
-	s_Log << std::format("Lockstep: input delay ended at {} updates, with a ping of about {:.0f} ms. {} of {} messages were thrown away.", s_InputDelay, s_PingSamplesMS.empty() ? 0.0 : s_PingSamplesMS.back(), s_LostMessageCount, s_SentMessageCount) << std::endl;
+	s_Log << std::format("Lockstep: input delay ended at {} updates, with a ping of about {:.0f} ms. {} of {} datagrams were thrown away.", s_InputDelay, s_PingSamplesMS.empty() ? 0.0 : s_PingSamplesMS.back(), s_LostMessageCount, s_SentMessageCount) << std::endl;
 	s_LogFile.close();
 	s_Active = false;
 	if (g_LuaMan.IsLockedDown()) {
@@ -1437,16 +1447,13 @@ void NetLockstep::SendToPeer(const std::string& text) {
 	if (s_Socket < 0 || s_PeerIsGone) {
 		return;
 	}
-	++s_SentMessageCount;
-	if (s_ArtificialLossPercent > 0 && static_cast<int>(s_LocalRandom() % 100) < s_ArtificialLossPercent) {
-		++s_LostMessageCount;
-		return;
-	}
 	if (HoldsBackMessages()) {
 		auto sendAt = Clock::now();
 		if (s_ArtificialBandwidthKBps > 0) {
 			sendAt = std::max(sendAt, s_ArtificialLinkFreeAt);
 			if (sendAt - Clock::now() > c_ArtificialLinkQueue) {
+				std::lock_guard<std::mutex> countLock(s_SendMutex);
+				++s_SentMessageCount;
 				++s_LostMessageCount;
 				return;
 			}
@@ -1466,7 +1473,7 @@ void NetLockstep::SendToPeer(const std::string& text) {
 		// Kept in the order they're to be sent in, so that a message held back for less can overtake one held back for more.
 		s_HeldBackMessages.emplace(std::upper_bound(s_HeldBackMessages.begin(), s_HeldBackMessages.end(), sendAt, [](const Clock::time_point& time, const auto& message) { return time < message.first; }), sendAt, text);
 	} else {
-		SendNow(text);
+		SendNow(text, true);
 	}
 }
 
