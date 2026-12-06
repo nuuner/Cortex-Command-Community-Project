@@ -1,9 +1,9 @@
 use std::io::{BufRead, BufReader};
 use std::net::{SocketAddr, UdpSocket};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::Duration;
 
-struct Server(Child);
+struct Server(Child, Option<BufReader<ChildStdout>>);
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -18,9 +18,10 @@ fn start() -> (Server, SocketAddr) {
         .spawn()
         .unwrap();
     let out = child.stdout.take().unwrap();
-    let guard = Server(child);
+    let mut reader = BufReader::new(out);
     let mut line = String::new();
-    BufReader::new(out).read_line(&mut line).unwrap();
+    reader.read_line(&mut line).unwrap();
+    let guard = Server(child, Some(reader)); // kept open: a closed stdout must not matter, see below
     let addr = line.trim().strip_prefix("listening on ").unwrap();
     (guard, addr.parse().unwrap())
 }
@@ -110,4 +111,30 @@ fn whoami_host_join_relay() {
         a.recv(&mut [0u8; 64]).is_err(),
         "whoami must not be forwarded"
     );
+}
+
+#[test]
+fn closed_stdout_does_not_stop_the_server() {
+    let (mut server, srv) = start();
+    server.1 = None; // the read end of the log pipe goes away
+    let (a, b) = (sock(), sock());
+    let lan = |s: &UdpSocket| format!("127.0.0.1:{}", s.local_addr().unwrap().port());
+    a.send_to(
+        &padded(
+            &format!("CCO1 host\n-\npublic\n12\nAnn\nD\nH\n0\n{}", lan(&a)),
+            64,
+        ),
+        srv,
+    )
+    .unwrap();
+    let code = read(&a).lines().nth(1).unwrap().to_string();
+    b.send_to(
+        &padded(&format!("CCO1 join\n{code}\n{}", lan(&b)), 300),
+        srv,
+    )
+    .unwrap();
+    read(&b); // a join is logged, so the next tick writes to the closed pipe
+    std::thread::sleep(Duration::from_millis(2500));
+    b.send_to(&padded("CCO1 whoami", 64), srv).unwrap();
+    assert!(read(&b).starts_with("CCO1 youare\n"));
 }

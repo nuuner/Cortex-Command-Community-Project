@@ -14,6 +14,13 @@ fn die(msg: String) -> ! {
     std::process::exit(1)
 }
 
+/// A closed stdout (log collector gone) must never stop the server.
+fn say(line: &str) {
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{line}");
+    let _ = out.flush();
+}
+
 fn bind_arg() -> String {
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -50,10 +57,9 @@ fn main() {
     let mut state = state::State::new(Box::new(random));
 
     match socket.local_addr() {
-        Ok(a) => println!("listening on {a}"),
+        Ok(a) => say(&format!("listening on {a}")),
         Err(e) => die(format!("local_addr: {e}")),
     }
-    let _ = std::io::stdout().flush();
 
     let start = Instant::now();
     let mut next_tick = start + Duration::from_secs(1);
@@ -68,13 +74,16 @@ fn main() {
             }
             Ok(_) => {}
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
-            Err(e) => println!("receive error: {e}"),
+            Err(e) => {
+                say(&format!("receive error: {e}"));
+                std::thread::sleep(Duration::from_millis(10)); // no spin on a persistent error
+            }
         }
         if Instant::now() >= next_tick {
             next_tick = Instant::now() + Duration::from_secs(1);
             state.expire(start.elapsed());
             for line in state.take_log() {
-                println!("{line}");
+                say(&line);
             }
         }
     }
