@@ -1,11 +1,13 @@
 #pragma once
 
+#include <atomic>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace RTE {
@@ -17,6 +19,12 @@ namespace RTE {
 		constexpr size_t c_MaxPieces = 16; //!< The most pieces a message is taken in. 16 x 1,150 covers the 9 KB a message gets to.
 		constexpr size_t c_PieceBytes = 1150; //!< How much of the message a piece carries. The rest of the datagram is the piece's header, which is 19 bytes at most.
 		constexpr std::string_view c_PieceMark = "F ";
+
+		/// The id for the next message sent from this process, over every sender. A receiver drops pieces whose id is not newer than the last it delivered, so whatever shares a socket has to share one counter.
+		inline uint32_t NextMessageID() {
+			static std::atomic<uint32_t> s_LastID{0};
+			return ++s_LastID;
+		}
 
 		/// Splits a message into datagrams of at most c_MaxDatagramSize. One that fits is returned as it is.
 		/// A piece is "F <id> <index> <count>\n" followed by its bytes. A message longer than c_MaxPieces pieces gives nothing.

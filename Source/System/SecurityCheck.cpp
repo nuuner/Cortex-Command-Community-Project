@@ -445,6 +445,18 @@ bool SecurityCheck::CheckFragments() {
 	}
 	expect("fragments: a message older than the delivered one is dropped", !lateDelivered);
 
+	// Lobby and lockstep send on one socket, so ids come from one counter and a late piece with a high id can't shadow the next message.
+	Joiner afterNineHundred;
+	size_t deliveredInOrder = 0;
+	for (uint32_t id: {900u, 901u}) {
+		for (const std::string& piece: Split(big, id)) {
+			deliveredInOrder += afterNineHundred.Take(piece).has_value();
+		}
+	}
+	expect("fragments: id 901 is delivered after id 900", deliveredInOrder == 2);
+	uint32_t firstID = NextMessageID();
+	expect("fragments: message ids only go up", NextMessageID() == firstID + 1);
+
 	Joiner twice;
 	delivered = 0;
 	delivered += twice.Take(eight[0]).has_value();

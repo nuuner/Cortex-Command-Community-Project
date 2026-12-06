@@ -155,13 +155,12 @@ namespace {
 	};
 	PieceSource s_PeerPieces; //!< For the machine in the lobby with this one.
 	PieceSource s_StrangerPieces; //!< For anyone else, so that a stranger's pieces can't drop the peer's message.
-	uint32_t s_SentMessageID = 0; //!< The number of the last message sent on the game socket, which tells its pieces from another message's.
 
 	/// Sends a lobby message on the game socket, in pieces if it is long. With no address, to whom the socket is connected.
 	void SendOnGameSocket(std::string_view text, const sockaddr_in* to = nullptr) {
 		// A whole message that started like a piece would be taken for one.
 		RTEAssert(!text.starts_with(NetFragments::c_PieceMark), "A lobby message starts like a piece of a split one.");
-		std::vector<std::string> pieces = NetFragments::Split(text, ++s_SentMessageID);
+		std::vector<std::string> pieces = NetFragments::Split(text, NetFragments::NextMessageID());
 		if (pieces.empty()) {
 			g_ConsoleMan.PrintString("Lobby: datagram of " + std::to_string(text.size()) + " bytes");
 		}

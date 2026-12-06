@@ -197,7 +197,6 @@ namespace {
 	long long s_SentMessageCount = 0; //!< How many messages this machine has sent.
 	long long s_LostMessageCount = 0; //!< How many messages the artificial loss has thrown away.
 	std::mutex s_SendMutex; //!< Keeps the pieces of a message together, and guards the numbers below, since the sender thread sends too.
-	uint32_t s_SentMessageID = 0; //!< The number of the last message sent, which only goes up so that the receiver can tell older pieces from newer.
 	size_t s_LargestDatagramSent = 0; //!< The most bytes a datagram this machine sent had.
 	long long s_SplitMessageCount = 0; //!< How many messages went as more than one piece.
 	bool s_TooLongLogged = false; //!< Whether a message that was too long to send has been logged.
@@ -487,7 +486,7 @@ namespace {
 		if (s_Socket < 0) {
 			return;
 		}
-		std::vector<std::string> pieces = NetFragments::Split(text, ++s_SentMessageID);
+		std::vector<std::string> pieces = NetFragments::Split(text, NetFragments::NextMessageID());
 		if (pieces.empty() && !s_TooLongLogged) {
 			s_TooLongLogged = true;
 			s_Log << "Lockstep: a message of " << text.size() << " bytes was too long to send." << std::endl;
