@@ -1,4 +1,4 @@
-app = "CHANGE-ME"
+app = "cccp-mp"
 primary_region = "fra"
 
 [env]
