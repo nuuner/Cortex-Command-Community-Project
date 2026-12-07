@@ -1939,19 +1939,13 @@ mod tests {
     #[test]
     fn send_budget_refill_keeps_the_fraction() {
         let mut s = st();
-        let (mut t, mut total) = (Duration::ZERO, 0u64);
         s.budget.0 = 0;
-        for _ in 0..30 {
-            // a day of small odd steps; emptied each day so the burst cap never binds
-            let end = t + Duration::from_secs(86_400);
-            while t < end {
-                t += Duration::from_micros(100_003);
-                s.spend(t, Vec::new(), false);
-            }
-            total += std::mem::take(&mut s.budget.0);
+        let mut t = Duration::ZERO;
+        while t < Duration::from_secs(3600) {
+            t += Duration::from_nanos(100_003); // ~100 us steps: truncating each one would lose a lot
+            s.spend(t, Vec::new(), false);
         }
-        let want = SEND_BUDGET_BYTES_PER_30_DAYS;
-        assert!(total.abs_diff(want) < want / 1000, "{total}");
+        assert_eq!(u128::from(s.budget.0), t.as_nanos() / NS_PER_BUDGET_BYTE);
     }
     #[test]
     fn relay_ends_after_silence() {
