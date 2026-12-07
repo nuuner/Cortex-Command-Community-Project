@@ -20,9 +20,11 @@ There is no build for Intel Macs yet.
 
 ## Who can play together
 
-- Over the internet, no VPN or Radmin is needed: Online games go through a lobby server. In a direct game the other player's computer learns your IP address, and the server sees both players' addresses and names. A title with "(relayed)" means the routers blocked a direct link, so the server passes everything on, unencrypted, with more ping.
-- Online games need a name (letters and digits, 32 at most) in the Name box on the Multiplayer screen. Join from the Multiplayer list, or with "Join by code" and the code from the host's title.
-- `LobbyServerAddress` in `Settings.ini` points the game at another server (source in `Tools/lobby_server`), and `-` turns online play off.
+- Over the internet, no VPN or Radmin is needed: Online games go through a lobby server. A title with "(relayed)" means the routers blocked a direct link, so the server passes everything on, unencrypted, with more ping.
+- The server sees both players' IP addresses. Joining an Online game gives the joiner the host's addresses and the host the joiner's, relayed or not. The list shows no addresses, but anyone can join a listed game that has room.
+- Opening the Multiplayer screen contacts the server (`cccp-mp.fly.dev:27650`), even for a LAN game, and so does hosting Online or Online (code only). Hosting on the LAN and single player don't.
+- Online games need a name (letters and digits, 32 at most): when hosting, in the Name box on the Scenario Battle setup screen; when joining, in the Name box on the Multiplayer screen. Join from the Multiplayer list, or with "Join by code" and the code from the host's title.
+- `LobbyServerAddress` in `Settings.ini` points the game at another server (source in `Tools/lobby_server`), and `-` turns online play off and contacts no server.
 - For a LAN game, both players need to be on the same local network: the same router, not a guest network or a VPN.
 - Both need this same build, the same game resolution and the same mods.
 - Windows players can only play other Windows players. macOS and Linux players can play each other.
