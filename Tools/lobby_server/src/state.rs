@@ -29,6 +29,16 @@ pub const RELAY_SILENCE: Duration = Duration::from_secs(150);
 pub const RELAY_BYTES_PER_SEC: u64 = 1_000_000;
 /// Total over all relayed pairs; the burst is one second's worth. Bounds what the operator pays for egress.
 pub const RELAY_BYTES_PER_SEC_TOTAL: u64 = 2_000_000;
+/// Everything the server sends, over any 30 days; the host bills per GB sent. Bounds the monthly bill.
+pub const SEND_BUDGET_BYTES_PER_30_DAYS: u64 = 250_000_000_000;
+/// Capacity of the send budget; it starts full.
+pub const SEND_BUDGET_BURST: u64 = 20_000_000_000;
+/// Relayed datagrams stop at this much left in the budget, so the lobby keeps working.
+pub const SEND_BUDGET_RELAY_RESERVE: u64 = 1_000_000_000;
+/// Nanoseconds that earn one byte of the send budget (exact: 30 days / 250 GB), so refills lose no fraction.
+const NS_PER_BUDGET_BYTE: u128 =
+    30 * 86_400 * 1_000_000_000 / SEND_BUDGET_BYTES_PER_30_DAYS as u128;
+const BUDGET_LOG_EVERY: Duration = Duration::from_secs(3600);
 /// The game client accepts at most this many games per list reply.
 pub const MAX_GAMES_PER_PAGE: usize = 40;
 /// Pages past this are empty (the client asks for 5), which keeps a `list` request cheap.
@@ -128,6 +138,11 @@ pub struct State {
     held_cap: usize,
     /// Bytes all relayed pairs together may still send, and when it was last refilled.
     relay_total: (u64, Duration),
+    // shortcut: the budget is in memory, so each restart starts with a full burst; persist it if restarts become frequent.
+    /// Bytes the server may still send in total, and when it was last refilled.
+    budget: (u64, Duration),
+    /// When relaying / all sending last ran into the budget was logged.
+    budget_logged: (Option<Duration>, Option<Duration>),
     log: Vec<String>,
     /// Games `list` looked at, for the complexity test.
     #[cfg(test)]
@@ -229,6 +244,8 @@ impl State {
             relays_by_ip: HashMap::new(),
             held_cap: 10 * MAX_GAMES,
             relay_total: (RELAY_BYTES_PER_SEC_TOTAL, Duration::ZERO),
+            budget: (SEND_BUDGET_BURST, Duration::ZERO),
+            budget_logged: (None, None),
             log: Vec::new(),
             #[cfg(test)]
             visited: std::cell::Cell::new(0),
@@ -492,8 +509,51 @@ impl State {
 
     pub fn handle(&mut self, now: Duration, from: SocketAddrV4, datagram: &[u8]) -> Out {
         let out = self.handle_inner(now, from, datagram);
+        let out = self.spend(now, out, !datagram.starts_with(MAGIC));
         self.check();
         out
+    }
+
+    /// Keeps the datagrams the send budget pays for and subtracts them; `relayed` ones stop at the reserve.
+    fn spend(&mut self, now: Duration, out: Out, relayed: bool) -> Out {
+        let (bytes, at) = &mut self.budget;
+        let gained = now.saturating_sub(*at).as_nanos() / NS_PER_BUDGET_BYTE;
+        if u128::from(*bytes) + gained >= u128::from(SEND_BUDGET_BURST) {
+            *bytes = SEND_BUDGET_BURST;
+            *at = now;
+        } else {
+            *bytes += gained as u64;
+            *at += Duration::from_nanos((gained * NS_PER_BUDGET_BYTE) as u64);
+        }
+        let reserve = if relayed {
+            SEND_BUDGET_RELAY_RESERVE
+        } else {
+            0
+        };
+        let mut limited = false;
+        let kept: Out = out
+            .into_iter()
+            .filter(|(_, d)| {
+                let len = d.len() as u64;
+                let ok = self.budget.0 >= len + reserve;
+                if ok {
+                    self.budget.0 -= len;
+                }
+                limited |= !ok;
+                ok
+            })
+            .collect();
+        let slot = if relayed {
+            &mut self.budget_logged.0
+        } else {
+            &mut self.budget_logged.1
+        };
+        if limited && slot.map_or(true, |t| now.saturating_sub(t) >= BUDGET_LOG_EVERY) {
+            *slot = Some(now);
+            let what = if relayed { "relaying" } else { "all sending" };
+            self.note(format!("send budget limits {what}"));
+        }
+        kept
     }
 
     fn handle_inner(&mut self, now: Duration, from: SocketAddrV4, datagram: &[u8]) -> Out {
@@ -1816,6 +1876,61 @@ mod tests {
         // 1 byte per microsecond: 600 us then 400 us more buy one datagram together
         assert!(s.handle(Duration::from_micros(600), a(j), &d).is_empty());
         assert_eq!(s.handle(Duration::from_micros(1000), a(j), &d).len(), 1);
+    }
+    fn whoami() -> Vec<u8> {
+        pad("CCO1 whoami".into(), 64)
+    }
+    #[test]
+    fn send_budget_stops_relay_at_the_reserve_but_not_replies() {
+        let mut s = st();
+        let j = "2.2.2.2:2000";
+        relayed_pair(&mut s, Duration::ZERO, "1.1.1.1:1000", j);
+        s.budget.0 = SEND_BUDGET_RELAY_RESERVE + 1500;
+        let d = vec![b'x'; 1000];
+        assert_eq!(s.handle(Duration::ZERO, a(j), &d).len(), 1);
+        assert!(s.handle(Duration::ZERO, a(j), &d).is_empty());
+        assert_eq!(
+            s.handle(Duration::ZERO, a("3.3.3.3:3000"), &whoami()).len(),
+            1
+        );
+        assert!(s.take_log().iter().any(|l| l.contains("limits relaying")));
+    }
+    #[test]
+    fn send_budget_empty_sends_nothing_then_refills() {
+        let mut s = st();
+        let j = "2.2.2.2:2000";
+        relayed_pair(&mut s, Duration::ZERO, "1.1.1.1:1000", j);
+        s.budget.0 = 0;
+        let w = a("3.3.3.3:3000");
+        assert!(s.handle(Duration::ZERO, w, &whoami()).is_empty());
+        assert!(s
+            .take_log()
+            .iter()
+            .any(|l| l.contains("limits all sending")));
+        // an hour earns about 347 MB: whoami works, relay (reserve 1 GB) does not
+        let hour = Duration::from_secs(3600);
+        assert_eq!(s.handle(hour, w, &whoami()).len(), 1);
+        assert!(s.handle(hour, a(j), b"x").is_empty());
+        assert!(s.take_log().is_empty()); // same hour: logged once
+        let day = Duration::from_secs(86_400);
+        assert_eq!(s.handle(day, a(j), b"x").len(), 1);
+    }
+    #[test]
+    fn send_budget_refill_keeps_the_fraction() {
+        let mut s = st();
+        let (mut t, mut total) = (Duration::ZERO, 0u64);
+        s.budget.0 = 0;
+        for _ in 0..30 {
+            // a day of small odd steps; emptied each day so the burst cap never binds
+            let end = t + Duration::from_secs(86_400);
+            while t < end {
+                t += Duration::from_micros(100_003);
+                s.spend(t, Vec::new(), false);
+            }
+            total += std::mem::take(&mut s.budget.0);
+        }
+        let want = SEND_BUDGET_BYTES_PER_30_DAYS;
+        assert!(total.abs_diff(want) < want / 1000, "{total}");
     }
     #[test]
     fn relay_ends_after_silence() {

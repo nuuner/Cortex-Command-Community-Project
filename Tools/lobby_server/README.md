@@ -73,6 +73,8 @@ The probe registers a private game named `probe` and removes it again. It contac
 | Relayed pairs per IP | 4 |
 | Relay rate | 1,000,000 bytes/s per direction (burst: one second's worth) |
 | Relay rate, all pairs together (`RELAY_BYTES_PER_SEC_TOTAL`) | 2,000,000 bytes/s (burst: one second's worth) |
+| Send budget, everything the server sends (`SEND_BUDGET_BYTES_PER_30_DAYS`) | 250 GB per 30 days, refilled continuously (burst: 20 GB, starts full at each restart) |
+| Relay stops at (`SEND_BUDGET_RELAY_RESERVE`) | 1 GB left in the send budget; at 0 the server sends nothing until it refills (it keeps receiving) |
 | Games per list reply (`MAX_GAMES_PER_PAGE`) | 40 |
 | List pages | 10 (later pages are empty) |
 | Player name | letters and digits only, 32 at most (other characters are removed) |
