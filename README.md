@@ -135,7 +135,7 @@ If you want to change the buildtype afterwards, you can use `meson configure --b
 
 * LAN games don't show up on Windows: Windows Firewall asks whether to let Cortex Command onto the network the first time it hosts or looks for games. Allow it on private networks, or add it under Windows Security > Firewall & network protection > Allow an app through firewall.
 
-* A Windows build can only play LAN games against another Windows build for now, as its math functions round differently from those on macOS and Linux. The lobby says so rather than starting the game.
+* A Windows build can only play games against another Windows build for now, as its math functions round differently from those on macOS and Linux. The lobby says so rather than starting the game.
 
 ### Online games
 

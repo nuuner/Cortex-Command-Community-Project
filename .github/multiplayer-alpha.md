@@ -21,7 +21,7 @@ There is no build for Intel Macs yet.
 ## Who can play together
 
 - Over the internet, no VPN or Radmin is needed: Online games go through a lobby server. In a direct game the other player's computer learns your IP address, and the server sees both players' addresses and names. A title with "(relayed)" means the routers blocked a direct link, so the server passes everything on, unencrypted, with more ping.
-- Online games need a name (letters and digits, 32 at most) in the Name box. Join from the Multiplayer list, or with "Join by code" and the code from the host's title.
+- Online games need a name (letters and digits, 32 at most) in the Name box on the Multiplayer screen. Join from the Multiplayer list, or with "Join by code" and the code from the host's title.
 - `LobbyServerAddress` in `Settings.ini` points the game at another server (source in `Tools/lobby_server`), and `-` turns online play off.
 - For a LAN game, both players need to be on the same local network: the same router, not a guest network or a VPN.
 - Both need this same build, the same game resolution and the same mods.
