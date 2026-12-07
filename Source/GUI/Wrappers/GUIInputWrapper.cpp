@@ -91,8 +91,8 @@ void GUIInputWrapper::UpdateKeyboardInput(float keyElapsedTime) {
 	ConvertKeyEvent(SDL_SCANCODE_SPACE, ' ', keyElapsedTime);
 	ConvertKeyEvent(SDL_SCANCODE_BACKSPACE, GUIInput::Key_Backspace, keyElapsedTime);
 	ConvertKeyEvent(SDL_SCANCODE_TAB, GUIInput::Key_Tab, keyElapsedTime);
-	ConvertKeyEvent(SDL_SCANCODE_RETURN, GUIInput::Key_Enter, keyElapsedTime);
-	ConvertKeyEvent(SDL_SCANCODE_KP_ENTER, GUIInput::Key_Enter, keyElapsedTime);
+	// Both Enter keys are the one Enter, so the one that isn't held mustn't turn the press of the other into a release.
+	ConvertKeyEvent(g_UInputMan.KeyHeld(SDL_SCANCODE_KP_ENTER) ? SDL_SCANCODE_KP_ENTER : SDL_SCANCODE_RETURN, GUIInput::Key_Enter, keyElapsedTime);
 	ConvertKeyEvent(SDL_SCANCODE_ESCAPE, GUIInput::Key_Escape, keyElapsedTime);
 	ConvertKeyEvent(SDL_SCANCODE_LEFT, GUIInput::Key_LeftArrow, keyElapsedTime);
 	ConvertKeyEvent(SDL_SCANCODE_RIGHT, GUIInput::Key_RightArrow, keyElapsedTime);
