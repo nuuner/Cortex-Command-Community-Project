@@ -3,6 +3,9 @@ primary_region = "fra"
 
 [env]
   LOBBY_BIND = "fly-global-services:27650"
+  STATS_DIR = "/data/stats"
+  STATS_ENDPOINT = "https://s3.eu-central-003.backblazeb2.com"
+  STATS_BUCKET = "cccp-mp-telemetry"
 
 [[services]]
   internal_port = 27650
