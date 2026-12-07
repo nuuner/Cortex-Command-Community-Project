@@ -985,9 +985,11 @@ void NetLobby::Update() {
 			// The names are cut to what listeners keep of them, which keeps an announcement far under the datagram limit.
 			Announce(std::string(c_AnnounceMark) + "\n" + std::to_string(s_GamePort) + "\n" + (s_HasPeer ? "1" : "0") + "\n" + GetPlayerName().substr(0, 32) + "\n" + ShortPresetName(s_Setup.ActivityPreset).substr(0, 64) + "\n" + ShortPresetName(s_Setup.ScenePreset).substr(0, 64));
 		} else if (s_HostedReach != Reach::LAN) {
-			// The game goes on the server again every 2 s to stay listed, and at once when what the list shows of it changes.
+			// The game goes on the server again every 2 s to stay listed, and at once when what the list shows of it changes, once it is set up.
+			// Without a secret only every 2 s, as each such request makes a new game, and the first answer has to be back before another goes.
 			std::string request = NetLobbyServer::Host(s_HostSecret, s_HostedReach == Reach::Online, std::to_string(c_SimVersion), GetPlayerName(), ShortPresetName(s_Setup.ActivityPreset), ShortPresetName(s_Setup.ScenePreset), s_HasPeer, GetOwnAddress());
-			if (s_ServerAddress && (request != s_LastHostRequest || now - s_LastHostRequestTime > c_HostInterval)) {
+			bool isChanged = request != s_LastHostRequest && s_HostSecret != "-";
+			if (s_ServerAddress && !s_Setup.ActivityPreset.empty() && (isChanged || now - s_LastHostRequestTime > c_HostInterval)) {
 				s_LastHostRequest = request;
 				s_LastHostRequestTime = now;
 				SendToServer(s_GameSocket, request, true);
