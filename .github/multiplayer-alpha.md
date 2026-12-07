@@ -1,12 +1,14 @@
 A test build of two-player games over a LAN or the internet for the Cortex Command Community Project. Only the Duel Activity is supported so far. Expect bugs.
 
-## New in alpha 14
+## New in alpha 15
 
-- The other player can no longer run code on your computer through a multiplayer game.
-- After a multiplayer game, mods can't use Lua's os, io or ffi libraries or write files until you restart the game.
-- The buy menu no longer counts a click twice.
+- Online games: set Multiplayer to Online or Online (code only) when hosting, and join from the Multiplayer list or by code. No VPN or Radmin is needed.
+- When the routers block a direct link, the game goes through the server's relay.
+- The line at the bottom left of the screen says whether the game is peer-to-peer or on the relay.
+- Online games need a player name.
+- Enter works in text boxes.
 
-Alpha 14 only plays against alpha 14.
+Alpha 15 only plays against alpha 15.
 
 ## Install
 
