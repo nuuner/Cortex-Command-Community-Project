@@ -137,6 +137,20 @@ If you want to change the buildtype afterwards, you can use `meson configure --b
 
 * A Windows build can only play LAN games against another Windows build for now, as its math functions round differently from those on macOS and Linux. The lobby says so rather than starting the game.
 
+### Online games
+
+Two-player games also work over the internet through a small lobby server, so Radmin or another VPN is not needed. LAN play works as before, without the server or an internet connection.
+
+* To host, go to Scenario Battle and set Multiplayer to `Online` (listed for everyone) or `Online (code only)` (not listed, joined with the code). Once the server answers, the title shows a six-character code. Online games need a name: letters and digits only, 32 at most, set in the Name box.
+
+* To join, open Multiplayer in the main menu. The list shows `LAN` and `Online` games: select one and click Join Game. For a code-only game, type the code in the Code box and click Join by code. The code can be typed in lower case and with spaces. Both players need the same build, as the list only shows games of the same multiplayer version.
+
+* The title says "(relayed)" when the two routers wouldn't let the games talk to each other directly, so the server passes everything on. This adds ping.
+
+* In a direct game the other player's computer learns your IP address. The server sees both players' addresses and names, and relayed traffic passes through it unencrypted. See `Tools/lobby_server/README.md`.
+
+* `LobbyServerAddress` in `Settings.ini` (`host:port`) points the game at another server, which you can run from the source in `Tools/lobby_server`. The default is `cccp-mp.fly.dev:27650`. Setting it to `-` turns online play off.
+
 ***
 ## Debugging with VS Code
 

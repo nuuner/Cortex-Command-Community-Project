@@ -1,4 +1,4 @@
-A test build of two-player LAN games for the Cortex Command Community Project. Only the Duel Activity is supported so far. Expect bugs.
+A test build of two-player games over a LAN or the internet for the Cortex Command Community Project. Only the Duel Activity is supported so far. Expect bugs.
 
 ## New in alpha 14
 
@@ -20,7 +20,10 @@ There is no build for Intel Macs yet.
 
 ## Who can play together
 
-- Both players need to be on the same local network: the same router, not a guest network or a VPN.
+- Over the internet, no VPN or Radmin is needed: Online games go through a lobby server. In a direct game the other player's computer learns your IP address, and the server sees both players' addresses and names. A title with "(relayed)" means the routers blocked a direct link, so the server passes everything on, unencrypted, with more ping.
+- Online games need a name (letters and digits, 32 at most) in the Name box. Join from the Multiplayer list, or with "Join by code" and the code from the host's title.
+- `LobbyServerAddress` in `Settings.ini` points the game at another server (source in `Tools/lobby_server`), and `-` turns online play off.
+- For a LAN game, both players need to be on the same local network: the same router, not a guest network or a VPN.
 - Both need this same build, the same game resolution and the same mods.
 - Windows players can only play other Windows players. macOS and Linux players can play each other.
 - Only play with people you trust.
@@ -29,7 +32,7 @@ There is no build for Intel Macs yet.
 
 1. In the main menu, click Scenario Battle.
 2. Choose the Duel Activity, pick a scene and click Start Here.
-3. Tick Host LAN Game.
+3. Set Multiplayer to LAN, Online or Online (code only). Online shows a six-character code in the title.
 4. Put yourself (P1) on a team. Once the other player has joined, picked the other team and is ready, click Start Game.
 
 ## Join a game
