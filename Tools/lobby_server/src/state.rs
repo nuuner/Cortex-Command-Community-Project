@@ -548,7 +548,7 @@ impl State {
         } else {
             &mut self.budget_logged.1
         };
-        if limited && slot.map_or(true, |t| now.saturating_sub(t) >= BUDGET_LOG_EVERY) {
+        if limited && slot.is_none_or(|t| now.saturating_sub(t) >= BUDGET_LOG_EVERY) {
             *slot = Some(now);
             let what = if relayed { "relaying" } else { "all sending" };
             self.note(format!("send budget limits {what}"));
@@ -1911,7 +1911,9 @@ mod tests {
         let hour = Duration::from_secs(3600);
         assert_eq!(s.handle(hour, w, &whoami()).len(), 1);
         assert!(s.handle(hour, a(j), b"x").is_empty());
-        assert!(s.take_log().is_empty()); // same hour: logged once
+        assert!(s.take_log().iter().any(|l| l.contains("limits relaying")));
+        assert!(s.handle(hour, a(j), b"x").is_empty());
+        assert!(s.take_log().is_empty()); // logged once per hour
         let day = Duration::from_secs(86_400);
         assert_eq!(s.handle(day, a(j), b"x").len(), 1);
     }
