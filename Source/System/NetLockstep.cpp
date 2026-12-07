@@ -96,7 +96,7 @@ namespace {
 	constexpr size_t c_StartPingCount = 5; //!< How many measurements of the ping the host waits for at the start before it says when to begin.
 	constexpr int c_StartPingTimeoutMS = 2000; //!< How long after the first measurement at the start the host begins with fewer, when some got lost, in milliseconds.
 	constexpr int c_ResendIntervalMS = 20; //!< How long to wait for the other machine's input before repeating what this machine last sent, in case that got lost.
-	constexpr int c_WaitTimeoutS = 120; //!< How long to wait for the other machine's first input before giving up on it. It has to cover the other machine loading the game.
+	constexpr int c_WaitTimeoutS = 120; //!< How long to wait for the other machine's first input before giving up on it. It has to cover the other machine loading the game. Loading or rebuilding Bunker Breach on Grasslands Mining Outpost or Duel on Highlands Bunkers left at most 1.4 s between sends on an M1 Pro, far from the 30 s that a home router keeps a silent opening for, so nothing is sent to keep it open.
 	constexpr int c_SilenceTimeoutS = 10; //!< How long the other machine can go without being heard from, once it has been, before it is taken to be gone.
 
 	constexpr size_t c_BlobPartSize = 1000; //!< How much of something big each message carries, in bytes.
@@ -140,6 +140,7 @@ namespace {
 	int s_Socket = -1; //!< The UDP socket that is connected to the other machine.
 	int s_PendingSocket = -1; //!< The socket of a connection that was made in the menus, for the game that is about to start.
 	int s_PendingLocalPlayer = 0; //!< Which player this machine is in the game that is about to start.
+	bool s_Relayed = false; //!< Whether the connection made in the menus goes through the game server's relay.
 	bool s_StartedFromMenus = false; //!< Whether the game was set up in the menus, which it then goes back to when it is over, rather than the program quitting.
 	bool s_LeaveIsWanted = false; //!< Whether this machine's player asked to leave the game.
 	InputScheme s_OwnControlSchemes[c_PlayerCount]; //!< The control schemes that the players of this machine had before the game took them over.
@@ -767,6 +768,8 @@ void NetLockstep::BeginSimUpdate() {
 	if (s_LocalPlayer == 0 && s_Epoch == 0 && s_SimUpdate == s_ForcedResyncUpdate) {
 		s_CorrectionIsWanted = true;
 		s_ReloadIsForced = true;
+		// Only in the first game, since a later one from the menus can be over by then, which can't be rebuilt from.
+		s_ForcedResyncUpdate = -1;
 	}
 
 	if (s_LocalPlayer == 0) {
@@ -1336,6 +1339,10 @@ void NetLockstep::StartWhenGameStarts(int connectedSocket, int localPlayer) {
 	s_PendingLocalPlayer = localPlayer;
 }
 
+void NetLockstep::SetRelayed(bool relayed) {
+	s_Relayed = relayed;
+}
+
 void NetLockstep::PrepareGameStart() {
 	if (s_PendingSocket >= 0) {
 		Stop();
@@ -1398,6 +1405,7 @@ void NetLockstep::PrepareGameStart() {
 	NetSocket::Set(s_Socket, SO_RCVBUF, s_ReceiveBufferBytes > 0 ? s_ReceiveBufferBytes : c_SocketBufferBytes);
 	// Systems can give less than asked for.
 	s_Log << std::format("Lockstep: the socket keeps {} KB of what is sent and {} KB of what comes in.", NetSocket::Get(s_Socket, SO_SNDBUF) / 1024, NetSocket::Get(s_Socket, SO_RCVBUF) / 1024) << std::endl;
+	s_Log << (s_Relayed ? "Lockstep: playing through the server's relay." : "Lockstep: playing directly.") << std::endl;
 	// Everything that the simulation goes by and that the game doesn't set up itself has to start out the same on both machines.
 	if (s_StartedFromMenus) {
 		g_LuaMan.ResetMatchScripts();

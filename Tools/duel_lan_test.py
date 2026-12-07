@@ -4,6 +4,7 @@
 Run from the worktree with python3 Tools/duel_lan_test.py --exe build/CortexCommand.
 Pass --output PATH to keep isolated settings, console logs and screenshots.
 Pass --online list|code|relay to play through a local lobby server instead of the LAN.
+Pass --force-resync 600 to have the host rebuild both games in the first match, through the relay with --online relay.
 """
 
 import argparse
@@ -172,7 +173,11 @@ quit"""
 PROBE = """
 local startDuel = Duel.StartActivity
 function Duel:StartActivity(isNewGame)
-    assert(isNewGame and not _G.previousDuel and not package.loaded.previousDuel)
+    -- A game rebuilt from the host's starts again, not as a new game.
+    if not isNewGame then
+        return startDuel(self, isNewGame)
+    end
+    assert(not _G.previousDuel and not package.loaded.previousDuel)
     startDuel(self, isNewGame)
     local first, second = self:GetPlayerBrain(0), self:GetPlayerBrain(1)
     assert(first and second and first.Team ~= second.Team and first.Health > 0 and second.Health > 0)
@@ -260,7 +265,7 @@ def stage(root, run, script):
     (run / "steps").write_text(script)
 
 
-def verify(run, role, long_agreement=False, online=None):
+def verify(run, role, long_agreement=False, online=None, force_resync=None):
     log = (run / "process.log").read_text(errors="replace")
     checks = lan_checks(run)
 
@@ -277,12 +282,20 @@ def verify(run, role, long_agreement=False, online=None):
     assert console.count("PRINT: Fresh Duel with opposing soldiers and custom controls") == 3, console[-3500:]
     hashes = re.findall(r"ran (\d+) updates, (\d+) state hashes matched", log)
     assert len(hashes) == 3 and all(int(count) > 0 for _, count in hashes), hashes
-    assert "DESYNCED" not in log and log.count("0 times, and the machines were rebuilt from the host's game 0 times.") == 3
+    corrections = re.findall(r"set to the host's (\d+) times, and the machines were rebuilt from the host's game (\d+) times\.", log)
+    # A forced rebuild happens in the first match only.
+    assert "DESYNCED" not in log and corrections == [("0", "1" if force_resync else "0"), ("0", "0"), ("0", "0")], corrections
     assert log.count("starting a game from the menus") == 3
     # What players send in when something goes wrong: every game of the session, with how it was set up and how it ended.
     sent_log = (run / ("LogMultiplayerHost.txt" if role == "host" else "LogMultiplayerJoiner.txt")).read_text(errors="replace")
-    for line in ("The game as set up in the lobby:", "What both machines agreed on:", "Lockstep: the game ended at update", "Lockstep: ran "):
+    connection = "Lockstep: playing through the server's relay." if online == "relay" else "Lockstep: playing directly."
+    for line in ("The game as set up in the lobby:", "What both machines agreed on:", "Lockstep: the game ended at update", "Lockstep: ran ", connection):
         assert sent_log.count(line) == 3, (role, line, sent_log[-3500:])
+    # Nobody's address goes into what players send in.
+    address = re.search(r".*\b\d{1,3}(\.\d{1,3}){3}\b.*", sent_log + console)
+    assert not address, (role, address[0])
+    if force_resync and role == "host":
+        print("host " + re.search(r"rebuilt both games from this one at update \d+, in \d+ ms", sent_log)[0])
     check("returned", peer="1", active="0", ending="You ended the game." if role == "host" else "Testhost ended the game.")
     assert "won the last game" in checks["won"]["ending"], checks["won"]
     if role == "host":
@@ -382,7 +395,7 @@ def intrude(output, server_address, stop, result):
                 pass
 
 
-def test(exe, output, long_agreement=False, online=None):
+def test(exe, output, long_agreement=False, online=None, force_resync=None):
     root = Path.cwd()
     processes = []
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as discovery:
@@ -396,6 +409,9 @@ def test(exe, output, long_agreement=False, online=None):
         if online == "relay":
             threading.Thread(target=intrude, args=(output, server_address, stop, intruder), daemon=True).start()
         for role, script in zip(("host", "join"), scripts(online)):
+            if force_resync:
+                # The rebuild lands in the first match's countdown to resuming, and holds that up for as long as it takes.
+                script = script.replace("waitfile RESUME\nwait 4000", "waitfile RESUME\nwait 9000").replace("touch RESUME\nwait 4700", "touch RESUME\nwait 9700")
             run = output / role
             run.mkdir()
             stage(root, run, script)
@@ -411,8 +427,9 @@ def test(exe, output, long_agreement=False, online=None):
                     env["CCCP_NET_FORCE_RELAY"] = "1"
             if long_agreement:
                 env["CCCP_NET_AGREEMENT_PAD"] = "3000"
+            resync = ["-net-force-resync", str(force_resync)] if force_resync and role == "host" else []
             with (run / "process.log").open("w") as log:
-                processes.append(subprocess.Popen([exe, *MACOS_ARGS], cwd=run, env=env, stdout=log, stderr=subprocess.STDOUT))
+                processes.append(subprocess.Popen([exe, *MACOS_ARGS, *resync], cwd=run, env=env, stdout=log, stderr=subprocess.STDOUT))
         deadline = time.monotonic() + 200
 
         def wait_for(flag):
@@ -437,10 +454,12 @@ def test(exe, output, long_agreement=False, online=None):
             if proc.wait(timeout=max(1, deadline - time.monotonic())):
                 raise RuntimeError("Game exited with an error")
         for role in ("host", "join"):
-            verify(output / role, role, long_agreement, online)
+            verify(output / role, role, long_agreement, online, force_resync)
         if online == "relay":
             assert intruder.get("asked_in_time") and not intruder.get("relayed"), intruder
             print("the host asked no relay for a stranger while it had a peer")
+            # What the relay forwarded each way, for each pair it ended: the first match's has the rebuild in it.
+            print(*re.findall(r"relay ended .*", (output / "lobby_server.log").read_text()), sep="\n")
     finally:
         stop.set()
         for proc in processes + ([server] if server else []):
@@ -456,8 +475,10 @@ if __name__ == "__main__":
     parser.add_argument("--long-agreement", action="store_true", help="pad the agreement text so lobby messages need splitting")
     parser.add_argument("--online", choices=("list", "code", "relay"),
                         help="play through a local lobby server: join from its list, by the code, or with the relay forced")
+    parser.add_argument("--force-resync", type=int, metavar="UPDATE",
+                        help="have the host rebuild both games from its own at this sim update of the first match, as it does when the joiner can't be corrected with less")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as scratch:
         output = (args.output or Path(scratch)).resolve()
         output.mkdir(parents=True, exist_ok=True)
-        test(args.exe.resolve(), output, args.long_agreement, args.online)
+        test(args.exe.resolve(), output, args.long_agreement, args.online, args.force_resync)

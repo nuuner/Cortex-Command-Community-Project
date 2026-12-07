@@ -1303,6 +1303,7 @@ bool NetLobby::LaunchGame() {
 	std::string ownControlScheme = GetOwnControlSchemeText();
 	NetLockstep::SetPlayerControlSchemeTexts(s_State == State::Hosting ? ownControlScheme : s_PeerControlScheme, s_State == State::Hosting ? s_PeerControlScheme : ownControlScheme);
 	NetLockstep::StartWhenGameStarts(s_GameSocket, s_State == State::Hosting ? 0 : 1);
+	NetLockstep::SetRelayed(IsRelayed());
 	NetLockstep::SetPeerName(s_PeerName);
 	s_LastGameWasHosted = s_State == State::Hosting;
 	s_LastHostName = s_PeerName;
