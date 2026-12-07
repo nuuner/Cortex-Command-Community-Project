@@ -1384,6 +1384,8 @@ void NetLockstep::SetUpControlSchemes() {
 }
 
 void NetLockstep::StartWhenGameStarts(int connectedSocket, int localPlayer) {
+	// A game still on would otherwise say its goodbye on the new socket, and close that, when the next one starts.
+	Stop();
 	s_PendingSocket = connectedSocket;
 	s_PendingLocalPlayer = localPlayer;
 	{
