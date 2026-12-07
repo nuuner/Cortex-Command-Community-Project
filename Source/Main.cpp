@@ -468,11 +468,15 @@ static void RunUIScript() {
 			const auto& setup = NetLobby::GetSetup();
 			std::string overlay = NetLockstep::GetOverlayText();
 			std::replace(overlay.begin(), overlay.end(), '\n', ' ');
+			std::string chat;
+			for (const std::string& line: NetLockstep::GetChatLines()) {
+				chat += (chat.empty() ? "" : " | ") + line;
+			}
 			std::cerr << "LAN check\t" << label << '\t' << NetLobby::IsHosting() << '\t' << NetLobby::IsJoined() << '\t' << NetLobby::HasPeer()
 			          << '\t' << setup.ScenePreset << '\t' << setup.PlayerTeams[0] << '\t' << setup.PlayerTeams[1] << '\t' << NetLobby::IsReady()
 			          << '\t' << NetLobby::GetOwnControlsName() << '\t' << NetLockstep::IsActive() << '\t' << overlay << '\t' << NetLockstep::GetLastGameEnding() << '\t'
 			          << g_UInputMan.GetControlScheme(NetLockstep::IsActive() ? NetLockstep::GetLocalPlayer() : 0)->GetKeyMapping(InputElements::INPUT_FIRE) << '\t'
-			          << NetLobby::IsOnline() << '\t' << NetLobby::IsRelayed() << '\t' << NetLobby::GetHostedCode() << '\t' << NetLobby::GetServerStatus() << std::endl;
+			          << NetLobby::IsOnline() << '\t' << NetLobby::IsRelayed() << '\t' << NetLobby::GetHostedCode() << '\t' << NetLobby::GetServerStatus() << '\t' << chat << std::endl;
 		} else if (command == "shot") {
 			std::string name;
 			script >> name;

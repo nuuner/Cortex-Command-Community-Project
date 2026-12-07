@@ -909,6 +909,11 @@ void FrameMan::Draw() {
 		DrawScreenText(playerScreen, playerGUIBitmap);
 		if (NetLockstep::IsActive()) {
 			GetSmallFont()->DrawAligned(&playerGUIBitmap, 4, drawScreenGUI->h - 12, NetLockstep::GetStatusText(), GUIFont::Left);
+			std::vector<std::string> chatLines = NetLockstep::GetChatLines();
+			for (size_t i = 0; i < chatLines.size(); ++i) {
+				int lineY = drawScreenGUI->h - 12 - static_cast<int>(chatLines.size() - i) * GetSmallFont()->GetFontHeight();
+				GetSmallFont()->DrawAligned(&playerGUIBitmap, 4, lineY, chatLines[i], GUIFont::Left);
+			}
 			if (std::string overlayText = NetLockstep::GetOverlayText(); !overlayText.empty()) {
 				GetLargeFont()->DrawAligned(&playerGUIBitmap, drawScreenGUI->w / 2, drawScreenGUI->h / 3, overlayText, GUIFont::Centre);
 			}

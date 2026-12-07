@@ -211,7 +211,8 @@ end
 CHAT_TEXT = "a\tb\u010d " + "x" * 100
 CHAT_EXPECTED = "ab " + "x" * 77
 HOST_CHAT = f"keydown 7\nkey 40\ntype {CHAT_TEXT}\nkey 40\nkeyup 7\nwait 1500\n"
-JOINER_CHAT = "key 40\ntype paused hello\nkey 40\nwait 1500\n"
+# The joiner opens the box and types part of a line to see the box, sends it, and looks again after more than the 10 s that lines stay up.
+JOINER_CHAT = "key 40\ntype pau\nshot chat_box\ntype sed hello\nkey 40\nwait 12000\nlanstate chat_after_12s\n"
 
 
 # How each mode hosts and joins through the screens: the host's Multiplayer list, and the joiner's name box, Join Game, or code box and Join by code.
@@ -220,7 +221,7 @@ NAME = "type Test {}\nkey 40"
 JOIN = "click 480 356"
 JOIN_CODE = "click 553 381\ntypefile ../CODE.flag\nclick 643 381"
 LAN_CHECK_FIELDS = ("hosting", "joined", "peer", "scene", "team1", "team2", "ready", "controls",
-                    "active", "overlay", "ending", "fire", "online", "relayed", "code", "server")
+                    "active", "overlay", "ending", "fire", "online", "relayed", "code", "server", "chat")
 
 
 def scripts(online, server_delay_ms=0, chat=False):
@@ -329,6 +330,12 @@ def verify(run, role, long_agreement=False, online=None, force_resync=None, chat
         assert f"Lockstep chat: player 1: {CHAT_EXPECTED}\n" in sent_log, sent_log[-3500:]
         assert "Lockstep chat: player 2: paused hello\n" in sent_log, sent_log[-3500:]
         assert sent_log.count("Lockstep chat: player") == 2, sent_log[-3500:]
+    if chat and role == "join":
+        # The host's name is Testhost; its line shows with the name, the box shows what is typed, and a line is gone after 10 s and after a new match.
+        assert f"Testhost: {CHAT_EXPECTED}" in checks["paused"]["chat"], checks["paused"]
+        assert checks["chat_box"]["chat"].endswith("Say: pau_"), checks["chat_box"]
+        assert "x" * 77 not in checks["chat_after_12s"]["chat"], checks["chat_after_12s"]
+        assert "paused hello" not in checks["rematch"]["chat"], checks["rematch"]
     if force_resync and role == "host":
         print("host " + re.search(r"rebuilt both games from this one at update \d+, in \d+ ms", sent_log)[0])
     check("returned", peer="1", active="0", ending="You ended the game." if role == "host" else "Testhost ended the game.")

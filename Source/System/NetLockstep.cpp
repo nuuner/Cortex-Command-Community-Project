@@ -85,6 +85,9 @@ namespace {
 
 	constexpr size_t c_MaxMessageSize = 7000; //!< How long a message's input can get before the rest is left for the next one, in bytes. Each message starts over from what the other machine last confirmed, so this has to hold all the input of a round trip at high ping. A message over 1,200 bytes is split into pieces of that size when it is sent, and put back together when it comes in.
 	constexpr size_t c_ChatMaxLength = 80; //!< The most characters in a chat line.
+	constexpr size_t c_ChatShownLines = 5; //!< The most chat lines that are kept and shown.
+	constexpr double c_ChatShownSeconds = 10.0; //!< How long a chat line is shown for after it has applied, unless the chat box is open.
+	constexpr const char* c_NoPeerName = "the other player"; //!< What the other machine's player is called when no name was set.
 	constexpr int c_PlayerCount = 2; //!< How many machines, and so players, there are.
 	constexpr long long c_HashInterval = 1; //!< How many simulation updates there are between the state hashes that get compared. Every one, so that a desync names the update it started at, not one up to a second later.
 	constexpr size_t c_ResentHashCount = 3; //!< How many of the latest state hashes each message repeats.
@@ -152,7 +155,7 @@ namespace {
 	Clock::time_point s_LastHeardFrom; //!< When something last arrived from the other machine.
 	bool s_PeerIsGone = false; //!< Whether the other machine has disconnected.
 	std::atomic<bool> s_SendWasRefused = false; //!< Whether the other machine refused something that it was sent, which a machine does when the game on it is no longer there.
-	std::string s_PeerName = "the other player"; //!< What the other machine's player is called.
+	std::string s_PeerName = c_NoPeerName; //!< What the other machine's player is called.
 	std::function<void()> s_WaitCallback; //!< What keeps the window alive and drawn while this machine waits for the other one.
 	std::string s_WaitText; //!< What the player is shown about the wait that is going on, if one is.
 	bool s_ConfirmEnd = false;
@@ -583,13 +586,18 @@ namespace {
 		}
 	}
 
-	/// Closes this machine's chat box and forgets the match's chat.
-	void ResetChat() {
+	/// Closes this machine's chat box and drops what was typed in it.
+	void CloseChatBox() {
 		if (s_ChatOpen) {
 			SDL_StopTextInput(g_WindowMan.GetWindow());
 		}
 		s_ChatOpen = false;
 		s_ChatText.clear();
+	}
+
+	/// Closes this machine's chat box and forgets the match's chat.
+	void ResetChat() {
+		CloseChatBox();
 		s_HeldKeys.clear();
 		s_ChatLines.clear();
 	}
@@ -597,8 +605,12 @@ namespace {
 	/// Handles an input event of this machine's player for the chat box: opens it, types into it and sends what was typed.
 	/// @return Whether the box took the event.
 	bool HandleChatEvent(const SDL_Event& inputEvent, Uint32 deviceID) {
+		Activity* activity = g_ActivityMan.GetActivity();
+		if (s_ChatOpen && activity && activity->IsOver()) {
+			// The end screen's Enter must not go to the box.
+			CloseChatBox();
+		}
 		if (!s_ChatOpen) {
-			Activity* activity = g_ActivityMan.GetActivity();
 			if (inputEvent.type != SDL_EVENT_KEY_DOWN || inputEvent.key.scancode != SDL_SCANCODE_RETURN || s_ConfirmEnd || (activity && activity->IsOver())) {
 				return false;
 			}
@@ -630,9 +642,7 @@ namespace {
 				if (scancode == SDL_SCANCODE_RETURN && !s_ChatText.empty()) {
 					s_PendingLines.emplace_back("Say\t" + s_ChatText);
 				}
-				s_ChatOpen = false;
-				s_ChatText.clear();
-				SDL_StopTextInput(g_WindowMan.GetWindow());
+				CloseChatBox();
 			}
 		}
 		// Every key event is the box's while it is open, and so are the text events.
@@ -754,7 +764,17 @@ std::string NetLockstep::CleanChatText(std::string_view text) {
 }
 
 std::vector<std::string> NetLockstep::GetChatLines() {
-	return {};
+	std::vector<std::string> lines;
+	for (const ChatEntry& entry: s_ChatLines) {
+		if (s_ChatOpen || SecondsSince(entry.Applied) < c_ChatShownSeconds) {
+			std::string who = entry.Player == s_LocalPlayer ? "You" : (s_PeerName != c_NoPeerName ? s_PeerName : std::format("Player {}", entry.Player + 1));
+			lines.push_back(who + ": " + entry.Text);
+		}
+	}
+	if (s_ChatOpen) {
+		lines.push_back("Say: " + s_ChatText + "_");
+	}
+	return lines;
 }
 
 bool NetLockstep::CaptureLocalInput(const SDL_Event& inputEvent) {
@@ -767,7 +787,7 @@ bool NetLockstep::CaptureLocalInput(const SDL_Event& inputEvent) {
 		return true;
 	}
 	SDL_Event playerEvent = inputEvent;
-	Uint32 deviceID = GetPlayerDeviceID(NetLockstep::s_LocalPlayer);
+	Uint32 deviceID = GetPlayerDeviceID(s_LocalPlayer);
 	switch (inputEvent.type) {
 		case SDL_EVENT_KEY_UP:
 		case SDL_EVENT_KEY_DOWN:
@@ -1070,6 +1090,9 @@ void NetLockstep::BeginSimUpdate() {
 					// The other machine's text can't be trusted to be clean.
 					std::string text = CleanChatText(std::string_view(line).substr(4));
 					s_ChatLines.push_back({player, text, Clock::now()});
+					if (s_ChatLines.size() > c_ChatShownLines) {
+						s_ChatLines.erase(s_ChatLines.begin());
+					}
 					s_Log << std::format("Lockstep chat: player {}: {}", player + 1, text) << std::endl;
 					continue;
 				} else if (line.starts_with("Cart\t") || line == "Buy" || line == "Close") {
@@ -1397,7 +1420,7 @@ void NetLockstep::Stop() {
 }
 
 void NetLockstep::SetPeerName(const std::string& name) {
-	s_PeerName = name.empty() ? "the other player" : name;
+	s_PeerName = name.empty() ? c_NoPeerName : name;
 }
 
 void NetLockstep::SetWaitCallback(std::function<void()> callback) {
