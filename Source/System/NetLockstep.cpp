@@ -606,8 +606,8 @@ namespace {
 	/// @return Whether the box took the event.
 	bool HandleChatEvent(const SDL_Event& inputEvent, Uint32 deviceID) {
 		Activity* activity = g_ActivityMan.GetActivity();
-		if (s_ChatOpen && activity && activity->IsOver()) {
-			// The end screen's Enter must not go to the box.
+		if (s_ChatOpen && (s_ConfirmEnd || (activity && activity->IsOver()))) {
+			// The end screen's Enter, and the Enter of "Leave this match?", must not go to the box.
 			CloseChatBox();
 		}
 		if (!s_ChatOpen) {
@@ -765,6 +765,10 @@ std::string NetLockstep::CleanChatText(std::string_view text) {
 
 std::vector<std::string> NetLockstep::GetChatLines() {
 	std::vector<std::string> lines;
+	Activity* activity = g_ActivityMan.GetActivity();
+	if (activity && activity->IsOver()) {
+		return lines;
+	}
 	for (const ChatEntry& entry: s_ChatLines) {
 		if (s_ChatOpen || SecondsSince(entry.Applied) < c_ChatShownSeconds) {
 			std::string who = entry.Player == s_LocalPlayer ? "You" : (s_PeerName != c_NoPeerName ? s_PeerName : std::format("Player {}", entry.Player + 1));
@@ -1070,6 +1074,7 @@ void NetLockstep::BeginSimUpdate() {
 	for (int player = 0; player < c_PlayerCount; ++player) {
 		std::map<long long, std::vector<std::string>>& playerLines = s_InputLines[player];
 		if (auto lines = playerLines.find(s_SimUpdate); lines != playerLines.end()) {
+			bool saidThisUpdate = false;
 			for (const std::string& line: lines->second) {
 				if (line == "Z 1" || line == "Z 0") {
 					if (line == "Z 1" && !s_Paused) {
@@ -1087,6 +1092,10 @@ void NetLockstep::BeginSimUpdate() {
 					endedBy = s_Paused ? player : endedBy;
 					continue;
 				} else if (line.starts_with("Say\t")) {
+					if (std::exchange(saidThisUpdate, true)) {
+						// A hostile peer could otherwise get hundreds of log lines written per update.
+						continue;
+					}
 					// The other machine's text can't be trusted to be clean.
 					std::string text = CleanChatText(std::string_view(line).substr(4));
 					s_ChatLines.push_back({player, text, Clock::now()});

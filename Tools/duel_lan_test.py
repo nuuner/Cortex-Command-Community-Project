@@ -210,7 +210,8 @@ end
 # The host types a line with what the game has to clean out of it, while holding a key: a tab, a letter that isn't ASCII, and more than 80 characters.
 CHAT_TEXT = "a\tb\u010d " + "x" * 100
 CHAT_EXPECTED = "ab " + "x" * 77
-HOST_CHAT = f"keydown 7\nkey 40\ntype {CHAT_TEXT}\nkey 40\nkeyup 7\nwait 1500\n"
+# Then it opens the box, types W (a real key-down and key-up) and more text, and cancels with Escape: none of it may reach the soldier, and Escape must not pause.
+HOST_CHAT = f"keydown 7\nkey 40\ntype {CHAT_TEXT}\nkey 40\nkeyup 7\nwait 1500\nkey 40\nkey 26\ntype zz\nkey 41\nwait 1000\nlanstate chat_escape\n"
 # The joiner opens the box and types part of a line to see the box, sends it, and looks again after more than the 10 s that lines stay up.
 JOINER_CHAT = "key 40\ntype pau\nshot chat_box\ntype sed hello\nkey 40\nwait 12000\nlanstate chat_after_12s\n"
 
@@ -330,6 +331,9 @@ def verify(run, role, long_agreement=False, online=None, force_resync=None, chat
         assert f"Lockstep chat: player 1: {CHAT_EXPECTED}\n" in sent_log, sent_log[-3500:]
         assert "Lockstep chat: player 2: paused hello\n" in sent_log, sent_log[-3500:]
         assert sent_log.count("Lockstep chat: player") == 2, sent_log[-3500:]
+        # The "zz" was not sent (the count above), and the box is closed with the game still running. Sent input lines are not logged, so that W's key-down stayed out of the stream is not checked.
+        if role == "host":
+            assert "Say:" not in checks["chat_escape"]["chat"] and checks["chat_escape"]["overlay"] == "", checks["chat_escape"]
     if chat and role == "join":
         # The host's name is Testhost; its line shows with the name, the box shows what is typed, and a line is gone after 10 s and after a new match.
         assert f"Testhost: {CHAT_EXPECTED}" in checks["paused"]["chat"], checks["paused"]

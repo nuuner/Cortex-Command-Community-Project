@@ -20,6 +20,7 @@
 #include <SDL3/SDL.h>
 
 #include "NetLobbyServer.h"
+#include "NetLockstep.h"
 
 #include <bit>
 #include <cmath>
@@ -312,11 +313,17 @@ bool SecurityCheck::CheckInputLines() {
 	}
 	Vector motion = g_UInputMan.GetMouseMovement();
 	Vector position = g_UInputMan.GetAbsoluteMousePosition();
-	if (motion.IsZero() && position.IsZero() && g_UInputMan.MouseWheelMoved() == 0) {
-		return true;
+	bool passed = true;
+	if (!motion.IsZero() || !position.IsZero() || g_UInputMan.MouseWheelMoved() != 0) {
+		std::cerr << "Security check failed: huge mouse lines" << std::endl;
+		passed = false;
 	}
-	std::cerr << "Security check failed: huge mouse lines" << std::endl;
-	return false;
+	// A tab, a two-byte letter, a carriage return and a NUL are dropped, and what is left is cut to 80 characters.
+	if (NetLockstep::CleanChatText(std::string("a\tb\xc4\x8d\r\0", 7) + std::string(100, 'x')) != "ab" + std::string(78, 'x')) {
+		std::cerr << "Security check failed: chat text clean" << std::endl;
+		passed = false;
+	}
+	return passed;
 }
 
 bool SecurityCheck::CheckLiteralParser() {
