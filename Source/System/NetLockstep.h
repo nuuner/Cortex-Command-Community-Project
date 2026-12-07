@@ -163,6 +163,12 @@ namespace RTE {
 		/// @return The ping and the input delay, as text.
 		static std::string GetStatusText();
 
+		/// Gets what is left of a chat line when every byte that isn't printable ASCII is dropped and the rest is cut to 80 characters.
+		static std::string CleanChatText(std::string_view text);
+
+		/// Gets the chat lines to draw, top to bottom.
+		static std::vector<std::string> GetChatLines();
+
 		/// Takes an input event from this machine's devices away from UInputMan, to hand it back at the simulation update that both machines apply it in.
 		/// @param inputEvent The input event.
 		/// @return Whether the event was taken, and so shouldn't be handled now.

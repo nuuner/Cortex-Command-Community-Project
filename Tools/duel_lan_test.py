@@ -5,6 +5,7 @@ Run from the worktree with python3 Tools/duel_lan_test.py --exe build/CortexComm
 Pass --output PATH to keep isolated settings, console logs and screenshots.
 Pass --online list|code|relay to play through a local lobby server instead of the LAN.
 Pass --server-delay-ms 50 with --online to have the lobby server 50 ms further away each way, through a proxy.
+Pass --chat to have the players send chat lines in the first match, one while it runs with a key held and one while it is paused.
 Pass --force-resync 600 to have the host rebuild both games in the first match, through the relay with --online relay.
 Set CCCP_NET_TEST_LOAD_DELAY_S=15 to have both games take 15 s longer to load the first match.
 """
@@ -206,6 +207,12 @@ function Duel:StartActivity(isNewGame)
 end
 """
 
+# The host types a line with what the game has to clean out of it, while holding a key: a tab, a letter that isn't ASCII, and more than 80 characters.
+CHAT_TEXT = "a\tb\u010d " + "x" * 100
+CHAT_EXPECTED = "ab " + "x" * 77
+HOST_CHAT = f"keydown 7\nkey 40\ntype {CHAT_TEXT}\nkey 40\nkeyup 7\nwait 1500\n"
+JOINER_CHAT = "key 40\ntype paused hello\nkey 40\nwait 1500\n"
+
 
 # How each mode hosts and joins through the screens: the host's Multiplayer list, and the joiner's name box, Join Game, or code box and Join by code.
 PICK = {None: "click 370 139\nclick 370 170", "list": "click 370 139\nclick 370 185", "code": "click 370 139\nclick 370 200"}
@@ -216,8 +223,18 @@ LAN_CHECK_FIELDS = ("hosting", "joined", "peer", "scene", "team1", "team2", "rea
                     "active", "overlay", "ending", "fire", "online", "relayed", "code", "server")
 
 
-def scripts(online, server_delay_ms=0):
+def scripts(online, server_delay_ms=0, chat=False):
     """The host's and the joiner's script for a mode. Online, both type a name with a space in it, which is cleaned out."""
+    host, joiner = plain_scripts(online, server_delay_ms)
+    if chat:
+        # The host chats in the running game, the joiner while the host has the game paused; the existing pause and resume follow.
+        host = host.replace("shot game\nkey 41", "shot game\n" + HOST_CHAT + "key 41", 1)
+        joiner = joiner.replace("shot paused\nkey 41", "shot paused\n" + JOINER_CHAT + "key 41", 1)
+        assert HOST_CHAT in host and JOINER_CHAT in joiner
+    return host, joiner
+
+
+def plain_scripts(online, server_delay_ms):
     if not online:
         return HOST.replace("@pick", PICK[None]), JOINER.replace("@join", JOIN).replace("@rejoin", JOIN)
     host = HOST.replace("@pick", PICK["code" if online == "code" else "list"] + "\n" + NAME.format("host") + f"\nwait {1300 + 2 * server_delay_ms}")
@@ -274,7 +291,7 @@ def stage(root, run, script):
     (run / "steps").write_text(script)
 
 
-def verify(run, role, long_agreement=False, online=None, force_resync=None):
+def verify(run, role, long_agreement=False, online=None, force_resync=None, chat=False):
     log = (run / "process.log").read_text(errors="replace")
     checks = lan_checks(run)
     # Loading sends nothing by itself, and home routers can forget a connection that goes quiet. CCCP_NET_TEST_LOAD_DELAY_S makes the first load long.
@@ -306,6 +323,12 @@ def verify(run, role, long_agreement=False, online=None, force_resync=None):
     # Nobody's address goes into what players send in.
     address = re.search(r".*\b\d{1,3}(\.\d{1,3}){3}\b.*", sent_log + console)
     assert not address, (role, address[0])
+    if chat:
+        # Both machines apply both lines, the cleaned one that the host typed and the one that went out in the paused game.
+        assert f"Lockstep chat: opened, released {1 if role == 'host' else 0} keys." in sent_log, sent_log[-3500:]
+        assert f"Lockstep chat: player 1: {CHAT_EXPECTED}\n" in sent_log, sent_log[-3500:]
+        assert "Lockstep chat: player 2: paused hello\n" in sent_log, sent_log[-3500:]
+        assert sent_log.count("Lockstep chat: player") == 2, sent_log[-3500:]
     if force_resync and role == "host":
         print("host " + re.search(r"rebuilt both games from this one at update \d+, in \d+ ms", sent_log)[0])
     check("returned", peer="1", active="0", ending="You ended the game." if role == "host" else "Testhost ended the game.")
@@ -447,7 +470,7 @@ def intrude(output, server_address, stop, result):
                 pass
 
 
-def test(exe, output, long_agreement=False, online=None, force_resync=None, server_delay_ms=0):
+def test(exe, output, long_agreement=False, online=None, force_resync=None, server_delay_ms=0, chat=False):
     root = Path.cwd()
     processes = []
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as discovery:
@@ -462,7 +485,7 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None, serv
                 proxy, server_address = start_delay_proxy(server_address, server_delay_ms / 1000, stop)
         if online == "relay":
             threading.Thread(target=intrude, args=(output, server_address, stop, intruder), daemon=True).start()
-        for role, script in zip(("host", "join"), scripts(online, server_delay_ms)):
+        for role, script in zip(("host", "join"), scripts(online, server_delay_ms, chat)):
             if force_resync:
                 # The rebuild lands in the first match's countdown to resuming, and holds that up for as long as it takes.
                 slack = script.replace("waitfile RESUME\nwait 4000", "waitfile RESUME\nwait 9000").replace("touch RESUME\nwait 4700", "touch RESUME\nwait 9700")
@@ -510,7 +533,7 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None, serv
             if proc.wait(timeout=max(1, deadline - time.monotonic())):
                 raise RuntimeError("Game exited with an error")
         for role in ("host", "join"):
-            verify(output / role, role, long_agreement, online, force_resync)
+            verify(output / role, role, long_agreement, online, force_resync, chat)
         if online:
             # Rematches come back under the code that the first registration got.
             registrations = (output / "lobby_server.log").read_text().count("new game from")
@@ -537,6 +560,7 @@ if __name__ == "__main__":
     parser.add_argument("--long-agreement", action="store_true", help="pad the agreement text so lobby messages need splitting")
     parser.add_argument("--online", choices=("list", "code", "relay"),
                         help="play through a local lobby server: join from its list, by the code, or with the relay forced")
+    parser.add_argument("--chat", action="store_true", help="have both players send a chat line in the first match, one of them while the game is paused")
     parser.add_argument("--force-resync", type=int, metavar="UPDATE",
                         help="have the host rebuild both games from its own at this sim update of the first match, as it does when the joiner can't be corrected with less")
     parser.add_argument("--server-delay-ms", type=int, default=0, metavar="MS",
@@ -547,4 +571,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as scratch:
         output = (args.output or Path(scratch)).resolve()
         output.mkdir(parents=True, exist_ok=True)
-        test(args.exe.resolve(), output, args.long_agreement, args.online, args.force_resync, args.server_delay_ms)
+        test(args.exe.resolve(), output, args.long_agreement, args.online, args.force_resync, args.server_delay_ms, args.chat)

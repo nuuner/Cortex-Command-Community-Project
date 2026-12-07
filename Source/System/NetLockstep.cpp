@@ -11,6 +11,7 @@
 #include "SceneMan.h"
 #include "SLTerrain.h"
 #include "TimerMan.h"
+#include "WindowMan.h"
 
 #include "DeterminismChecker.h"
 #include "Fuzzing.h"
@@ -47,6 +48,7 @@
 #include <mutex>
 #include <optional>
 #include <random>
+#include <set>
 #include <sstream>
 #include <thread>
 #include <utility>
@@ -82,6 +84,7 @@ namespace {
 	using Clock = std::chrono::steady_clock;
 
 	constexpr size_t c_MaxMessageSize = 7000; //!< How long a message's input can get before the rest is left for the next one, in bytes. Each message starts over from what the other machine last confirmed, so this has to hold all the input of a round trip at high ping. A message over 1,200 bytes is split into pieces of that size when it is sent, and put back together when it comes in.
+	constexpr size_t c_ChatMaxLength = 80; //!< The most characters in a chat line.
 	constexpr int c_PlayerCount = 2; //!< How many machines, and so players, there are.
 	constexpr long long c_HashInterval = 1; //!< How many simulation updates there are between the state hashes that get compared. Every one, so that a desync names the update it started at, not one up to a second later.
 	constexpr size_t c_ResentHashCount = 3; //!< How many of the latest state hashes each message repeats.
@@ -153,6 +156,15 @@ namespace {
 	std::function<void()> s_WaitCallback; //!< What keeps the window alive and drawn while this machine waits for the other one.
 	std::string s_WaitText; //!< What the player is shown about the wait that is going on, if one is.
 	bool s_ConfirmEnd = false;
+	bool s_ChatOpen = false; //!< Whether this machine's player is typing a chat line, which keeps their key presses from the simulation.
+	std::string s_ChatText; //!< What this machine's player has typed so far.
+	std::set<SDL_Scancode> s_HeldKeys; //!< The keys of this machine that the simulation has been told are down.
+	struct ChatEntry {
+		int Player;
+		std::string Text;
+		Clock::time_point Applied;
+	};
+	std::vector<ChatEntry> s_ChatLines; //!< The chat lines that have been applied this match.
 	bool s_Paused = false; //!< Whether a player has paused the game.
 	int s_PausedBy = 0; //!< Which player paused it.
 	long long s_ResumeAtUpdate = 0; //!< The simulation update at which the paused game carries on, or 0 if it hasn't been resumed. The players get a few seconds of warning.
@@ -571,6 +583,62 @@ namespace {
 		}
 	}
 
+	/// Closes this machine's chat box and forgets the match's chat.
+	void ResetChat() {
+		if (s_ChatOpen) {
+			SDL_StopTextInput(g_WindowMan.GetWindow());
+		}
+		s_ChatOpen = false;
+		s_ChatText.clear();
+		s_HeldKeys.clear();
+		s_ChatLines.clear();
+	}
+
+	/// Handles an input event of this machine's player for the chat box: opens it, types into it and sends what was typed.
+	/// @return Whether the box took the event.
+	bool HandleChatEvent(const SDL_Event& inputEvent, Uint32 deviceID) {
+		if (!s_ChatOpen) {
+			Activity* activity = g_ActivityMan.GetActivity();
+			if (inputEvent.type != SDL_EVENT_KEY_DOWN || inputEvent.key.scancode != SDL_SCANCODE_RETURN || s_ConfirmEnd || (activity && activity->IsOver())) {
+				return false;
+			}
+			if (!inputEvent.key.repeat) {
+				// What is held goes up for the simulation now, since the key-ups would be swallowed by the box.
+				for (SDL_Scancode scancode: s_HeldKeys) {
+					SDL_Event keyUp{};
+					keyUp.type = SDL_EVENT_KEY_UP;
+					keyUp.key.scancode = scancode;
+					keyUp.key.key = SDL_GetKeyFromScancode(scancode, SDL_KMOD_NONE, false);
+					keyUp.key.which = deviceID;
+					g_UInputMan.ApplyLiveInput(keyUp);
+					s_PendingLines.emplace_back(InputRecorder::EventToLine(keyUp));
+				}
+				s_Log << std::format("Lockstep chat: opened, released {} keys.", s_HeldKeys.size()) << std::endl;
+				s_HeldKeys.clear();
+				s_ChatOpen = true;
+				SDL_StartTextInput(g_WindowMan.GetWindow());
+			}
+			return true;
+		}
+		if (inputEvent.type == SDL_EVENT_TEXT_INPUT) {
+			s_ChatText = NetLockstep::CleanChatText(s_ChatText + inputEvent.text.text);
+		} else if (inputEvent.type == SDL_EVENT_KEY_DOWN) {
+			SDL_Scancode scancode = inputEvent.key.scancode;
+			if (scancode == SDL_SCANCODE_BACKSPACE && !s_ChatText.empty()) {
+				s_ChatText.pop_back();
+			} else if (!inputEvent.key.repeat && (scancode == SDL_SCANCODE_RETURN || scancode == SDL_SCANCODE_ESCAPE)) {
+				if (scancode == SDL_SCANCODE_RETURN && !s_ChatText.empty()) {
+					s_PendingLines.emplace_back("Say\t" + s_ChatText);
+				}
+				s_ChatOpen = false;
+				s_ChatText.clear();
+				SDL_StopTextInput(g_WindowMan.GetWindow());
+			}
+		}
+		// Every key event is the box's while it is open, and so are the text events.
+		return inputEvent.type == SDL_EVENT_KEY_DOWN || inputEvent.type == SDL_EVENT_KEY_UP || inputEvent.type == SDL_EVENT_TEXT_INPUT;
+	}
+
 	/// Sends what has been held back for long enough, or all of it.
 	void SendHeldBackMessages(int lossPercent, bool everything = false) {
 		std::lock_guard<std::mutex> lock(s_HeldBackMutex);
@@ -675,14 +743,31 @@ std::string NetLockstep::GetStatusText() {
 	return std::format("Ping {:.0f} ms, input delay {:.0f} ms{}", std::max(0.0, averagePingMS - g_TimerMan.GetDeltaTimeMS()), static_cast<double>(s_InputDelay) * g_TimerMan.GetDeltaTimeMS(), routeText);
 }
 
+std::string NetLockstep::CleanChatText(std::string_view text) {
+	std::string cleaned;
+	for (char character: text) {
+		if (character >= 32 && character <= 126 && cleaned.size() < c_ChatMaxLength) {
+			cleaned += character;
+		}
+	}
+	return cleaned;
+}
+
+std::vector<std::string> NetLockstep::GetChatLines() {
+	return {};
+}
+
 bool NetLockstep::CaptureLocalInput(const SDL_Event& inputEvent) {
 	if (!s_Active || s_ApplyingInput) {
 		return false;
 	}
 
 	// Each player's input goes to a made up device of their own, so that both machines can tell the players apart the same way.
+	if (HandleChatEvent(inputEvent, GetPlayerDeviceID(s_LocalPlayer))) {
+		return true;
+	}
 	SDL_Event playerEvent = inputEvent;
-	Uint32 deviceID = GetPlayerDeviceID(s_LocalPlayer);
+	Uint32 deviceID = GetPlayerDeviceID(NetLockstep::s_LocalPlayer);
 	switch (inputEvent.type) {
 		case SDL_EVENT_KEY_UP:
 		case SDL_EVENT_KEY_DOWN:
@@ -707,6 +792,11 @@ bool NetLockstep::CaptureLocalInput(const SDL_Event& inputEvent) {
 					}
 				}
 				return true;
+			}
+			if (inputEvent.type == SDL_EVENT_KEY_DOWN) {
+				s_HeldKeys.insert(inputEvent.key.scancode);
+			} else {
+				s_HeldKeys.erase(inputEvent.key.scancode);
 			}
 			playerEvent.key.which = deviceID;
 			break;
@@ -975,6 +1065,12 @@ void NetLockstep::BeginSimUpdate() {
 					continue;
 				} else if (line == "X") {
 					endedBy = s_Paused ? player : endedBy;
+					continue;
+				} else if (line.starts_with("Say\t")) {
+					// The other machine's text can't be trusted to be clean.
+					std::string text = CleanChatText(std::string_view(line).substr(4));
+					s_ChatLines.push_back({player, text, Clock::now()});
+					s_Log << std::format("Lockstep chat: player {}: {}", player + 1, text) << std::endl;
 					continue;
 				} else if (line.starts_with("Cart\t") || line == "Buy" || line == "Close") {
 					// What the player did in their local buy menu, for their buy menu in the simulation.
@@ -1284,6 +1380,7 @@ void NetLockstep::Stop() {
 	}
 	s_Log << std::format("Lockstep: input delay ended at {} updates, with a ping of about {:.0f} ms. {} of {} datagrams were thrown away.", s_InputDelay, s_PingSamplesMS.empty() ? 0.0 : s_PingSamplesMS.back(), s_LostMessageCount, s_SentMessageCount) << std::endl;
 	s_LogFile.close();
+	ResetChat();
 	s_Active = false;
 	if (g_LuaMan.IsLockedDown()) {
 		g_ConsoleMan.PrintString("SYSTEM: Lua's os, io and ffi and file writing stay off until the game is restarted.");
@@ -1428,6 +1525,7 @@ void NetLockstep::PrepareGameStart() {
 		s_SendWasRefused = false;
 		s_Paused = false;
 		s_ConfirmEnd = false;
+		ResetChat();
 		s_ResumeAtUpdate = 0;
 		s_WaitText.clear();
 		s_Desynced = false;
@@ -1713,7 +1811,7 @@ void NetLockstep::HandleMessage(const std::string& text) {
 				s_LastStallAllowanceChange = s_SimUpdate;
 				s_StallNoticesReceived.clear();
 			}
-		} else if (updateIsNear && std::string_view("kmbwjZXCB").find(content[0]) != std::string_view::npos && messageInput.size() < 200 && messageInput[simUpdate].size() < 1000) {
+		} else if (updateIsNear && std::string_view("kmbwjZXCBS").find(content[0]) != std::string_view::npos && messageInput.size() < 200 && messageInput[simUpdate].size() < 1000) {
 			messageInput[simUpdate].emplace_back(std::move(content));
 		}
 	}
