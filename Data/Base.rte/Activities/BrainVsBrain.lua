@@ -52,6 +52,25 @@ function BrainvsBrain:StartActivity(isNewGame)
 	end
 end
 
+function BrainvsBrain:RevealOwnGround()
+	local scene = SceneMan.Scene;
+	if scene:HasArea("Red Build Area Center") and scene:HasArea("Green Build Area Center") then
+		local RedCenter = scene:GetArea("Red Build Area Center"):GetCenterPoint();
+		local GreenCenter = scene:GetArea("Green Build Area Center"):GetCenterPoint();
+		local range = SceneMan:ShortestDistance(RedCenter, GreenCenter, false).Magnitude * 0.45;
+
+		SceneMan:RevealUnseenBox(RedCenter.X - range, RedCenter.Y - range, range * 2, range * 2, Activity.TEAM_1);
+		SceneMan:RevealUnseenBox(GreenCenter.X - range, GreenCenter.Y - range, range * 2, range * 2, Activity.TEAM_2);
+	end
+	for _, areaTeam in ipairs({{"Red Build Area", Activity.TEAM_1}, {"Green Build Area", Activity.TEAM_2}}) do
+		if scene:HasArea(areaTeam[1]) then
+			for box in scene:GetArea(areaTeam[1]).Boxes do
+				SceneMan:RevealUnseenBox(box.Corner.X, box.Corner.Y, box.Width, box.Height, areaTeam[2]);
+			end
+		end
+	end
+end
+
 function BrainvsBrain:OnSave()
 	if self.CPUTeam ~= Activity.NOTEAM then
 		self:SaveNumber("CPUTechID", self.CPUTechID);
@@ -104,13 +123,7 @@ function BrainvsBrain:StartNewGame()
 			SceneMan:MakeAllUnseen(Vector(fogResolution, fogResolution), Activity.TEAM_1);
 			SceneMan:MakeAllUnseen(Vector(fogResolution, fogResolution), Activity.TEAM_2);
 
-			-- Reveal the build areas
-			local RedCenter = SceneMan.Scene:GetArea(RedAreaString):GetCenterPoint();
-			local GreenCenter = SceneMan.Scene:GetArea(GreenAreaString):GetCenterPoint();
-			local range = SceneMan:ShortestDistance(RedCenter, GreenCenter, false).Magnitude * 0.45;
-			
-			SceneMan:RevealUnseenBox(RedCenter.X - range, RedCenter.Y - range, range * 2, range * 2, Activity.TEAM_1);
-			SceneMan:RevealUnseenBox(GreenCenter.X - range, GreenCenter.Y - range, range * 2, range * 2, Activity.TEAM_2);
+			self:RevealOwnGround();
 		end
 	else
 		for player = Activity.PLAYER_1, Activity.MAXPLAYERCOUNT - 1 do
@@ -336,6 +349,7 @@ function BrainvsBrain:UpdateActivity()
 				local fogResolution = 4;
 				SceneMan:MakeAllUnseen(Vector(fogResolution, fogResolution), Activity.TEAM_1);
 				SceneMan:MakeAllUnseen(Vector(fogResolution, fogResolution), Activity.TEAM_2);
+				self:RevealOwnGround();
 
 				-- Reveal outside areas for everyone.
 				for x = 0, SceneMan.SceneWidth - 1, fogResolution do
@@ -351,7 +365,7 @@ function BrainvsBrain:UpdateActivity()
 				for Act in MovableMan.AddedActors do
 					if not IsADoor(Act) then
 						for angle = 0, math.pi * 2, 0.05 do
-							SceneMan:CastSeeRay(Act.Team, Act.EyePos, Vector(150+FrameMan.PlayerScreenWidth * 0.5, 0):RadRotate(angle), Vector(), 25, fogResolution);
+							SceneMan:CastSeeRay(Act.Team, Act.EyePos, Vector(630, 0):RadRotate(angle), Vector(), 25, fogResolution);
 						end
 					end
 				end

@@ -1,10 +1,15 @@
 A test build of two-player games over a LAN or the internet for the Cortex Command Community Project. Only the Duel Activity is supported so far. Expect bugs.
 
+## New in alpha 18
+
+- Brain vs Brain: you always see your own build area, also when the fight starts with Fog of War on.
+- Fog of War is the same on both machines.
+
+Alpha 18 only plays against alpha 18.
+
 ## New in alpha 17
 
 - Chat accepts Russian, Ukrainian and Belarusian letters.
-
-Alpha 17 only plays against alpha 17.
 
 ## New in alpha 16
 
