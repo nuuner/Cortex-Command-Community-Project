@@ -5,6 +5,7 @@ Run from the worktree with python3 Tools/duel_lan_test.py --exe build/CortexComm
 Pass --output PATH to keep isolated settings, console logs and screenshots.
 Pass --online list|code|relay to play through a local lobby server instead of the LAN.
 Pass --force-resync 600 to have the host rebuild both games in the first match, through the relay with --online relay.
+Set CCCP_NET_TEST_LOAD_DELAY_S=15 to have both games take 15 s longer to load the first match.
 """
 
 import argparse
@@ -268,6 +269,9 @@ def stage(root, run, script):
 def verify(run, role, long_agreement=False, online=None, force_resync=None):
     log = (run / "process.log").read_text(errors="replace")
     checks = lan_checks(run)
+    # Loading sends nothing by itself, and home routers can forget a connection that goes quiet. CCCP_NET_TEST_LOAD_DELAY_S makes the first load long.
+    silences = [int(ms) for ms in re.findall(r"sent nothing for (\d+) ms at most", log)]
+    assert len(silences) == 3 and max(silences) < 2000, (role, "longest silences while starting, ms", silences)
 
     def check(label, **expected):
         for field, value in expected.items():
@@ -411,7 +415,9 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None):
         for role, script in zip(("host", "join"), scripts(online)):
             if force_resync:
                 # The rebuild lands in the first match's countdown to resuming, and holds that up for as long as it takes.
-                script = script.replace("waitfile RESUME\nwait 4000", "waitfile RESUME\nwait 9000").replace("touch RESUME\nwait 4700", "touch RESUME\nwait 9700")
+                slack = script.replace("waitfile RESUME\nwait 4000", "waitfile RESUME\nwait 9000").replace("touch RESUME\nwait 4700", "touch RESUME\nwait 9700")
+                assert slack != script, f"the {role}'s wait after RESUME isn't where it was"
+                script = slack
             run = output / role
             run.mkdir()
             stage(root, run, script)

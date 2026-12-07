@@ -79,7 +79,7 @@ namespace RTE {
 			s_SpikeSeconds = std::max(0, seconds);
 		}
 
-		/// Sets the host to rebuild both machines from its own game at a simulation update of the first game, as it does when the other machine can't be corrected with less. This is for testing that.
+		/// Sets the host to rebuild both machines from its own game at a simulation update, once, as it does when the other machine can't be corrected with less. This is for testing that.
 		/// @param simUpdate The simulation update to do it at.
 		static void SetForcedResyncUpdate(long long simUpdate) { s_ForcedResyncUpdate = simUpdate; }
 
@@ -181,7 +181,7 @@ namespace RTE {
 		/// Closes the connection.
 		static void Stop();
 
-		/// Hands over a connection to the other machine that was made in the menus, for playing the game that is about to start over.
+		/// Hands over a connection to the other machine that was made in the menus, for playing the game that is about to start over. A keep-alive goes over it from here until the game is loaded.
 		/// @param connectedSocket The UDP socket that is connected to the other machine. This closes it when done with it.
 		/// @param localPlayer Which player this machine is, with the host being the first.
 		static void StartWhenGameStarts(int connectedSocket, int localPlayer);

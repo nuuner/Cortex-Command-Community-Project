@@ -96,7 +96,7 @@ namespace {
 	constexpr size_t c_StartPingCount = 5; //!< How many measurements of the ping the host waits for at the start before it says when to begin.
 	constexpr int c_StartPingTimeoutMS = 2000; //!< How long after the first measurement at the start the host begins with fewer, when some got lost, in milliseconds.
 	constexpr int c_ResendIntervalMS = 20; //!< How long to wait for the other machine's input before repeating what this machine last sent, in case that got lost.
-	constexpr int c_WaitTimeoutS = 120; //!< How long to wait for the other machine's first input before giving up on it. It has to cover the other machine loading the game. Loading or rebuilding Bunker Breach on Grasslands Mining Outpost or Duel on Highlands Bunkers left at most 1.4 s between sends on an M1 Pro, far from the 30 s that a home router keeps a silent opening for, so nothing is sent to keep it open.
+	constexpr int c_WaitTimeoutS = 120; //!< How long to wait for the other machine's first input before giving up on it. It has to cover the other machine loading the game, which takes as long as that machine, its disk and its mods make it, and sends nothing by itself: the keep-alive sends meanwhile, since a home router can forget a connection after about 30 s without anything sent on it. One M1 Pro loaded Bunker Breach on Grasslands Mining Outpost or Duel on Highlands Bunkers with the stock content in 1.3-1.4 s.
 	constexpr int c_SilenceTimeoutS = 10; //!< How long the other machine can go without being heard from, once it has been, before it is taken to be gone.
 
 	constexpr size_t c_BlobPartSize = 1000; //!< How much of something big each message carries, in bytes.
@@ -202,6 +202,8 @@ namespace {
 	size_t s_LargestDatagramSent = 0; //!< The most bytes a datagram this machine sent had.
 	long long s_SplitMessageCount = 0; //!< How many messages went as more than one piece.
 	bool s_TooLongLogged = false; //!< Whether a message that was too long to send has been logged.
+	Clock::time_point s_LastSentAt; //!< When this machine last sent something. Guarded by s_SendMutex.
+	Clock::duration s_LongestSilence{}; //!< The longest this machine went without sending since the lobby handed over the connection. Guarded by s_SendMutex.
 	NetFragments::Joiner s_Joiner; //!< Puts what comes in back together.
 
 	std::mutex s_HeldBackMutex; //!< Guards what is being held back, which the sender thread shares with the main thread.
@@ -218,6 +220,8 @@ namespace {
 	constexpr std::chrono::milliseconds c_ArtificialLinkQueue(500); //!< How long what the artificially slow connection was given can wait to be sent before more of it is thrown away, as a router's buffer does.
 	std::thread s_SenderThread; //!< Sends what is being held back when its time comes, so that the artificial latency doesn't also wait for the next simulation update.
 	std::atomic<bool> s_SenderThreadRunning = false; //!< Whether the sender thread is to keep going.
+	std::thread s_KeepAliveThread; //!< Tells the other machine that this one is still there while it does something long that sends nothing, such as loading.
+	std::atomic<bool> s_KeepAliveRunning = false; //!< Whether the keep-alive thread is to keep going.
 	std::mt19937_64 s_LocalRandom{std::random_device{}()}; //!< Random numbers for what has nothing to do with the simulation: how long the artificial jitter holds a message, and new seeds for the simulation's random numbers.
 
 	/// Adds a value to the end of something to send, as its bytes.
@@ -490,6 +494,8 @@ namespace {
 		if (s_Socket < 0) {
 			return;
 		}
+		s_LongestSilence = std::max(s_LongestSilence, Clock::now() - s_LastSentAt);
+		s_LastSentAt = Clock::now();
 		std::vector<std::string> pieces = NetFragments::Split(text, NetFragments::NextMessageID());
 		if (pieces.empty() && !s_TooLongLogged) {
 			s_TooLongLogged = true;
@@ -509,6 +515,35 @@ namespace {
 				s_SendWasRefused = true;
 			}
 		}
+	}
+
+	/// Stops telling the other machine that this one is still there, if it is being told.
+	void StopKeepAlive() {
+		if (s_KeepAliveThread.joinable()) {
+			s_KeepAliveRunning = false;
+			s_KeepAliveThread.join();
+		}
+	}
+
+	/// Tells the other machine once a second that this one is still there, until StopKeepAlive, for while this machine does something long that sends nothing, such as loading. A home router can forget a connection after about 30 s without anything sent on it.
+	/// The other machine takes the message as being heard from, and nothing else.
+	/// @param epoch Which count of the simulation updates the message is from.
+	void StartKeepAlive(int epoch) {
+		StopKeepAlive();
+		s_KeepAliveRunning = true;
+		s_KeepAliveThread = std::thread([epoch]() {
+			auto start = Clock::now();
+			auto nextSend = start;
+			// The other machine gives up on this one after c_WaitTimeoutS anyway, so a load that never ends doesn't keep it going.
+			while (s_KeepAliveRunning && Clock::now() - start < std::chrono::seconds(c_WaitTimeoutS)) {
+				// By the clock rather than by counting the sleeps, which a busy machine makes longer.
+				if (Clock::now() >= nextSend) {
+					SendNow(std::format("{} e\n", epoch));
+					nextSend = Clock::now() + std::chrono::seconds(1);
+				}
+				std::this_thread::sleep_for(std::chrono::milliseconds(10));
+			}
+		});
 	}
 
 	std::string StartOfSentence(std::string text) {
@@ -738,6 +773,8 @@ void NetLockstep::BeginSimUpdate() {
 	if (!s_Active) {
 		return;
 	}
+	// The game is loaded, and the updates send from here on.
+	StopKeepAlive();
 	if (s_LeaveIsWanted) {
 		EndGame("You left the game.");
 		return;
@@ -768,7 +805,7 @@ void NetLockstep::BeginSimUpdate() {
 	if (s_LocalPlayer == 0 && s_Epoch == 0 && s_SimUpdate == s_ForcedResyncUpdate) {
 		s_CorrectionIsWanted = true;
 		s_ReloadIsForced = true;
-		// Only in the first game, since a later one from the menus can be over by then, which can't be rebuilt from.
+		// Only once, in the first game that gets there, since a later one from the menus can be over by then, which can't be rebuilt from.
 		s_ForcedResyncUpdate = -1;
 	}
 
@@ -778,7 +815,11 @@ void NetLockstep::BeginSimUpdate() {
 			s_CorrectionUpdate = std::max(s_LocalCompleteThrough + 1, s_SimUpdate);
 		}
 		if (s_CorrectionUpdate != 0 && s_SimUpdate == s_CorrectionUpdate) {
-			if (!CorrectOtherMachine()) {
+			// Saving this machine's game and waiting for the other machine's answers send nothing.
+			StartKeepAlive(s_Epoch);
+			bool corrected = CorrectOtherMachine();
+			StopKeepAlive();
+			if (!corrected) {
 				s_Log << "Lockstep: failed to get the other player's game matching again, ending at update " << s_SimUpdate << "." << std::endl;
 				s_Desynced = true;
 				EndGame("The two games stopped matching.");
@@ -1159,6 +1200,12 @@ bool NetLockstep::MeetAtStart() {
 	if (startedOnInput) {
 		s_Log << "Lockstep start: the host's start line didn't come, starting on its first input." << std::endl;
 	}
+	if (s_StartedFromMenus) {
+		std::unique_lock<std::mutex> lock(s_SendMutex);
+		long long silenceMS = std::chrono::duration_cast<std::chrono::milliseconds>(s_LongestSilence).count();
+		lock.unlock();
+		s_Log << std::format("Lockstep start: sent nothing for {} ms at most since the lobby handed over the connection.", silenceMS) << std::endl;
+	}
 	if (s_PingSamplesMS.empty()) {
 		s_Log << std::format("Lockstep start: no pings came back, input delay {} updates.", s_InputDelay) << std::endl;
 		return true;
@@ -1204,6 +1251,8 @@ void NetLockstep::LogInputDelayChange(long long newDelay) {
 }
 
 void NetLockstep::Stop() {
+	// Before the socket that it sends on is closed.
+	StopKeepAlive();
 	if (!s_Active) {
 		return;
 	}
@@ -1337,6 +1386,15 @@ void NetLockstep::SetUpControlSchemes() {
 void NetLockstep::StartWhenGameStarts(int connectedSocket, int localPlayer) {
 	s_PendingSocket = connectedSocket;
 	s_PendingLocalPlayer = localPlayer;
+	{
+		// Lockstep is off in the menus, so it can take the socket already, to send the keep-alive on until the game is loaded.
+		std::lock_guard<std::mutex> lock(s_SendMutex);
+		s_Socket = connectedSocket;
+		// The lobby sent the last thing just now.
+		s_LastSentAt = Clock::now();
+		s_LongestSilence = {};
+	}
+	StartKeepAlive(0);
 }
 
 void NetLockstep::SetRelayed(bool relayed) {
@@ -1396,6 +1454,13 @@ void NetLockstep::PrepareGameStart() {
 		OpenLog(s_LocalPlayer == 0);
 		s_Log << "Lockstep: starting a game from the menus with " << s_PeerName << ", playing as player " << s_LocalPlayer + 1 << "." << std::endl;
 		s_DetailLog << "The game as set up in the lobby:\n" << NetLobby::GetSetup().ToText() << "\nWhat both machines agreed on:\n" << NetLobby::GetAgreementText() << std::flush;
+		// Loading the game sends nothing, until the first simulation update.
+		StartKeepAlive(0);
+		// Test only: the first game takes this many seconds longer to load, for trying out how the connection gets through a long load. Only the first, so that the Duel test's later matches keep their timing.
+		static const char* s_TestLoadDelayS = std::getenv("CCCP_NET_TEST_LOAD_DELAY_S");
+		if (const char* delay = std::exchange(s_TestLoadDelayS, nullptr)) {
+			std::this_thread::sleep_for(std::chrono::seconds(std::atoi(delay)));
+		}
 	}
 	if (!s_Active) {
 		return;
@@ -2082,7 +2147,10 @@ bool NetLockstep::RebuildGame(std::string_view packed) {
 	g_TimerMan.ResetTime();
 	MovableObject::SetUniqueIDCounters(std::vector<int64_t>(MovableObject::GetUniqueIDCounters().size(), static_cast<int64_t>(epoch) << 32));
 	SeedSimRandomGenerators(static_cast<uint64_t>(epoch));
+	// Loading sends nothing. The other machine may be done with it first, and in the new count of updates.
+	StartKeepAlive(epoch);
 	bool loaded = unpacked && g_ActivityMan.LaunchGameFromMemory(c_ReloadSaveName, gameText, RebuildPacket::ToSceneLayers(std::move(layers)), true, failure);
+	StopKeepAlive();
 	if (!loaded) {
 		s_Log << std::format("Lockstep: couldn't read the host's game: {}.", failure) << std::endl;
 	}
