@@ -206,7 +206,7 @@ namespace RTE {
 		/// @param name Cut down to letters and digits, 32 at most. If nothing is left the name stays as it is.
 		static void SetPlayerName(const std::string& name);
 
-		/// @return CCCP_LOBBY_SERVER if set and not empty, else the lobby server address setting.
+		/// @return CCCP_LOBBY_SERVER if set and not empty, else the lobby server address setting; nothing if that is "-".
 		static std::string GetServerAddressText();
 
 		/// Changes what this machine's player plays with to the next kind of device: keyboard, mouse and keyboard, or gamepad.

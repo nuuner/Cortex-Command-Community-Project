@@ -14,8 +14,9 @@ namespace RTE {
 	class GUILabel;
 	class GUIButton;
 	class GUIListBox;
+	class GUITextBox;
 
-	/// The menu screen that lists the games being hosted on the local network, and the lobby of the one that was joined. Hosting is done from the scenario menu, see ScenarioActivityConfigGUI.
+	/// The menu screen that lists the games being hosted on the local network and online, joins one by its code, and shows the lobby of the one that was joined. Hosting is done from the scenario menu, see ScenarioActivityConfigGUI.
 	class LANGamesGUI {
 
 	public:
@@ -49,10 +50,16 @@ namespace RTE {
 		std::string m_LobbyShown; //!< The Activity and Scene that the lobby is showing.
 
 		std::string m_ListedGames; //!< The games that the list was last filled with, for telling when it has to be filled again.
+		std::string m_SelectedGame; //!< The address or code of the game that is selected in the list, which stays selected when the list is filled again.
+		bool m_NameHadFocus {}; //!< Whether the name box had focus on the last update, for saving the name once it loses it.
+		bool m_AskingForName {}; //!< Whether the player tried to join an online game without a name.
 
 		GUICollectionBox* m_GamesBox;
 		GUIListBox* m_GamesListBox;
 		GUIButton* m_JoinGameButton;
+		GUITextBox* m_PlayerNameTextBox;
+		GUITextBox* m_GameCodeTextBox;
+		GUIButton* m_JoinByCodeButton;
 		GUILabel* m_GamesStatusLabel;
 		GUIButton* m_BackToMainButton;
 

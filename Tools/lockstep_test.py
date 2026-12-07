@@ -181,7 +181,7 @@ def main():
                 args.append("-real-time")
             # The detail log lets through the waits over 25 ms, which the report on the delay goes by.
             net_log = {"CCCP_NET_LOG": "1"} if options.real_time else {}
-            processes.append(subprocess.Popen(args, stderr=subprocess.PIPE, text=True, env={**os.environ, "CCCP_SETTINGSPATH": str(settings), **net_log}))
+            processes.append(subprocess.Popen(args, stderr=subprocess.PIPE, text=True, env={**os.environ, "CCCP_SETTINGSPATH": str(settings), "CCCP_LOBBY_SERVER": "-", **net_log}))
 
         failed = False
         timed_out = False

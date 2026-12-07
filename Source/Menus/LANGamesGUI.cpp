@@ -14,6 +14,7 @@
 #include "GUILabel.h"
 #include "GUIButton.h"
 #include "GUIListBox.h"
+#include "GUITextBox.h"
 
 using namespace RTE;
 
@@ -48,21 +49,34 @@ LANGamesGUI::LANGamesGUI(AllegroScreen* guiScreen, GUIInputWrapper* guiInput) {
 	m_GamesListBox->SetScrollBarPadding(2);
 
 	m_JoinGameButton = dynamic_cast<GUIButton*>(m_GUIControlManager->GetControl("ButtonJoinGame"));
+	m_PlayerNameTextBox = dynamic_cast<GUITextBox*>(m_GUIControlManager->GetControl("TextBoxPlayerName"));
+	m_GameCodeTextBox = dynamic_cast<GUITextBox*>(m_GUIControlManager->GetControl("TextBoxGameCode"));
+	m_JoinByCodeButton = dynamic_cast<GUIButton*>(m_GUIControlManager->GetControl("ButtonJoinByCode"));
 	m_GamesStatusLabel = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelGamesStatus"));
 }
+
+namespace {
+	/// Gets what tells a game apart from the others in the list: its address on the network, or its code online.
+	std::string GetGameKey(const NetLobby::Game& game) {
+		return game.Online ? game.Code : game.Address + ":" + std::to_string(game.Port);
+	}
+} // namespace
 
 void LANGamesGUI::UpdateGamesList() {
 	const std::vector<NetLobby::Game>& games = NetLobby::GetGames();
 	std::string listedGames;
 	for (const NetLobby::Game& game: games) {
-		listedGames += game.Address + ":" + std::to_string(game.Port) + game.HostName + game.Activity + game.Scene + (game.Full ? "1" : "0") + "\n";
+		listedGames += GetGameKey(game) + game.HostName + game.Activity + game.Scene + (game.Online ? "1" : "0") + (game.Full ? "1" : "0") + "\n";
 	}
 	if (listedGames != m_ListedGames) {
 		m_ListedGames = listedGames;
 		int selectedIndex = m_GamesListBox->GetSelectedIndex();
 		m_GamesListBox->ClearList();
 		for (size_t i = 0; i < games.size(); ++i) {
-			m_GamesListBox->AddItem(games[i].HostName + "  -  " + games[i].Activity + " on " + games[i].Scene, games[i].Full ? "Full" : "Open", nullptr, nullptr, static_cast<int>(i));
+			m_GamesListBox->AddItem((games[i].Online ? "Online  " : "LAN     ") + games[i].HostName + "  -  " + games[i].Activity + " on " + games[i].Scene, games[i].Full ? "Full" : "Open", nullptr, nullptr, static_cast<int>(i));
+			if (GetGameKey(games[i]) == m_SelectedGame) {
+				selectedIndex = static_cast<int>(i);
+			}
 		}
 		m_GamesListBox->SetSelectedIndex(games.empty() ? -1 : std::clamp(selectedIndex, 0, static_cast<int>(games.size()) - 1));
 	}
@@ -78,14 +92,23 @@ void LANGamesGUI::UpdateGamesList() {
 
 	int selectedIndex = m_GamesListBox->GetSelectedIndex();
 	m_JoinGameButton->SetEnabled(!NetLobby::IsJoined() && selectedIndex >= 0 && selectedIndex < static_cast<int>(games.size()) && !games[selectedIndex].Full);
+	m_JoinByCodeButton->SetEnabled(!NetLobby::IsJoined());
 
+	// The network's games come first, so there are none when the list is empty or starts with an online one.
+	bool noLANGames = games.empty() || games.front().Online;
 	if (NetLobby::IsJoined()) {
 		m_GamesStatusLabel->SetText("Connecting to " + NetLobby::GetPeerName() + "...");
+	} else if (m_AskingForName && !NetLobby::HasPlayerName()) {
+		m_GamesStatusLabel->SetText("Set your name first.");
 	} else if (!NetLobby::GetError().empty()) {
 		m_GamesStatusLabel->SetText(NetLobby::GetError());
 	} else if (!NetLockstep::GetLastGameEnding().empty()) {
 		std::string hostToRejoin = NetLobby::GetHostToRejoin();
 		m_GamesStatusLabel->SetText(NetLockstep::GetLastGameEnding() + (hostToRejoin.empty() ? "" : "\nLooking for " + hostToRejoin + "'s lobby..."));
+	} else if (!NetLobby::GetServerStatus().empty() && noLANGames) {
+		m_GamesStatusLabel->SetText(NetLobby::GetServerStatus());
+	} else if (games.empty() && !NetLobby::GetServerAddressText().empty()) {
+		m_GamesStatusLabel->SetText("No online games. LAN games show up here too.");
 	} else if (games.empty()) {
 		m_GamesStatusLabel->SetText("Looking for games...");
 	} else {
@@ -135,20 +158,41 @@ LANGamesGUI::UpdateResult LANGamesGUI::Update() {
 
 	m_GUIControlManager->Update();
 
+	// The name is saved once the player is done with the box, and then shows as it was saved, cleaned of what a name can't have.
+	bool nameHasFocus = m_PlayerNameTextBox->HasFocus();
+	if (m_NameHadFocus && !nameHasFocus) {
+		NetLobby::SetPlayerName(m_PlayerNameTextBox->GetText());
+	}
+	m_NameHadFocus = nameHasFocus;
+	if (std::string name = NetLobby::HasPlayerName() ? NetLobby::GetPlayerName() : ""; !nameHasFocus && m_PlayerNameTextBox->GetText() != name) {
+		m_PlayerNameTextBox->SetText(name);
+	}
+
 	GUIEvent guiEvent;
 	while (m_GUIControlManager->GetEvent(&guiEvent)) {
 		if (guiEvent.GetType() == GUIEvent::Command) {
 			if (guiEvent.GetControl() == m_BackToMainButton) {
 				NetLobby::Leave();
 				return UpdateResult::BackToMain;
-			} else if (guiEvent.GetControl() == m_JoinGameButton) {
+			} else if (guiEvent.GetControl() == m_JoinGameButton || guiEvent.GetControl() == m_JoinByCodeButton) {
 				int selectedIndex = m_GamesListBox->GetSelectedIndex();
-				if (selectedIndex >= 0 && selectedIndex < static_cast<int>(NetLobby::GetGames().size())) {
+				bool byCode = guiEvent.GetControl() == m_JoinByCodeButton;
+				if (byCode || (selectedIndex >= 0 && selectedIndex < static_cast<int>(NetLobby::GetGames().size()))) {
 					g_GUISound.ButtonPressSound()->Play();
-					NetLockstep::ClearLastGameEnding();
 					// The game is copied, since joining it stops the browsing that the list of games belongs to.
-					NetLobby::Game game = NetLobby::GetGames()[selectedIndex];
-					NetLobby::Join(game);
+					NetLobby::Game game = byCode ? NetLobby::Game{} : NetLobby::GetGames()[selectedIndex];
+					// Online games go by the player's name.
+					m_AskingForName = (byCode || game.Online) && !NetLobby::HasPlayerName();
+					if (m_AskingForName) {
+						m_GUIControlManager->GetManager()->SetFocus(m_PlayerNameTextBox);
+						continue;
+					}
+					NetLockstep::ClearLastGameEnding();
+					if (byCode) {
+						NetLobby::JoinByCode(m_GameCodeTextBox->GetText());
+					} else {
+						NetLobby::Join(game);
+					}
 				}
 			}
 		} else if (guiEvent.GetType() == GUIEvent::Notification) {
@@ -156,8 +200,15 @@ LANGamesGUI::UpdateResult LANGamesGUI::Update() {
 				g_GUISound.SelectionChangeSound()->Play();
 			} else if (guiEvent.GetControl() == m_GamesListBox && guiEvent.GetMsg() == GUIListBox::Select) {
 				g_GUISound.SelectionChangeSound()->Play();
+			} else if (guiEvent.GetControl() == m_PlayerNameTextBox && guiEvent.GetMsg() == GUITextBox::Enter) {
+				// Letting go of the box saves the name, see above.
+				m_GUIControlManager->GetManager()->SetFocus(nullptr);
 			}
 		}
+	}
+	// The list is as the games are now, so this is when the selected one is known by its address or code.
+	if (int selectedIndex = m_GamesListBox->GetSelectedIndex(); selectedIndex >= 0 && selectedIndex < static_cast<int>(NetLobby::GetGames().size())) {
+		m_SelectedGame = GetGameKey(NetLobby::GetGames()[selectedIndex]);
 	}
 	return UpdateResult::NoEvent;
 }

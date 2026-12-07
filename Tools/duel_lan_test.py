@@ -30,7 +30,7 @@ wait 500
 shot scene
 click 848 190
 wait 500
-click 232 139
+@pick
 click 342 287
 shot hosting
 touch HOST
@@ -102,13 +102,13 @@ waitfile HOST
 click 480 178
 wait 2300
 shot games
-click 480 381
+@join
 wait 1600
 shot joined
 key 41
 wait 1800
 shot back
-click 480 381
+@rejoin
 wait 1200
 click 280 426
 lanstate keyboard
@@ -196,6 +196,36 @@ end
 """
 
 
+# How each mode hosts and joins through the screens: the host's Multiplayer list, and the joiner's name box, Join Game, or code box and Join by code.
+PICK = {None: "click 370 139\nclick 370 170", "list": "click 370 139\nclick 370 185", "code": "click 370 139\nclick 370 200"}
+NAME = "type Test {}\nkey 40"
+JOIN = "click 480 356"
+JOIN_CODE = "click 553 381\ntypefile ../CODE.flag\nclick 643 381"
+LAN_CHECK_FIELDS = ("hosting", "joined", "peer", "scene", "team1", "team2", "ready", "controls",
+                    "active", "overlay", "ending", "fire", "online", "relayed", "code", "server")
+
+
+def scripts(online):
+    """The host's and the joiner's script for a mode. Online, both type a name with a space in it, which is cleaned out."""
+    if not online:
+        return HOST.replace("@pick", PICK[None]), JOINER.replace("@join", JOIN).replace("@rejoin", JOIN)
+    host = HOST.replace("@pick", PICK["code" if online == "code" else "list"] + "\n" + NAME.format("host") + "\nwait 1300")
+    join_name = "click 385 381\n" + NAME.format("join") + "\nwait 300"
+    if online == "code":
+        # The joiner types the host's code in lower case and with a space, as read from the host's screen.
+        return host, JOINER.replace("@join", join_name + "\nwaitfile CODE\n" + JOIN_CODE).replace("@rejoin", "click 643 381")
+    return host, JOINER.replace("@join", join_name + "\n" + JOIN).replace("@rejoin", JOIN)
+
+
+def lan_checks(run):
+    checks = {}
+    for line in (run / "process.log").read_text(errors="replace").splitlines():
+        if line.startswith("LAN check\t"):
+            _, label, *fields = line.split("\t")
+            checks[label] = dict(zip(LAN_CHECK_FIELDS, fields, strict=True))
+    return checks
+
+
 def stage(root, run, script):
     # Only the probe's Lua file is private. Assets are shared read-only.
     original = root / "Data"
@@ -232,14 +262,7 @@ def stage(root, run, script):
 
 def verify(run, role, long_agreement=False, online=None):
     log = (run / "process.log").read_text(errors="replace")
-    checks = {}
-    for line in log.splitlines():
-        if line.startswith("LAN check\t"):
-            _, label, *fields = line.split("\t")
-            checks[label] = dict(zip(
-                ("hosting", "joined", "peer", "scene", "team1", "team2", "ready",
-                 "controls", "active", "overlay", "ending", "fire",
-                 "online", "relayed", "code", "server"), fields, strict=True))
+    checks = lan_checks(run)
 
     def check(label, **expected):
         for field, value in expected.items():
@@ -330,15 +353,16 @@ def intrude(output, server_address, stop, result):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
         probe.connect(("192.0.2.1", 9))
         own = probe.getsockname()[0]
-    code_file = output / "CODE"
+    code_file = output / "CODE.flag"
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.bind((own, 0))
         sock.settimeout(0.25)
-        while not stop.is_set() and not (code_file.exists() and len(code_file.read_text().strip()) == 6):
+        while not stop.is_set() and not code_file.exists():
             time.sleep(0.05)
+        code = code_file.read_text().replace(" ", "").strip().upper()
         key = None
         while not stop.is_set() and not key:
-            sock.sendto(f"CCO1 join\n{code_file.read_text().strip()}\n{own}:{sock.getsockname()[1]}".encode().ljust(300), server)
+            sock.sendto(f"CCO1 join\n{code}\n{own}:{sock.getsockname()[1]}".encode().ljust(300), server)
             try:
                 lines = sock.recv(2048).decode().split("\n")
             except TimeoutError:
@@ -371,21 +395,18 @@ def test(exe, output, long_agreement=False, online=None):
             server, server_address = start_lobby_server(output)
         if online == "relay":
             threading.Thread(target=intrude, args=(output, server_address, stop, intruder), daemon=True).start()
-        for role, script in (("host", HOST), ("join", JOINER)):
+        for role, script in zip(("host", "join"), scripts(online)):
             run = output / role
             run.mkdir()
             stage(root, run, script)
-            env = dict(os.environ, CCCP_UI_SCRIPT=str(run / "steps"), CCCP_NET_NAME="Test" + role,
+            # "-" keeps the LAN games off the public lobby server.
+            env = dict(os.environ, CCCP_UI_SCRIPT=str(run / "steps"), CCCP_NET_NAME="Test" + role, CCCP_LOBBY_SERVER="-",
                        SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT="0xFFFF/0xFFFF",
                        CCCP_LAN_TEST_PORT=port, CCCP_SETTINGSPATH=str(run / "Userdata/Settings.ini"))
             if online:
-                # The game is found through the server alone, not the broadcast shortcut.
-                del env["CCCP_LAN_TEST_PORT"]
-                env.update(CCCP_LOBBY_SERVER=server_address, CCCP_NET_TEST_CODE_FILE=str(output / "CODE"))
-                if role == "host":
-                    env["CCCP_NET_TEST_HOST_REACH"] = "private" if online == "code" else "online"
-                else:
-                    env["CCCP_NET_TEST_JOIN"] = "code" if online == "code" else "list"
+                # The game is found through the server alone, not the broadcast shortcut, and the players go by the names they type.
+                del env["CCCP_LAN_TEST_PORT"], env["CCCP_NET_NAME"]
+                env["CCCP_LOBBY_SERVER"] = server_address
                 if online == "relay":
                     env["CCCP_NET_FORCE_RELAY"] = "1"
             if long_agreement:
@@ -393,12 +414,22 @@ def test(exe, output, long_agreement=False, online=None):
             with (run / "process.log").open("w") as log:
                 processes.append(subprocess.Popen([exe, *MACOS_ARGS], cwd=run, env=env, stdout=log, stderr=subprocess.STDOUT))
         deadline = time.monotonic() + 200
-        # A silent peer exercises the timeout path independently of a clean UDP goodbye.
-        for flag, action in (("LAST", signal.SIGSTOP), ("FINISHED", signal.SIGCONT)):
+
+        def wait_for(flag):
             while not (output / (flag + ".flag")).exists():
                 if time.monotonic() >= deadline or any(proc.poll() is not None for proc in processes):
                     raise RuntimeError(f"Game stopped or timed out before {flag}")
                 time.sleep(0.05)
+
+        if online:
+            # The joiner gets the code the way a player would, from the host's screen.
+            wait_for("HOST")
+            code = lan_checks(output / "host")["hosting"]["code"]
+            assert len(code) == 6, code
+            (output / "CODE.flag").write_text(f"{code[:3].lower()} {code[3:].lower()}\n")
+        # A silent peer exercises the timeout path independently of a clean UDP goodbye.
+        for flag, action in (("LAST", signal.SIGSTOP), ("FINISHED", signal.SIGCONT)):
+            wait_for(flag)
             processes[1].send_signal(action)
             if action == signal.SIGSTOP:
                 (output / "FROZEN.flag").touch()

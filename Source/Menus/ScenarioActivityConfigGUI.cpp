@@ -19,6 +19,7 @@
 #include "GUIButton.h"
 #include "GUILabel.h"
 #include "GUISlider.h"
+#include "GUITextBox.h"
 
 using namespace RTE;
 
@@ -38,7 +39,10 @@ ScenarioActivityConfigGUI::ScenarioActivityConfigGUI(GUIControlManager* parentCo
 	m_RequireClearPathToOrbitCheckbox = dynamic_cast<GUICheckbox*>(m_GUIControlManager->GetControl("CheckboxRequireClearPathToOrbit"));
 	m_FogOfWarCheckbox = dynamic_cast<GUICheckbox*>(m_GUIControlManager->GetControl("CheckboxFogOfWar"));
 	m_DeployUnitsCheckbox = dynamic_cast<GUICheckbox*>(m_GUIControlManager->GetControl("CheckboxDeployUnits"));
-	m_HostLANGameCheckbox = dynamic_cast<GUICheckbox*>(m_GUIControlManager->GetControl("CheckboxHostLANGame"));
+	m_MultiplayerLabel = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelMultiplayer"));
+	m_MultiplayerComboBox = dynamic_cast<GUIComboBox*>(m_GUIControlManager->GetControl("ComboBoxMultiplayer"));
+	m_PlayerNameLabel = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelPlayerName"));
+	m_PlayerNameTextBox = dynamic_cast<GUITextBox*>(m_GUIControlManager->GetControl("TextBoxPlayerName"));
 	m_LANSceneButton = dynamic_cast<GUIButton*>(m_GUIControlManager->GetControl("ButtonLANScene"));
 	m_LANControlsButton = dynamic_cast<GUIButton*>(m_GUIControlManager->GetControl("ButtonLANControls"));
 
@@ -107,11 +111,17 @@ void ScenarioActivityConfigGUI::SetEnabled(bool enable, const Activity* selected
 	m_LANPeerLeft = false;
 	m_LANCouldStart = false;
 	m_LANWasReady = false;
-	// A LAN game is only hosted for as long as this is showing, and has to be asked for each time.
+	// A game is only hosted for as long as this is showing, and has to be asked for each time.
 	if (NetLobby::IsHosting()) {
 		NetLobby::Leave();
 	}
-	m_HostLANGameCheckbox->SetCheck(GUICheckbox::Unchecked);
+	// The online entries are there when there is a server to put games on.
+	m_MultiplayerComboBox->ClearList();
+	int entryCount = NetLobby::GetServerAddressText().empty() ? 2 : 4;
+	for (int entry = 0; entry < entryCount; ++entry) {
+		m_MultiplayerComboBox->GetListPanel()->AddItem(std::array{"Off", "LAN", "Online", "Online (code only)"}[entry], "", nullptr, nullptr, entry - 1);
+	}
+	m_MultiplayerComboBox->SetSelectedIndex(0);
 	m_ActivityConfigBox->SetEnabled(enable);
 	m_ActivityConfigBox->SetVisible(enable);
 
@@ -400,12 +410,26 @@ void ScenarioActivityConfigGUI::ApplySetup(const NetLobby::Setup& setup) {
 	}
 }
 
-bool ScenarioActivityConfigGUI::StartHostingLANGame(NetLobby::Reach reach) {
-	if (!NetLobby::StartHosting(reach)) {
-		m_HostLANGameCheckbox->SetCheck(GUICheckbox::Unchecked);
+int ScenarioActivityConfigGUI::GetPickedReach() {
+	// While the list is open its selection follows the mouse, so what was picked is what it was before.
+	if (!m_MultiplayerComboBox->IsDropped()) {
+		const GUIListPanel::Item* picked = m_MultiplayerComboBox->GetSelectedItem();
+		m_PickedReach = picked ? picked->m_ExtraIndex : -1;
+	}
+	return m_PickedReach;
+}
+
+bool ScenarioActivityConfigGUI::StartHostingGame(NetLobby::Reach reach) {
+	m_MultiplayerComboBox->SetSelectedIndex(static_cast<int>(reach) + 1);
+	// Online the game goes by the player's name, so it waits for them to set one.
+	if (reach != NetLobby::Reach::LAN && !NetLobby::HasPlayerName()) {
+		m_GUIControlManager->GetManager()->SetFocus(m_PlayerNameTextBox);
 		return false;
 	}
-	m_HostLANGameCheckbox->SetCheck(GUICheckbox::Checked);
+	if (!NetLobby::StartHosting(reach)) {
+		m_MultiplayerComboBox->SetSelectedIndex(0);
+		return false;
+	}
 	// Player two is whoever joins, and players three and four have no part in a LAN game.
 	m_LANHadPeer = false;
 	m_LANPeerLeft = false;
@@ -417,19 +441,20 @@ bool ScenarioActivityConfigGUI::StartHostingLANGame(NetLobby::Reach reach) {
 
 void ScenarioActivityConfigGUI::RestoreHostedGame(const NetLobby::Setup& setup, NetLobby::Reach reach) {
 	ApplySetup(setup);
-	StartHostingLANGame(reach);
+	StartHostingGame(reach);
 }
 
 void ScenarioActivityConfigGUI::UpdateLANLook() {
 	bool joined = NetLobby::IsJoined();
 	bool inLANGame = joined || NetLobby::IsHosting();
-	if (int look = joined ? 2 : (inLANGame ? 1 : 0); look != m_LANLook) {
+	bool askingForName = IsAskingForName();
+	if (int look = joined ? 2 : (inLANGame ? 1 : (askingForName ? 3 : 0)); look != m_LANLook) {
 		m_LANLook = look;
-		// A LAN game always has something to say about how it is coming along, so that gets a row of its own above the button.
-		m_ActivityConfigBox->Resize(m_ActivityConfigBox->GetWidth(), inLANGame ? 320 : 298);
-		m_StartErrorLabel->SetPositionRel(15, inLANGame ? 266 : 270);
-		m_StartErrorLabel->Resize(497, inLANGame ? 24 : 20);
-		m_StartGameButton->SetPositionRel(214, inLANGame ? 293 : 270);
+		// A LAN game always has something to say about how it is coming along, so that gets a row of its own above the button. So does asking for a name, which goes on the row below.
+		m_ActivityConfigBox->Resize(m_ActivityConfigBox->GetWidth(), look != 0 ? 320 : 298);
+		m_StartErrorLabel->SetPositionRel(15, look != 0 ? 266 : 270);
+		m_StartErrorLabel->Resize(497, look != 0 ? 24 : 20);
+		m_StartGameButton->SetPositionRel(214, look != 0 ? 293 : 270);
 		m_StartGameButton->SetText("Start Game");
 		m_CancelConfigButton->SetText(joined ? "Leave" : "Cancel");
 		m_TitleLabel->SetText(m_DefaultTitle);
@@ -447,7 +472,16 @@ void ScenarioActivityConfigGUI::UpdateLANLook() {
 		}
 	}
 	// shortcut: a LAN game has one CPU team at most, so Activities that are for watching several of them can't be hosted. Send all the CPU teams to let them.
-	m_HostLANGameCheckbox->SetVisible(!joined && m_SelectedActivity->GetMaxPlayerSupport() >= 2 && !m_SelectedActivity->GetHumansCanSpectate());
+	bool canHost = !joined && m_SelectedActivity->GetMaxPlayerSupport() >= 2 && !m_SelectedActivity->GetHumansCanSpectate();
+	m_MultiplayerLabel->SetVisible(canHost);
+	m_MultiplayerComboBox->SetVisible(canHost);
+	m_PlayerNameLabel->SetVisible(askingForName);
+	m_PlayerNameTextBox->SetVisible(askingForName);
+	// The title makes way for the Multiplayer list, and takes two lines when it has to.
+	if (int titleX = canHost ? 250 : 0; m_TitleLabel->GetRelXPos() != titleX) {
+		m_TitleLabel->SetPositionRel(titleX, 0);
+		m_TitleLabel->Resize(canHost ? 212 : m_ActivityConfigBox->GetWidth(), m_TitleLabel->GetHeight());
+	}
 	m_LANSceneButton->SetVisible(NetLobby::IsHosting() && m_CompatibleScenes.size() > 1);
 	m_LANSceneButton->SetEnabled(!NetLobby::IsStarting());
 	if (m_LANSceneButton->GetVisible()) {
@@ -494,9 +528,18 @@ bool ScenarioActivityConfigGUI::UpdateAsHost(std::string& status, bool& canStart
 		g_GUISound.ConfirmSound()->Play();
 	}
 	m_LANCouldStart = canStart;
-	// How the game before this one ended is what there is to say first, to the players who come back from it.
+	// How the game before this one ended is what there is to say first, to the players who come back from it, then what there is to say about the lobby server.
 	const std::string& lastGameEnding = NetLockstep::GetLastGameEnding();
-	m_TitleLabel->SetText(!lastGameEnding.empty() ? lastGameEnding.substr(0, 60) : (hasPeer ? "LAN GAME WITH " + NetLobby::GetPeerName() : "LAN GAME - WAITING FOR A PLAYER"));
+	const std::string& code = NetLobby::GetHostedCode();
+	if (!lastGameEnding.empty()) {
+		m_TitleLabel->SetText(lastGameEnding.substr(0, 60));
+	} else if (!NetLobby::GetServerStatus().empty()) {
+		m_TitleLabel->SetText(NetLobby::GetServerStatus());
+	} else if (NetLobby::IsOnline()) {
+		m_TitleLabel->SetText(hasPeer ? "ONLINE GAME WITH " + NetLobby::GetPeerName() + (NetLobby::IsRelayed() ? " (relayed)" : "") : "ONLINE GAME - WAITING FOR A PLAYER" + (code.empty() ? "" : "   Code: " + code));
+	} else {
+		m_TitleLabel->SetText(hasPeer ? "LAN GAME WITH " + NetLobby::GetPeerName() : "LAN GAME - WAITING FOR A PLAYER");
+	}
 
 	if (NetLobby::GameIsToStart()) {
 		if (NetLobby::LaunchGame()) {
@@ -504,7 +547,7 @@ bool ScenarioActivityConfigGUI::UpdateAsHost(std::string& status, bool& canStart
 			return true;
 		}
 		NetLobby::Leave();
-		m_HostLANGameCheckbox->SetCheck(GUICheckbox::Unchecked);
+		m_MultiplayerComboBox->SetSelectedIndex(0);
 	}
 	return false;
 }
@@ -676,6 +719,10 @@ bool ScenarioActivityConfigGUI::Update(int mouseX, int mouseY) {
 	}
 
 	bool canStart = errorMessage.empty();
+	if (IsAskingForName()) {
+		errorMessage = "Set your name first, on the line below.";
+		canStart = false;
+	}
 	// A LAN game is kept going whatever is wrong with the teams, since the player who joins is who puts that right.
 	if (NetLobby::IsHosting() && UpdateAsHost(errorMessage, canStart)) {
 		return true;
@@ -857,13 +904,24 @@ bool ScenarioActivityConfigGUI::HandleInputEvents() {
 				return true;
 			}
 		} else if (guiEvent.GetType() == GUIEvent::Notification) {
-			if (guiEvent.GetControl() == m_HostLANGameCheckbox) {
-				if (m_HostLANGameCheckbox->GetCheck() == GUICheckbox::Checked && !NetLobby::IsHosting()) {
-					NetLockstep::ClearLastGameEnding();
-					StartHostingLANGame();
-				} else if (m_HostLANGameCheckbox->GetCheck() != GUICheckbox::Checked && NetLobby::IsHosting()) {
-					NetLobby::Leave();
-					PlaceInColumn(Players::PlayerTwo, TeamRows::DisabledTeam);
+			if (guiEvent.GetControl() == m_MultiplayerComboBox && guiEvent.GetMsg() == GUIComboBox::Closed) {
+				// Picking what is already hosted changes nothing.
+				int pickedReach = GetPickedReach();
+				if (pickedReach != (NetLobby::IsHosting() ? static_cast<int>(NetLobby::GetHostedReach()) : -1)) {
+					if (NetLobby::IsHosting()) {
+						NetLobby::Leave();
+						PlaceInColumn(Players::PlayerTwo, TeamRows::DisabledTeam);
+					}
+					if (pickedReach >= 0) {
+						NetLockstep::ClearLastGameEnding();
+						StartHostingGame(static_cast<NetLobby::Reach>(pickedReach));
+					}
+				}
+			} else if (guiEvent.GetControl() == m_PlayerNameTextBox && guiEvent.GetMsg() == GUITextBox::Enter) {
+				NetLobby::SetPlayerName(m_PlayerNameTextBox->GetText());
+				m_PlayerNameTextBox->SetText(NetLobby::HasPlayerName() ? NetLobby::GetPlayerName() : "");
+				if (IsAskingForName() && NetLobby::HasPlayerName()) {
+					StartHostingGame(static_cast<NetLobby::Reach>(GetPickedReach()));
 				}
 			} else if (guiEvent.GetControl() == m_ActivityDifficultySlider) {
 				m_ActivityDifficultyLabel->SetText(" " + Activity::GetDifficultyString(m_ActivityDifficultySlider->GetValue()));

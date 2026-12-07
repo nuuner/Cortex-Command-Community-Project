@@ -16,6 +16,7 @@ namespace RTE {
 	class GUIButton;
 	class GUILabel;
 	class GUISlider;
+	class GUITextBox;
 	class GUIEvent;
 
 	/// Handling for the scenario Activity configuration screen composition and interaction.
@@ -50,7 +51,7 @@ namespace RTE {
 		/// Draws the ScenarioActivityConfigGUI to the screen.
 		void Draw();
 
-		/// Sets the screen up the way a LAN game was hosted from it, and hosts it again, for the players to get back to after their game. The screen has to be enabled for the game's Activity and Scene.
+		/// Sets the screen up the way a game was hosted from it, and hosts it again, for the players to get back to after their game. The screen has to be enabled for the game's Activity and Scene.
 		/// @param setup How the game was set up.
 		/// @param reach Who could join it.
 		void RestoreHostedGame(const NetLobby::Setup& setup, NetLobby::Reach reach);
@@ -79,7 +80,7 @@ namespace RTE {
 		GUILabel* m_TitleLabel; //!< The title of the screen, which says who the LAN game is with.
 		std::string m_DefaultTitle; //!< What the title says when there is no LAN game.
 		GUILabel* m_LANSwitchesLabel; //!< Says how the checkboxes are set to the player who joined, who can't change them.
-		int m_LANLook { -1 }; //!< What the screen is laid out for: 0 for no LAN game, 1 for hosting one, 2 for having joined one.
+		int m_LANLook { -1 }; //!< What the screen is laid out for: 0 for no LAN game, 1 for hosting one, 2 for having joined one, 3 for asking for a name to host online.
 		bool m_LANHadPeer {}; //!< Whether the other machine was there on the last update, when hosting.
 		bool m_LANCouldStart {}; //!< Whether the game could be started on the last update, when hosting.
 		bool m_LANWasReady {}; //!< Whether this machine's player was ready on the last update, when joined.
@@ -111,7 +112,11 @@ namespace RTE {
 		GUICheckbox* m_RequireClearPathToOrbitCheckbox;
 		GUICheckbox* m_FogOfWarCheckbox;
 		GUICheckbox* m_DeployUnitsCheckbox;
-		GUICheckbox* m_HostLANGameCheckbox;
+		GUILabel* m_MultiplayerLabel;
+		GUIComboBox* m_MultiplayerComboBox; //!< Off, or who can join the game: each entry's extra index is -1 or a NetLobby::Reach.
+		int m_PickedReach { -1 }; //!< What was last picked from the Multiplayer list, see GetPickedReach.
+		GUILabel* m_PlayerNameLabel;
+		GUITextBox* m_PlayerNameTextBox; //!< Where the player sets their name, when they pick an online game without one.
 		std::vector<Scene*> m_CompatibleScenes;
 		GUIButton* m_LANSceneButton;
 		GUIButton* m_LANControlsButton; //!< Changes what the host plays a LAN game with.
@@ -148,10 +153,17 @@ namespace RTE {
 		/// @return What to show.
 		std::string GetLANGameStatus(const std::string& gridError, bool& canStart);
 
-		/// Starts hosting a LAN game from this screen.
+		/// Starts hosting a game from this screen, once the player has a name if it is online.
 		/// @param reach Who can join it.
 		/// @return Whether that worked.
-		bool StartHostingLANGame(NetLobby::Reach reach = NetLobby::Reach::LAN);
+		bool StartHostingGame(NetLobby::Reach reach);
+
+		/// Gets who can join, as picked from the Multiplayer list.
+		/// @return The NetLobby::Reach, or -1 for Off.
+		int GetPickedReach();
+
+		/// Gets whether an online game was picked and waits for the player to set their name.
+		bool IsAskingForName() { return GetPickedReach() > static_cast<int>(NetLobby::Reach::LAN) && !NetLobby::IsHosting(); }
 
 		/// Lays the screen out for hosting a LAN game, for having joined one, or for neither.
 		void UpdateLANLook();

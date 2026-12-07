@@ -47,7 +47,7 @@ void SettingsMan::Clear() {
 	m_NetworkServerAddress = "127.0.0.1:8000";
 	m_PlayerNetworkName = "Dummy";
 	m_NATServiceAddress = "127.0.0.1:61111";
-	m_LobbyServerAddress = ""; // The lobby server isn't deployed yet; empty turns online play off.
+	m_LobbyServerAddress = "cccp-mp.fly.dev:27650";
 	m_NATServerName = "DefaultServerName";
 	m_NATServerPassword = "DefaultServerPassword";
 	m_UseExperimentalMultiplayerSpeedBoosts = true;

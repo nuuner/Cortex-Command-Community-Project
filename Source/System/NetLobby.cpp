@@ -21,7 +21,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
-#include <fstream>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -400,34 +399,6 @@ namespace {
 		NetLobby::LeaveBecause(isRejoining ? "" : error);
 		s_RejoinUntil = rejoinUntil;
 	}
-
-	// Test hooks, for scripts to host online and join by code until the screens have controls for that. They go when the controls come.
-	const char* s_TestHostReach = std::getenv("CCCP_NET_TEST_HOST_REACH"); //!< "online" or "private": who can join the first game hosted.
-	const char* const s_TestJoin = std::getenv("CCCP_NET_TEST_JOIN"); //!< "list": the games screen's Join Game joins the first online game listed, as it does anyway. "code": the code that the host wrote shows as an online game to join.
-	const char* const s_TestCodeFile = std::getenv("CCCP_NET_TEST_CODE_FILE"); //!< Where the host writes the code of its online game.
-
-	NetLobby::Reach TestHostReach(NetLobby::Reach reach) {
-		std::string_view test = s_TestHostReach ? std::exchange(s_TestHostReach, nullptr) : "";
-		return test == "online" ? NetLobby::Reach::Online : (test == "private" ? NetLobby::Reach::OnlinePrivate : reach);
-	}
-
-	void TestWriteCode(const std::string& code) {
-		if (s_TestCodeFile) {
-			std::ofstream(s_TestCodeFile) << code;
-		}
-	}
-
-	void TestListCodeToJoin(std::vector<NetLobby::Game>& games, std::vector<Clock::time_point>& gamesLastHeardFrom) {
-		std::string code;
-		if (s_TestJoin && s_TestCodeFile && std::string_view(s_TestJoin) == "code") {
-			std::ifstream(s_TestCodeFile) >> code;
-		}
-		code = NetLobbyServer::CleanCode(code);
-		if (!code.empty() && std::none_of(games.begin(), games.end(), [&code](const NetLobby::Game& game) { return game.Code == code; })) {
-			games.push_back({"", 0, code, "", "", false, true, code});
-			gamesLastHeardFrom.push_back(Clock::now());
-		}
-	}
 } // namespace
 
 std::string NetLobby::Setup::ToText() const {
@@ -498,7 +469,6 @@ void NetLobby::StartBrowsing() {
 }
 
 bool NetLobby::StartHosting(Reach reach) {
-	reach = TestHostReach(reach);
 	Leave();
 	s_AnnounceSocket = NetSocket::OpenUDP();
 	NetSocket::Enable(s_AnnounceSocket, SO_BROADCAST);
@@ -895,10 +865,7 @@ void NetLobby::HandleServerMessage(std::string_view datagram, const sockaddr_in&
 			s_HostSecret = "-";
 		} else if (reply.What == Kind::Hosted) {
 			s_HostSecret = reply.Secret;
-			if (reply.Code != s_HostedCode) {
-				s_HostedCode = reply.Code;
-				TestWriteCode(s_HostedCode);
-			}
+			s_HostedCode = reply.Code;
 		} else if (reply.What == Kind::Peer && reply.AsHost && reply.Code == s_HostedCode && introduction == s_Introductions.end()) {
 			// A hostile server isn't to grow this without end: the server itself has at most 8 sessions per game.
 			if (s_Introductions.size() >= 8) {
@@ -976,7 +943,6 @@ void NetLobby::Update() {
 			s_Listing.clear();
 			SendToServer(s_ListSocket, NetLobbyServer::List(std::to_string(c_SimVersion), 0), true);
 		}
-		TestListCodeToJoin(s_Games, s_GamesLastHeardFrom);
 		// After an online game the host's lobby is joined again by its code, once it is open again.
 		if (!s_LastGameCode.empty() && now < s_RejoinUntil && now - s_LastRejoin > c_RejoinInterval) {
 			s_LastRejoin = now;
@@ -1260,7 +1226,9 @@ void NetLobby::SetPlayerName(const std::string& name) {
 
 std::string NetLobby::GetServerAddressText() {
 	const char* fromEnvironment = std::getenv("CCCP_LOBBY_SERVER");
-	return (fromEnvironment != nullptr && *fromEnvironment != '\0') ? std::string(fromEnvironment) : g_SettingsMan.GetLobbyServerAddress();
+	std::string text = (fromEnvironment != nullptr && *fromEnvironment != '\0') ? std::string(fromEnvironment) : g_SettingsMan.GetLobbyServerAddress();
+	// "-" is no server, which keeps test runs off the public one.
+	return text == "-" ? "" : text;
 }
 
 std::string NetLobby::GetOwnControlsName() {
