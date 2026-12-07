@@ -1,10 +1,10 @@
 mod proto;
 mod state;
 
-use std::fs::File;
+use std::fs::{create_dir_all, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
-use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
-use std::time::{Duration, Instant};
+use std::net::{SocketAddr, SocketAddrV4, ToSocketAddrs, UdpSocket};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const DEFAULT_BIND: &str = "0.0.0.0:27650";
 const BUF: usize = 2048;
@@ -19,6 +19,39 @@ fn say(line: &str) {
     let mut out = std::io::stdout().lock();
     let _ = writeln!(out, "{line}");
     let _ = out.flush();
+}
+
+/// `YYYY-MM-DD-HH.log` (UTC) for a Unix time; the date is Hinnant's civil-from-days.
+fn stats_file(unix: u64) -> String {
+    let z = (unix / 86400 + 719468) as i64;
+    let era = z / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}-{:02}.log",
+        unix % 86400 / 3600
+    )
+}
+
+fn store_stats(dir: &str, lines: &[(SocketAddrV4, String)]) -> std::io::Result<()> {
+    create_dir_all(dir)?;
+    let unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(std::path::Path::new(dir).join(stats_file(unix)))?;
+    let mut text = String::new();
+    for (from, line) in lines {
+        text += &format!("{unix}\t{}\t{line}\n", from.ip());
+    }
+    file.write_all(text.as_bytes())
 }
 
 fn bind_arg() -> String {
@@ -55,6 +88,8 @@ fn main() {
         u64::from_le_bytes(b)
     };
     let mut state = state::State::new(Box::new(random));
+    let stats_dir = std::env::var("STATS_DIR").ok();
+    let mut stats_error_said: Option<Instant> = None;
 
     match socket.local_addr() {
         Ok(a) => say(&format!("listening on {a}")),
@@ -71,6 +106,15 @@ fn main() {
                 for (to, bytes) in state.handle(start.elapsed(), from, &buf[..n]) {
                     let _ = socket.send_to(&bytes, SocketAddr::V4(to));
                 }
+                let lines = state.take_stats();
+                if let (Some(dir), false) = (&stats_dir, lines.is_empty()) {
+                    if let Err(e) = store_stats(dir, &lines) {
+                        if stats_error_said.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
+                            stats_error_said = Some(Instant::now());
+                            say(&format!("cannot store stats in {dir}: {e}"));
+                        }
+                    }
+                }
             }
             Ok(_) => {}
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
@@ -86,5 +130,15 @@ fn main() {
                 say(&line);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn stats_file_names() {
+        assert_eq!(super::stats_file(0), "1970-01-01-00.log");
+        assert_eq!(super::stats_file(1709250000), "2024-02-29-23.log");
+        assert_eq!(super::stats_file(1798761599), "2026-12-31-23.log");
     }
 }

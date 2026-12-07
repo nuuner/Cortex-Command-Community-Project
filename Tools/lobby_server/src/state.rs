@@ -1,7 +1,7 @@
 //! Hosted games, join codes and the public list. No clock or socket in here.
 //! Every request costs O(log n) in the number of held games (list: O(page returned), at most MAX_LIST_PAGES pages).
 use crate::proto::{parse, GameLine, Reply, Request, CODE_ALPHABET, CODE_LEN, MAGIC};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::Duration;
 
@@ -55,6 +55,10 @@ pub const MAX_RELAYS_PER_IP: usize = 4;
 const SESSIONS_PER_JOINER: usize = 4;
 /// One game can't be flooded with introductions.
 const SESSIONS_PER_GAME: usize = 8;
+/// `stats` reports kept per source IP in any minute.
+pub const STATS_PER_IP_PER_MIN: usize = 12;
+/// Bytes of `stats` lines kept per 24 hours, all senders together.
+pub const STATS_BYTES_PER_DAY: usize = 20_000_000;
 const LOG_MAX: usize = 1000;
 const CODE_TRIES: usize = 100;
 
@@ -146,6 +150,13 @@ pub struct State {
     /// When relaying / all sending last ran into the budget was logged.
     budget_logged: (Option<Duration>, Option<Duration>),
     log: Vec<String>,
+    /// Accepted `stats` lines not yet taken.
+    stats: Vec<(SocketAddrV4, String)>,
+    /// When each IP's `stats` of the last minute were accepted.
+    stats_ips: HashMap<Ipv4Addr, VecDeque<Duration>>,
+    /// Accepted `stats` lines of the last 24 hours: when and how long.
+    stats_day: VecDeque<(Duration, usize)>,
+    stats_bytes: usize,
     /// Games `list` looked at, for the complexity test.
     #[cfg(test)]
     visited: std::cell::Cell<usize>,
@@ -249,6 +260,10 @@ impl State {
             budget: (SEND_BUDGET_BURST, Duration::ZERO),
             budget_logged: (None, None),
             log: Vec::new(),
+            stats: Vec::new(),
+            stats_ips: HashMap::new(),
+            stats_day: VecDeque::new(),
+            stats_bytes: 0,
             #[cfg(test)]
             visited: std::cell::Cell::new(0),
         }
@@ -262,6 +277,39 @@ impl State {
 
     pub fn take_log(&mut self) -> Vec<String> {
         std::mem::take(&mut self.log)
+    }
+
+    pub fn take_stats(&mut self) -> Vec<(SocketAddrV4, String)> {
+        std::mem::take(&mut self.stats)
+    }
+
+    /// Forgets the `stats` of the last 24 hours that have aged out.
+    fn stats_forget_day(&mut self, now: Duration) {
+        while let Some(&(t, len)) = self.stats_day.front() {
+            if now.saturating_sub(t) < Duration::from_secs(24 * 3600) {
+                break;
+            }
+            self.stats_day.pop_front();
+            self.stats_bytes -= len;
+        }
+    }
+
+    fn stats_ok(&mut self, now: Duration, ip: Ipv4Addr, len: usize) -> bool {
+        self.stats_forget_day(now);
+        let q = self.stats_ips.entry(ip).or_default();
+        while q
+            .front()
+            .is_some_and(|t| now.saturating_sub(*t) >= Duration::from_secs(60))
+        {
+            q.pop_front();
+        }
+        if q.len() >= STATS_PER_IP_PER_MIN || self.stats_bytes + len > STATS_BYTES_PER_DAY {
+            return false;
+        }
+        q.push_back(now);
+        self.stats_day.push_back((now, len));
+        self.stats_bytes += len;
+        true
     }
 
     fn listed(&self, now: Duration, code: &str) -> Option<&Game> {
@@ -613,6 +661,11 @@ impl State {
             }
             Request::Join { code, lan } => self.join(now, from, budget, code, lan, &mut out),
             Request::Relay { key } => self.relay(now, from, budget, key, &mut out),
+            Request::Stats { line } => {
+                if self.stats_ok(now, *from.ip(), line.len()) {
+                    self.stats.push((from, line));
+                }
+            }
         }
         out
     }
@@ -988,6 +1041,11 @@ impl State {
 
     pub fn expire(&mut self, now: Duration) {
         self.rates.clear();
+        self.stats_forget_day(now);
+        self.stats_ips.retain(|_, q| {
+            q.back()
+                .is_some_and(|t| now.saturating_sub(*t) < Duration::from_secs(60))
+        });
         self.sweep(now);
         self.check();
     }
@@ -2175,5 +2233,96 @@ mod tests {
         assert!(host(&mut s, 2 * S, "9.9.9.9:1", &secret).is_none());
         assert!(!s.games[&secret].listed);
         s.check();
+    }
+
+    fn stats_dgram() -> Vec<u8> {
+        let mut d = String::from("CCO1 stats");
+        for k in [
+            "v=1",
+            "match=0123456789abcdef",
+            "seq=1",
+            "final=0",
+            "ver=12",
+            "os=mac",
+            "player=1",
+            "link=relay",
+            "activity=Duel",
+            "scene=Hills",
+            "played_s=60",
+            "updates=1",
+            "ping_typ=1",
+            "ping_worst=1",
+            "delay_now=1",
+            "delay_max=1",
+            "waits=1",
+            "wait_ms=1",
+            "frame_typ_ms=1",
+            "frame_worst_ms=1",
+            "desyncs=0",
+            "repairs=0",
+            "repair_bytes=0",
+            "lost=0",
+            "sent=1",
+            "end=running",
+        ] {
+            d += &format!("\n{k}");
+        }
+        d.into_bytes()
+    }
+    #[test]
+    fn stats_are_taken_without_reply() {
+        let mut s = st();
+        assert!(s.handle(S, a("1.2.3.4:5"), &stats_dgram()).is_empty());
+        let got = s.take_stats();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].0, a("1.2.3.4:5"));
+        assert!(got[0].1.starts_with("v=1\tmatch=0123456789abcdef\tseq=1\t"));
+        assert!(s.take_stats().is_empty());
+        assert!(s.handle(S, a("1.2.3.4:5"), b"CCO1 stats\nv=1").is_empty());
+        assert!(s.take_stats().is_empty());
+    }
+    #[test]
+    fn stats_are_limited_per_ip_per_minute() {
+        let mut s = st();
+        for port in 1..=12 {
+            let from = format!("1.2.3.4:{port}");
+            s.handle(S, a(&from), &stats_dgram());
+        }
+        s.handle(S * 30, a("1.2.3.4:99"), &stats_dgram());
+        assert_eq!(s.take_stats().len(), 12);
+        s.handle(S * 30, a("5.6.7.8:1"), &stats_dgram());
+        assert_eq!(s.take_stats().len(), 1);
+        s.handle(S * 61, a("1.2.3.4:99"), &stats_dgram());
+        assert_eq!(s.take_stats().len(), 1);
+    }
+    #[test]
+    fn stats_are_limited_per_day() {
+        let mut s = st();
+        let len = String::from_utf8(stats_dgram()).unwrap().len() - "CCO1 stats\n".len();
+        let n = STATS_BYTES_PER_DAY / len;
+        for i in 0..=n {
+            // a new IP each time so only the daily cap can refuse
+            let from = format!(
+                "{}.{}.{}.1:5",
+                1 + i / 65000,
+                (i / 250) % 250 + 1,
+                i % 250 + 1
+            );
+            s.handle(S, a(&from), &stats_dgram());
+        }
+        assert_eq!(s.take_stats().len(), n);
+        s.handle(S * 3600, a("9.9.9.9:5"), &stats_dgram());
+        assert!(s.take_stats().is_empty());
+        s.handle(S * (24 * 3600 + 2), a("9.9.9.9:5"), &stats_dgram());
+        assert_eq!(s.take_stats().len(), 1);
+    }
+    #[test]
+    fn stats_leave_the_budget_and_forget_old_ips() {
+        let mut s = st();
+        let before = s.budget.0;
+        s.handle(S, a("1.2.3.4:5"), &stats_dgram());
+        assert_eq!(s.budget.0, before);
+        s.expire(S * 120);
+        assert!(s.stats_ips.is_empty());
     }
 }

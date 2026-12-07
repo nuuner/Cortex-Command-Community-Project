@@ -36,6 +36,10 @@ pub enum Request {
     Relay {
         key: String,
     },
+    /// Match numbers: the validated `key=value` pairs in `STATS_KEYS` order, joined by tabs.
+    Stats {
+        line: String,
+    },
 }
 
 pub struct GameLine {
@@ -156,6 +160,69 @@ fn version(s: &str) -> Option<String> {
     Some(clean(s, VERSION_MAX)).filter(|v| !v.is_empty())
 }
 
+/// The keys of a `stats` report, in the order they are stored.
+const STATS_KEYS: [&str; 26] = [
+    "v",
+    "match",
+    "seq",
+    "final",
+    "ver",
+    "os",
+    "player",
+    "link",
+    "activity",
+    "scene",
+    "played_s",
+    "updates",
+    "ping_typ",
+    "ping_worst",
+    "delay_now",
+    "delay_max",
+    "waits",
+    "wait_ms",
+    "frame_typ_ms",
+    "frame_worst_ms",
+    "desyncs",
+    "repairs",
+    "repair_bytes",
+    "lost",
+    "sent",
+    "end",
+];
+
+fn stats_value_ok(key: &str, v: &str) -> bool {
+    let text = |max: usize| v.len() <= max && v.bytes().all(|b| (b' '..=b'~').contains(&b));
+    match key {
+        "v" => v == "1",
+        "match" => hex16(v).is_some(),
+        "final" => flag(v).is_some(),
+        "ver" => !v.is_empty() && text(VERSION_MAX),
+        "os" => matches!(v, "win" | "mac" | "linux"),
+        "player" => matches!(v, "1" | "2"),
+        "link" => matches!(v, "relay" | "direct"),
+        "activity" | "scene" => text(TITLE_MAX),
+        "end" => matches!(v, "running" | "finished" | "left" | "lost" | "desync"),
+        _ => (1..=12).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_digit()),
+    }
+}
+
+/// Every key exactly once with a valid value, else None.
+fn stats(pairs: &[&str]) -> Option<Request> {
+    let mut found: [Option<&str>; STATS_KEYS.len()] = [None; STATS_KEYS.len()];
+    for p in pairs {
+        let (k, v) = p.split_once('=')?;
+        let i = STATS_KEYS.iter().position(|x| *x == k)?;
+        if found[i].is_some() || !stats_value_ok(k, v) {
+            return None;
+        }
+        found[i] = Some(p);
+    }
+    let all: Option<Vec<&str>> = found.into_iter().collect();
+    Some(Request::Stats {
+        line: all?.join("\t"),
+    })
+}
+
 /// None for anything that isn't a well-formed request.
 pub fn parse(datagram: &[u8]) -> Option<Request> {
     if datagram.len() > crate::state::MAX_DATAGRAM
@@ -205,6 +272,7 @@ pub fn parse(datagram: &[u8]) -> Option<Request> {
             lan: addr(lan)?,
         }),
         ("relay", [key]) => Some(Request::Relay { key: hex16(key)? }),
+        ("stats", pairs) => stats(pairs),
         _ => None,
     }
 }
@@ -534,5 +602,91 @@ mod tests {
             }
             _ => panic!(),
         }
+    }
+    const STATS: [(&str, &str); 26] = [
+        ("v", "1"),
+        ("match", "0123456789abcdef"),
+        ("seq", "1"),
+        ("final", "0"),
+        ("ver", "12"),
+        ("os", "mac"),
+        ("player", "1"),
+        ("link", "relay"),
+        ("activity", "Duel"),
+        ("scene", "Hills"),
+        ("played_s", "60"),
+        ("updates", "3600"),
+        ("ping_typ", "20"),
+        ("ping_worst", "90"),
+        ("delay_now", "2"),
+        ("delay_max", "4"),
+        ("waits", "1"),
+        ("wait_ms", "30"),
+        ("frame_typ_ms", "16"),
+        ("frame_worst_ms", "40"),
+        ("desyncs", "0"),
+        ("repairs", "0"),
+        ("repair_bytes", "0"),
+        ("lost", "0"),
+        ("sent", "5000"),
+        ("end", "running"),
+    ];
+    fn stats_with(change: &[(&str, &str)]) -> Vec<u8> {
+        let mut d = String::from("CCO1 stats");
+        for (k, v) in STATS {
+            let v = change.iter().find(|c| c.0 == k).map_or(v, |c| c.1);
+            d += &format!("\n{k}={v}");
+        }
+        d.into_bytes()
+    }
+    #[test]
+    fn parses_stats_in_table_order() {
+        let want = STATS.map(|(k, v)| format!("{k}={v}")).join("\t");
+        match parse(&stats_with(&[])) {
+            Some(Request::Stats { line }) => assert_eq!(line, want),
+            _ => panic!(),
+        }
+        let text = String::from_utf8(stats_with(&[])).unwrap();
+        let mut rows: Vec<&str> = text.split('\n').skip(1).collect();
+        rows.reverse();
+        let d = format!("CCO1 stats\n{}", rows.join("\n"));
+        match parse(d.as_bytes()) {
+            Some(Request::Stats { line }) => assert_eq!(line, want),
+            _ => panic!(),
+        }
+    }
+    #[test]
+    fn rejects_bad_stats() {
+        let long = "A".repeat(TITLE_MAX + 1);
+        let mut unknown = stats_with(&[]);
+        unknown.extend(b"\nextra=1");
+        let mut dup = stats_with(&[]);
+        dup.extend(b"\nsent=1");
+        let missing = stats_with(&[]);
+        let missing = &missing[..missing.len() - "\nend=running".len()];
+        let mut renamed = String::from_utf8(stats_with(&[])).unwrap();
+        renamed = renamed.replace("\nlost=", "\nlose=");
+        let bad = [
+            unknown,
+            dup,
+            missing.to_vec(),
+            renamed.into_bytes(),
+            stats_with(&[("v", "2")]),
+            stats_with(&[("match", "0123456789ABCDEF")]),
+            stats_with(&[("match", "0123456789abcde")]),
+            stats_with(&[("sent", "1234567890123")]),
+            stats_with(&[("sent", "-1")]),
+            stats_with(&[("sent", "")]),
+            stats_with(&[("os", "bsd")]),
+            stats_with(&[("scene", "a\tb")]),
+            stats_with(&[("activity", &long)]),
+            stats_with(&[("ver", &"1".repeat(VERSION_MAX + 1))]),
+            stats_with(&[("end", "crashed")]),
+        ];
+        for b in bad {
+            assert!(parse(&b).is_none(), "{}", String::from_utf8_lossy(&b));
+        }
+        assert!(parse(&stats_with(&[("sent", "123456789012")])).is_some());
+        assert!(parse(b"CCO1 stats").is_none());
     }
 }
