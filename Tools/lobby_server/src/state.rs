@@ -35,6 +35,8 @@ pub const SEND_BUDGET_BYTES_PER_30_DAYS: u64 = 250_000_000_000;
 pub const SEND_BUDGET_BURST: u64 = 20_000_000_000;
 /// Relayed datagrams stop at this much left in the budget, so the lobby keeps working.
 pub const SEND_BUDGET_RELAY_RESERVE: u64 = 1_000_000_000;
+/// Added to each sent datagram's length: the host bills wire bytes, IPv4 and UDP headers included.
+pub const SEND_OVERHEAD_BYTES: u64 = 28;
 /// Nanoseconds that earn one byte of the send budget (exact: 30 days / 250 GB), so refills lose no fraction.
 const NS_PER_BUDGET_BYTE: u128 =
     30 * 86_400 * 1_000_000_000 / SEND_BUDGET_BYTES_PER_30_DAYS as u128;
@@ -534,7 +536,7 @@ impl State {
         let kept: Out = out
             .into_iter()
             .filter(|(_, d)| {
-                let len = d.len() as u64;
+                let len = d.len() as u64 + SEND_OVERHEAD_BYTES;
                 let ok = self.budget.0 >= len + reserve;
                 if ok {
                     self.budget.0 -= len;
@@ -1920,6 +1922,19 @@ mod tests {
         let day = Duration::from_secs(86_400);
         relayed_pair(&mut s, day, "6.6.6.6:1000", "7.7.7.7:2000");
         assert_eq!(s.handle(day, a("7.7.7.7:2000"), b"x").len(), 1);
+    }
+    #[test]
+    fn send_budget_charges_the_header_overhead() {
+        let mut s = st();
+        s.budget.0 = 1000;
+        let w = a("3.3.3.3:3000");
+        let out = s.handle(Duration::ZERO, w, &whoami());
+        assert_eq!(
+            s.budget.0,
+            1000 - out[0].1.len() as u64 - SEND_OVERHEAD_BYTES
+        );
+        s.budget.0 = SEND_OVERHEAD_BYTES + 1;
+        assert!(s.handle(Duration::ZERO, w, &whoami()).is_empty()); // the reply is longer than 1 byte
     }
     #[test]
     fn send_budget_refill_keeps_the_fraction() {
