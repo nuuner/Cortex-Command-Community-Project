@@ -22,6 +22,7 @@
 #include "InstantAim.h"
 #include "InputDelayRule.h"
 #include "InstantInput.h"
+#include "NetChatGlyphs.h"
 #include "NetFragments.h"
 #include "NetLobby.h"
 #include "UInputMan.h"
@@ -637,6 +638,10 @@ namespace {
 		} else if (inputEvent.type == SDL_EVENT_KEY_DOWN) {
 			SDL_Scancode scancode = inputEvent.key.scancode;
 			if (scancode == SDL_SCANCODE_BACKSPACE && !s_ChatText.empty()) {
+				// Whole letters go, not bytes of one.
+				while (s_ChatText.size() > 1 && (static_cast<unsigned char>(s_ChatText.back()) & 0xC0) == 0x80) {
+					s_ChatText.pop_back();
+				}
 				s_ChatText.pop_back();
 			} else if (!inputEvent.key.repeat && (scancode == SDL_SCANCODE_RETURN || scancode == SDL_SCANCODE_ESCAPE)) {
 				if (scancode == SDL_SCANCODE_RETURN && !s_ChatText.empty()) {
@@ -753,14 +758,65 @@ std::string NetLockstep::GetStatusText() {
 	return std::format("Ping {:.0f} ms, input delay {:.0f} ms{}", std::max(0.0, averagePingMS - g_TimerMan.GetDeltaTimeMS()), static_cast<double>(s_InputDelay) * g_TimerMan.GetDeltaTimeMS(), routeText);
 }
 
+namespace {
+	/// Reads one code point from the start of the text, strictly: overlong, truncated and stray bytes are malformed.
+	/// @return How many bytes were used, and the code point, which is 0 if they were malformed (one byte is used then).
+	size_t DecodeUTF8(std::string_view text, char32_t& codePoint) {
+		unsigned char lead = text[0];
+		size_t length = lead < 0x80 ? 1 : (lead >> 5) == 0x6 ? 2 : (lead >> 4) == 0xE ? 3 : (lead >> 3) == 0x1E ? 4 : 0;
+		constexpr char32_t c_ShortestForm[] = {0, 0, 0x80, 0x800, 0x10000};
+		codePoint = 0;
+		if (length == 0 || length > text.size()) {
+			return 1;
+		}
+		char32_t decoded = length == 1 ? lead : lead & (0xFF >> (length + 1));
+		for (size_t i = 1; i < length; ++i) {
+			if ((static_cast<unsigned char>(text[i]) & 0xC0) != 0x80) {
+				return 1;
+			}
+			decoded = (decoded << 6) | (static_cast<unsigned char>(text[i]) & 0x3F);
+		}
+		if (length > 1 && decoded < c_ShortestForm[length]) {
+			return 1;
+		}
+		codePoint = decoded;
+		return length;
+	}
+
+	const std::pair<char32_t, unsigned char>* FindChatGlyph(char32_t codePoint) {
+		const auto* end = std::end(c_ChatGlyphSlots);
+		const auto* found = std::lower_bound(std::begin(c_ChatGlyphSlots), end, codePoint, [](const auto& slot, char32_t value) { return slot.first < value; });
+		return found != end && found->first == codePoint ? found : nullptr;
+	}
+} // namespace
+
 std::string NetLockstep::CleanChatText(std::string_view text) {
 	std::string cleaned;
-	for (char character: text) {
-		if (character >= 32 && character <= 126 && cleaned.size() < c_ChatMaxLength) {
-			cleaned += character;
+	size_t kept = 0;
+	for (size_t position = 0; position < text.size() && kept < c_ChatMaxLength;) {
+		char32_t codePoint;
+		size_t length = DecodeUTF8(text.substr(position), codePoint);
+		if ((codePoint >= 32 && codePoint <= 126) || FindChatGlyph(codePoint)) {
+			cleaned.append(text.substr(position, length));
+			++kept;
 		}
+		position += length;
 	}
 	return cleaned;
+}
+
+std::string NetLockstep::ChatToFontSlots(std::string_view text) {
+	std::string drawn;
+	for (size_t position = 0; position < text.size();) {
+		char32_t codePoint;
+		position += DecodeUTF8(text.substr(position), codePoint);
+		if (const auto* glyph = FindChatGlyph(codePoint)) {
+			drawn += static_cast<char>(glyph->second);
+		} else if (codePoint >= 32 && codePoint <= 126) {
+			drawn += static_cast<char>(codePoint);
+		}
+	}
+	return drawn;
 }
 
 std::vector<std::string> NetLockstep::GetChatLines() {
@@ -772,11 +828,11 @@ std::vector<std::string> NetLockstep::GetChatLines() {
 	for (const ChatEntry& entry: s_ChatLines) {
 		if (s_ChatOpen || SecondsSince(entry.Applied) < c_ChatShownSeconds) {
 			std::string who = entry.Player == s_LocalPlayer ? "You" : (s_PeerName != c_NoPeerName ? s_PeerName : std::format("Player {}", entry.Player + 1));
-			lines.push_back(who + ": " + entry.Text);
+			lines.push_back(who + ": " + ChatToFontSlots(entry.Text));
 		}
 	}
 	if (s_ChatOpen) {
-		lines.push_back("Say: " + s_ChatText + "_");
+		lines.push_back("Say: " + ChatToFontSlots(s_ChatText) + "_");
 	}
 	return lines;
 }

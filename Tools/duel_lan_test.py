@@ -212,8 +212,11 @@ CHAT_TEXT = "a\tb\u010d " + "x" * 100
 CHAT_EXPECTED = "ab " + "x" * 77
 # Then it opens the box, types W (a real key-down and key-up) and more text, and cancels with Escape: none of it may reach the soldier, and Escape must not pause.
 HOST_CHAT = f"keydown 7\nkey 40\ntype {CHAT_TEXT}\nkey 40\nkeyup 7\nwait 1500\nkey 40\nkey 26\ntype zz\nkey 41\nwait 1000\nlanstate chat_escape\n"
-# The joiner opens the box and types part of a line to see the box, sends it, and looks again after more than the 10 s that lines stay up.
-JOINER_CHAT = "key 40\ntype pau\nshot chat_box\ntype sed hello\nkey 40\nwait 12000\nlanstate chat_after_12s\n"
+# The joiner opens the box and types part of a line to see the box, wipes it with Backspace, sends a line with letters of all three languages and takes a picture of it,
+# types a word and takes one letter back with Backspace, and looks again after more than the 10 s that lines stay up.
+CYRILLIC = "Привіт, ґаво! Ўсё ok"
+JOINER_CHAT = (f"key 40\ntype pau\nshot chat_box\nkey 42\nkey 42\nkey 42\ntype {CYRILLIC}\nkey 40\nwait 800\nshot chat_cyrillic\n"
+               "key 40\ntype жук\nkey 42\nlanstate chat_backspace\nkey 41\nwait 12000\nlanstate chat_after_12s\n")
 
 
 # How each mode hosts and joins through the screens: the host's Multiplayer list, and the joiner's name box, Join Game, or code box and Join by code.
@@ -252,7 +255,8 @@ def plain_scripts(online, server_delay_ms):
 
 def lan_checks(run):
     checks = {}
-    for line in (run / "process.log").read_text(errors="replace").splitlines():
+    # The chat rows hold font slot bytes, so every byte is read as one character, and only a newline ends a line.
+    for line in (run / "process.log").read_text(encoding="latin-1").split("\n"):
         if line.startswith("LAN check\t"):
             _, label, *fields = line.split("\t")
             checks[label] = dict(zip(LAN_CHECK_FIELDS, fields, strict=True))
@@ -329,7 +333,7 @@ def verify(run, role, long_agreement=False, online=None, force_resync=None, chat
         # Both machines apply both lines, the cleaned one that the host typed and the one that went out in the paused game.
         assert f"Lockstep chat: opened, released {1 if role == 'host' else 0} keys." in sent_log, sent_log[-3500:]
         assert f"Lockstep chat: player 1: {CHAT_EXPECTED}\n" in sent_log, sent_log[-3500:]
-        assert "Lockstep chat: player 2: paused hello\n" in sent_log, sent_log[-3500:]
+        assert f"Lockstep chat: player 2: {CYRILLIC}\n" in sent_log, sent_log[-3500:]
         assert sent_log.count("Lockstep chat: player") == 2, sent_log[-3500:]
         # The "zz" was not sent (the count above), and the box is closed with the game still running. Sent input lines are not logged, so that W's key-down stayed out of the stream is not checked.
         if role == "host":
@@ -339,7 +343,9 @@ def verify(run, role, long_agreement=False, online=None, force_resync=None, chat
         assert f"Testhost: {CHAT_EXPECTED}" in checks["paused"]["chat"], checks["paused"]
         assert checks["chat_box"]["chat"].endswith("Say: pau_"), checks["chat_box"]
         assert "x" * 77 not in checks["chat_after_12s"]["chat"], checks["chat_after_12s"]
-        assert "paused hello" not in checks["rematch"]["chat"], checks["rematch"]
+        assert "You: " not in checks["rematch"]["chat"], checks["rematch"]
+        # Each letter is one font slot, so the word with one letter taken back has two characters between the prompt and the cursor.
+        assert re.search(r"Say: [^_]{2}_$", checks["chat_backspace"]["chat"]), checks["chat_backspace"]
     if force_resync and role == "host":
         print("host " + re.search(r"rebuilt both games from this one at update \d+, in \d+ ms", sent_log)[0])
     check("returned", peer="1", active="0", ending="You ended the game." if role == "host" else "Testhost ended the game.")

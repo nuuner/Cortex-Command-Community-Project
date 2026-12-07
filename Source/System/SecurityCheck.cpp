@@ -318,9 +318,39 @@ bool SecurityCheck::CheckInputLines() {
 		std::cerr << "Security check failed: huge mouse lines" << std::endl;
 		passed = false;
 	}
-	// A tab, a two-byte letter, a carriage return and a NUL are dropped, and what is left is cut to 80 characters.
-	if (NetLockstep::CleanChatText(std::string("a\tb\xc4\x8d\r\0", 7) + std::string(100, 'x')) != "ab" + std::string(78, 'x')) {
-		std::cerr << "Security check failed: chat text clean" << std::endl;
+	// Chat text is checked through one helper. Cyrillic is written as byte escapes so that it is UTF-8 on every compiler.
+	auto chatCase = [&](const std::string& input, const std::string& expected) {
+		if (NetLockstep::CleanChatText(input) != expected) {
+			std::cerr << "Security check failed: chat text clean" << std::endl;
+			passed = false;
+		}
+	};
+	std::string zhe = "\xd0\xb6";
+	std::string hundredZhe;
+	std::string eightyZhe;
+	for (int i = 0; i < 100; ++i) {
+		hundredZhe += zhe;
+		if (i < 80) {
+			eightyZhe += zhe;
+		}
+	}
+	std::string mixed = "\xd0\x9f\xd1\x80\xd0\xb8\xd0\xb2\xd1\x96\xd1\x82" ", \xd2\x91\xd0\xb0\xd0\xb2\xd0\xbe" "! \xd0\x8e\xd1\x81\xd1\x91" " ok";
+	// ASCII behaves as before, and mixed text survives.
+	chatCase(std::string("a\tb\r\0", 5) + std::string(100, 'x'), "ab" + std::string(78, 'x'));
+	chatCase(mixed, mixed);
+	// 100 letters are cut to 80 letters.
+	chatCase(hundredZhe, eightyZhe);
+	// Letters outside the 76 are dropped: a with caron, a CJK character and a Serbian letter.
+	chatCase("a\xc4\x8d" "b\xe4\xb8\xad" "c\xd1\x92" "d", "abcd");
+	// Malformed UTF-8 is dropped: a lone lead byte at the end, a lone continuation byte, an overlong A and a raw high byte.
+	chatCase("ab\xd0", "ab");
+	chatCase("a\x80" "b", "ab");
+	chatCase("a\xc1\x81" "b", "ab");
+	chatCase("a\xff" "b", "ab");
+	// Each letter is drawn as one slot byte, the first letter of Zhuk through the table (Zhe is slot 138).
+	std::string drawn = NetLockstep::ChatToFontSlots("\xd0\x96\xd1\x83\xd0\xba" "a");
+	if (drawn.size() != 4 || static_cast<unsigned char>(drawn[0]) != 138 || drawn[3] != 'a') {
+		std::cerr << "Security check failed: chat letters to font slots" << std::endl;
 		passed = false;
 	}
 	return passed;

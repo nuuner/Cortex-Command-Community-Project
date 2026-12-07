@@ -163,8 +163,11 @@ namespace RTE {
 		/// @return The ping and the input delay, as text.
 		static std::string GetStatusText();
 
-		/// Gets what is left of a chat line when every byte that isn't printable ASCII is dropped and the rest is cut to 80 characters.
+		/// Gets what is left of a chat line when everything but printable ASCII and the 76 Russian, Ukrainian and Belarusian letters (as UTF-8) is dropped and the rest is cut to 80 characters.
 		static std::string CleanChatText(std::string_view text);
+
+		/// Replaces each chat letter with the one font slot it is drawn from.
+		static std::string ChatToFontSlots(std::string_view text);
 
 		/// Gets the chat lines to draw, top to bottom.
 		static std::vector<std::string> GetChatLines();
