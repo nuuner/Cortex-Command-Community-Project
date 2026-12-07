@@ -1909,13 +1909,17 @@ mod tests {
             .any(|l| l.contains("limits all sending")));
         // an hour earns about 347 MB: whoami works, relay (reserve 1 GB) does not
         let hour = Duration::from_secs(3600);
+        relayed_pair(&mut s, hour, "4.4.4.4:1000", "5.5.5.5:2000"); // the first relay ended in the silence
+        let j = "5.5.5.5:2000";
+        s.take_log();
         assert_eq!(s.handle(hour, w, &whoami()).len(), 1);
         assert!(s.handle(hour, a(j), b"x").is_empty());
         assert!(s.take_log().iter().any(|l| l.contains("limits relaying")));
         assert!(s.handle(hour, a(j), b"x").is_empty());
         assert!(s.take_log().is_empty()); // logged once per hour
         let day = Duration::from_secs(86_400);
-        assert_eq!(s.handle(day, a(j), b"x").len(), 1);
+        relayed_pair(&mut s, day, "6.6.6.6:1000", "7.7.7.7:2000");
+        assert_eq!(s.handle(day, a("7.7.7.7:2000"), b"x").len(), 1);
     }
     #[test]
     fn send_budget_refill_keeps_the_fraction() {
