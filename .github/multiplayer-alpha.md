@@ -1,5 +1,11 @@
 A test build of two-player games over a LAN or the internet for the Cortex Command Community Project. Only the Duel Activity is supported so far. Expect bugs.
 
+## New in alpha 16
+
+- Chat during a match: Enter opens it, Enter sends, Escape cancels. Lines are plain English letters, up to 80 characters.
+
+Alpha 16 only plays against alpha 16.
+
 ## New in alpha 15
 
 - Online games: set Multiplayer to Online or Online (code only) when hosting, and join from the Multiplayer list or by code. No VPN or Radmin is needed.
@@ -7,8 +13,6 @@ A test build of two-player games over a LAN or the internet for the Cortex Comma
 - The line at the bottom left of the screen says whether the game is peer-to-peer or on the relay.
 - Online games need a player name.
 - Enter works in text boxes.
-
-Alpha 15 only plays against alpha 15.
 
 ## Install
 
