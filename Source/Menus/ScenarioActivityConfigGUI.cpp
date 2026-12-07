@@ -303,7 +303,11 @@ std::string ScenarioActivityConfigGUI::GetLANGameStatus(const std::string& gridE
 		if (m_LANPeerLeft && m_LANPeerLeftTimer.GetElapsedRealTimeMS() < 4000) {
 			return m_LANPeerName + " left the game.";
 		}
-		return "Waiting for a player to join. They find your game in their Multiplayer menu.";
+		// The title says what there is to say about the server, so there is nothing to add under it.
+		if (!NetLobby::GetServerStatus().empty()) {
+			return "";
+		}
+		return NetLobby::GetHostedReach() == NetLobby::Reach::OnlinePrivate ? "Waiting for a player to join. Give them the code." : "Waiting for a player to join. They find your game in their Multiplayer menu.";
 	}
 	const std::string& peerName = NetLobby::GetPeerName();
 	if (std::string disagreement = NetLobby::GetDisagreement(); !disagreement.empty()) {

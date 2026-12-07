@@ -176,7 +176,10 @@ int SettingsMan::ReadProperty(const std::string_view& propName, Reader& reader) 
 	MatchProperty("ScrapCompactingHeight", { reader >> g_SceneMan.m_ScrapCompactingHeight; });
 	MatchProperty("AutomaticGoldDeposit", { reader >> m_AutomaticGoldDeposit; });
 	MatchProperty("PlayerNetworkName", { SetPlayerNetworkName(reader.ReadPropValue()); });
-	MatchProperty("LobbyServerAddress", { SetLobbyServerAddress(reader.ReadPropValue()); });
+	MatchProperty("LobbyServerAddress", {
+		std::string address = reader.ReadPropValue();
+		SetLobbyServerAddress(address == "-" ? "" : address);
+	});
 	MatchProperty("ScreenShakeStrength", { reader >> g_CameraMan.m_ScreenShakeStrength; });
 	MatchProperty("ScreenShakeDecay", { reader >> g_CameraMan.m_ScreenShakeDecay; });
 	MatchProperty("MaxScreenShakeTime", { reader >> g_CameraMan.m_MaxScreenShakeTime; });
@@ -297,13 +300,12 @@ int SettingsMan::Save(Writer& writer) const {
 	writer.NewPropertyWithValue("SmartBuyMenuNavigation", m_EnableSmartBuyMenuNavigation);
 	writer.NewPropertyWithValue("ScrapCompactingHeight", g_SceneMan.m_ScrapCompactingHeight);
 	writer.NewPropertyWithValue("AutomaticGoldDeposit", m_AutomaticGoldDeposit);
-	// An empty value would read back as the next line, so those aren't written.
+	// An empty value would read back as the next line, so an empty name isn't written, and no lobby server is written as "-" so that it doesn't come back as the default.
 	if (std::string name = PlayerNameSafe(m_PlayerNetworkName); !name.empty()) {
 		writer.NewPropertyWithValue("PlayerNetworkName", name);
 	}
-	if (std::string address = IniSafe(m_LobbyServerAddress); !address.empty()) {
-		writer.NewPropertyWithValue("LobbyServerAddress", address);
-	}
+	std::string address = IniSafe(m_LobbyServerAddress);
+	writer.NewPropertyWithValue("LobbyServerAddress", address.empty() ? "-" : address);
 
 	writer.NewLine(false, 2);
 	writer.NewDivider(false);

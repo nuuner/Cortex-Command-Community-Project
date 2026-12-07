@@ -427,7 +427,7 @@ namespace RTE {
 		std::string m_PlayerNetworkName; //!< Player name used in network multiplayer matches.
 		std::string m_NetworkServerAddress; //!< LAN server address to connect to.
 		std::string m_NATServiceAddress; //!< NAT punch-through server address.
-		std::string m_LobbyServerAddress; //!< Lobby server address for online play, empty for none.
+		std::string m_LobbyServerAddress; //!< Lobby server address for online play, empty for none, which Settings.ini spells "-".
 		std::string m_NATServerName; //!< Server name to use when connecting via NAT punch-through service.
 		std::string m_NATServerPassword; //!< Server password to use when connecting via NAT punch-through service.
 		bool m_UseExperimentalMultiplayerSpeedBoosts; //!< Turns on/off code changes from topkek that may speed up multiplayer.

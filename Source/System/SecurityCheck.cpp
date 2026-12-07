@@ -24,6 +24,7 @@
 #include <bit>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <list>
 #include <memory>
@@ -583,6 +584,44 @@ bool SecurityCheck::CheckSettingsNames() {
 		std::cout << "Settings name '" << typed << "' came back as '" << g_SettingsMan.GetPlayerNetworkName() << "', address after it " << g_SettingsMan.GetLobbyServerAddress() << (ok ? " ok" : " FAILED") << std::endl;
 		passed = passed && ok;
 	}
+
+	// Online play turned off must stay off through later saves, such as the one setting a name does, and a file without the line gets the default.
+	auto saveAndRead = [&path](bool dropAddressLine) {
+		{
+			Writer writer(path);
+			g_SettingsMan.Save(writer);
+		}
+		if (dropAddressLine) {
+			std::ifstream in(path);
+			std::string text, line;
+			while (std::getline(in, line)) {
+				text += line.find("LobbyServerAddress") == std::string::npos ? line + "\n" : "";
+			}
+			in.close();
+			std::ofstream(path) << text;
+			g_SettingsMan.Reset();
+		} else {
+			g_SettingsMan.SetLobbyServerAddress("other.example:1");
+		}
+		Reader reader(path, false, nullptr, true, true);
+		g_SettingsMan.Create(reader);
+		return g_SettingsMan.GetLobbyServerAddress();
+	};
+	for (const char* off : {"", "-"}) {
+		g_SettingsMan.SetLobbyServerAddress(off);
+		std::string afterSave = saveAndRead(false);
+		g_SettingsMan.SetPlayerNetworkName("Later");
+		std::string afterName = saveAndRead(false);
+		bool ok = afterSave.empty() && afterName.empty();
+		std::cout << "Settings address '" << off << "' came back as '" << afterSave << "', after a name change '" << afterName << "'" << (ok ? " ok" : " FAILED") << std::endl;
+		passed = passed && ok;
+	}
+	g_SettingsMan.SetLobbyServerAddress("custom.example:5");
+	std::string custom = saveAndRead(false);
+	std::string withoutLine = saveAndRead(true);
+	bool ok = custom == "custom.example:5" && withoutLine == "cccp-mp.fly.dev:27650";
+	std::cout << "Settings address custom came back as '" << custom << "', without the line as '" << withoutLine << "'" << (ok ? " ok" : " FAILED") << std::endl;
+	passed = passed && ok;
 	std::filesystem::remove(path);
 	return passed;
 }

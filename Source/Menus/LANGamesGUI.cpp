@@ -52,6 +52,12 @@ LANGamesGUI::LANGamesGUI(AllegroScreen* guiScreen, GUIInputWrapper* guiInput) {
 	m_PlayerNameTextBox = dynamic_cast<GUITextBox*>(m_GUIControlManager->GetControl("TextBoxPlayerName"));
 	m_GameCodeTextBox = dynamic_cast<GUITextBox*>(m_GUIControlManager->GetControl("TextBoxGameCode"));
 	m_JoinByCodeButton = dynamic_cast<GUIButton*>(m_GUIControlManager->GetControl("ButtonJoinByCode"));
+	m_GameCodeTextBox->SetMaxTextLength(8);
+	// Codes are for online games, so without a server there is nothing to type one for.
+	bool hasServer = !NetLobby::GetServerAddressText().empty();
+	m_GUIControlManager->GetControl("LabelGameCode")->SetVisible(hasServer);
+	m_GameCodeTextBox->SetVisible(hasServer);
+	m_JoinByCodeButton->SetVisible(hasServer);
 	m_GamesStatusLabel = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelGamesStatus"));
 }
 
