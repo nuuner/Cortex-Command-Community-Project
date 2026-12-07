@@ -1,10 +1,14 @@
 A test build of two-player games over a LAN or the internet for the Cortex Command Community Project. Only the Duel Activity is supported so far. Expect bugs.
 
+## New in alpha 17
+
+- Chat accepts Russian, Ukrainian and Belarusian letters.
+
+Alpha 17 only plays against alpha 17.
+
 ## New in alpha 16
 
-- Chat during a match: Enter opens it, Enter sends, Escape cancels. Lines are plain English letters, up to 80 characters.
-
-Alpha 16 only plays against alpha 16.
+- Chat during a match: Enter opens it, Enter sends, Escape cancels. Lines are up to 80 characters.
 
 ## New in alpha 15
 
