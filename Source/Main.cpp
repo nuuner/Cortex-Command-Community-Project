@@ -338,12 +338,13 @@ void HandleMainArgs(int argCount, char** argValue) {
 /// Polls the SDL event queue and passes events to be handled by the relevant managers.
 /// </summary>
 /// Plays a script of clicks, key presses and screen dumps, for trying the menus and taking pictures of them with no one at the machine.
-/// The script is the file that CCCP_UI_SCRIPT names, with a command on each line: wait <ms>, waitfile <path>, touch <path>, move <x> <y>, click <x> <y>, key <scancode>, keydown <scancode>, keyup <scancode>, type <text>, typefile <path>, rel <dx> <dy>, button <button> <down>, shot <name>, lanstate <label>, quit. Positions are in game pixels.
+/// The script is the file that CCCP_UI_SCRIPT names, with a command on each line: wait <ms>, waitfile <path>, waitopengame (until the list of games has one with room), touch <path>, move <x> <y>, click <x> <y>, key <scancode>, keydown <scancode>, keyup <scancode>, type <text>, typefile <path>, rel <dx> <dy>, button <button> <down>, shot <name>, lanstate <label>, quit. Positions are in game pixels.
 static void RunUIScript() {
 	static std::ifstream script;
 	static bool opened = false;
 	static Uint64 nextCommandTime = 0;
 	static std::string fileWaitedFor;
+	static bool openGameWaitedFor = false;
 	static std::deque<std::pair<Uint64, SDL_Event>> events;
 	if (!opened) {
 		opened = true;
@@ -359,7 +360,10 @@ static void RunUIScript() {
 	if (!fileWaitedFor.empty() && std::filesystem::exists(fileWaitedFor)) {
 		fileWaitedFor.clear();
 	}
-	while (script.is_open() && events.empty() && fileWaitedFor.empty() && now >= nextCommandTime) {
+	if (openGameWaitedFor && std::ranges::any_of(NetLobby::GetGames(), [](const NetLobby::Game& game) { return !game.Full; })) {
+		openGameWaitedFor = false;
+	}
+	while (script.is_open() && events.empty() && fileWaitedFor.empty() && !openGameWaitedFor && now >= nextCommandTime) {
 		std::string command;
 		if (!(script >> command)) {
 			script.close();
@@ -389,6 +393,8 @@ static void RunUIScript() {
 			nextCommandTime = now + milliseconds;
 		} else if (command == "waitfile") {
 			script >> fileWaitedFor;
+		} else if (command == "waitopengame") {
+			openGameWaitedFor = true;
 		} else if (command == "touch") {
 			std::string path;
 			script >> path;

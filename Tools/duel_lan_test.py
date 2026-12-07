@@ -4,13 +4,18 @@
 Run from the worktree with python3 Tools/duel_lan_test.py --exe build/CortexCommand.
 Pass --output PATH to keep isolated settings, console logs and screenshots.
 Pass --online list|code|relay to play through a local lobby server instead of the LAN.
+Pass --server-delay-ms 50 with --online to have the lobby server 50 ms further away each way, through a proxy.
 Pass --force-resync 600 to have the host rebuild both games in the first match, through the relay with --online relay.
 Set CCCP_NET_TEST_LOAD_DELAY_S=15 to have both games take 15 s longer to load the first match.
 """
 
 import argparse
+import contextlib
+import heapq
+import itertools
 import os
 import re
+import selectors
 import signal
 import socket
 import subprocess
@@ -220,7 +225,9 @@ def scripts(online):
     if online == "code":
         # The joiner types the host's code in lower case and with a space, as read from the host's screen.
         return host, JOINER.replace("@join", join_name + "\nwaitfile CODE\n" + JOIN_CODE).replace("@rejoin", "click 643 381")
-    return host, JOINER.replace("@join", join_name + "\n" + JOIN).replace("@rejoin", JOIN)
+    # The list comes from the server every 3 s, so the game that the joiner just left can show as full for that long.
+    join = "waitopengame\n" + JOIN
+    return host, JOINER.replace("@join", join_name + "\n" + join).replace("@rejoin", join)
 
 
 def lan_checks(run):
@@ -335,6 +342,8 @@ def verify(run, role, long_agreement=False, online=None, force_resync=None):
         # The rematches reopen the lobby under the code it had.
         code = checks["changed"]["code"]
         assert len(code) == (6 if online else 0), checks["changed"]
+        # The code that the host showed first is the one it keeps.
+        check("hosting", code=code)
         check("returned", code=code)
         check("won", code=code)
     print(f"{role} passed three matches with {hashes} (updates, matched hashes)")
@@ -359,6 +368,44 @@ def start_lobby_server(output):
         time.sleep(0.05)
     server.kill()
     raise RuntimeError("The lobby server didn't start: " + log_path.read_text())
+
+
+def start_delay_proxy(server_address, delay, stop):
+    """Puts the lobby server `delay` seconds further away each way, until `stop` is set; returns the thread and the address to use instead.
+    Each client gets an upstream socket of its own on its own IP, so the server tells clients apart, introduces and relays them as it would without the proxy.
+    What reaches an upstream socket from anywhere but the server is dropped, as by a router that lets nothing in unasked: the games reach each other at their LAN addresses."""
+    host, port = server_address.rsplit(":", 1)
+    server = (host, int(port))
+    front = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    front.bind(("127.0.0.1", 0))
+    selector = selectors.DefaultSelector()
+    selector.register(front, selectors.EVENT_READ)
+    upstreams = {}
+
+    def run():
+        due, order = [], itertools.count()  # A heap of (when, order, socket, datagram, to).
+        while not stop.is_set():
+            for key, _ in selector.select(min(0.1, max(0.0, due[0][0] - time.monotonic())) if due else 0.1):
+                with contextlib.suppress(OSError):
+                    data, sender = key.fileobj.recvfrom(65536)
+                    if key.fileobj is front:
+                        if sender not in upstreams:
+                            upstreams[sender] = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                            upstreams[sender].bind((sender[0], 0))
+                            selector.register(upstreams[sender], selectors.EVENT_READ, sender)
+                        heapq.heappush(due, (time.monotonic() + delay, next(order), upstreams[sender], data, server))
+                    elif sender == server:
+                        heapq.heappush(due, (time.monotonic() + delay, next(order), front, data, key.data))
+            while due and due[0][0] <= time.monotonic():
+                _, _, sock, data, to = heapq.heappop(due)
+                with contextlib.suppress(OSError):
+                    sock.sendto(data, to)
+        for sock in (front, *upstreams.values()):
+            sock.close()
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread, "127.0.0.1:%d" % front.getsockname()[1]
 
 
 def intrude(output, server_address, stop, result):
@@ -391,25 +438,27 @@ def intrude(output, server_address, stop, result):
         # The host forgets an introduction after 30 s, which would leave nothing to test.
         result["asked_in_time"] = time.monotonic() - joined_at < 25
         deadline = time.monotonic() + 4
-        while not stop.is_set() and time.monotonic() < deadline:
+        while not stop.is_set() and time.monotonic() < deadline and not result.get("relayed"):
             sock.sendto(f"CCO1 relay\n{key}".encode().ljust(64), server)
             try:
-                result["relayed"] = result.get("relayed") or sock.recv(2048).startswith(b"CCO1 relayed")
+                result["relayed"] = sock.recv(2048).startswith(b"CCO1 relayed")
             except TimeoutError:
                 pass
 
 
-def test(exe, output, long_agreement=False, online=None, force_resync=None):
+def test(exe, output, long_agreement=False, online=None, force_resync=None, server_delay_ms=0):
     root = Path.cwd()
     processes = []
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as discovery:
         discovery.bind(("127.0.0.1", 0))
         port = str(discovery.getsockname()[1])
-    server = None
+    server = proxy = None
     stop, intruder = threading.Event(), {}
     try:
         if online:
             server, server_address = start_lobby_server(output)
+            if server_delay_ms:
+                proxy, server_address = start_delay_proxy(server_address, server_delay_ms / 1000, stop)
         if online == "relay":
             threading.Thread(target=intrude, args=(output, server_address, stop, intruder), daemon=True).start()
         for role, script in zip(("host", "join"), scripts(online)):
@@ -461,6 +510,10 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None):
                 raise RuntimeError("Game exited with an error")
         for role in ("host", "join"):
             verify(output / role, role, long_agreement, online, force_resync)
+        if online:
+            # Rematches come back under the code that the first registration got.
+            registrations = (output / "lobby_server.log").read_text().count("new game from")
+            assert registrations == 1, ("the host registered this many games", registrations)
         if online == "relay":
             assert intruder.get("asked_in_time") and not intruder.get("relayed"), intruder
             print("the host asked no relay for a stranger while it had a peer")
@@ -472,6 +525,8 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None):
             if proc.poll() is None:
                 proc.kill()
             proc.wait()
+        if proxy:
+            proxy.join()
 
 
 if __name__ == "__main__":
@@ -483,8 +538,12 @@ if __name__ == "__main__":
                         help="play through a local lobby server: join from its list, by the code, or with the relay forced")
     parser.add_argument("--force-resync", type=int, metavar="UPDATE",
                         help="have the host rebuild both games from its own at this sim update of the first match, as it does when the joiner can't be corrected with less")
+    parser.add_argument("--server-delay-ms", type=int, default=0, metavar="MS",
+                        help="with --online, delay what goes to and comes from the lobby server by this much each way")
     args = parser.parse_args()
+    if args.server_delay_ms and not args.online:
+        parser.error("--server-delay-ms needs --online")
     with tempfile.TemporaryDirectory() as scratch:
         output = (args.output or Path(scratch)).resolve()
         output.mkdir(parents=True, exist_ok=True)
-        test(args.exe.resolve(), output, args.long_agreement, args.online, args.force_resync)
+        test(args.exe.resolve(), output, args.long_agreement, args.online, args.force_resync, args.server_delay_ms)
