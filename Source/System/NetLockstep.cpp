@@ -79,6 +79,7 @@ int NetLockstep::s_LocalPlayer = 0;
 std::string NetLockstep::s_LastGameEnding;
 long long NetLockstep::s_ForcedResyncUpdate = -1;
 long long NetLockstep::s_ForcedDesyncUpdate = -1;
+long long NetLockstep::s_ForcedFogDesyncUpdate = -1;
 std::string NetLockstep::s_Attack;
 
 namespace {
@@ -263,6 +264,17 @@ namespace {
 		const Scene* scene = g_SceneMan.GetScene();
 		const SceneLayer* unseenLayer = scene ? scene->GetUnseenLayer(team) : nullptr;
 		return unseenLayer ? unseenLayer->GetBitmap() : nullptr;
+	}
+
+	/// Forgets the fog pixels that were revealed lately, which the fog's clean-up goes on from in the next update. The machines can have had them differently, so both forget them when a correction makes their fog the same.
+	// shortcut: the clean-up around those is skipped, which leaves a few stray unseen pixels the same on both machines. Send the host's list instead if that shows.
+	void ForgetRevealedFog() {
+		if (Scene* scene = g_SceneMan.GetScene()) {
+			for (int team = Activity::TeamOne; team < Activity::MaxTeamCount; ++team) {
+				// Its other list, of the pixels cleaned up, is moved into this one by the end of every Scene::Update.
+				scene->GetSeenPixels(team).clear();
+			}
+		}
 	}
 
 	/// Goes through the tiles of the terrain and then those of each team's fog, handing over the rows of each one's pixels: the terrain's material and foreground color, and the fog's.
@@ -992,23 +1004,25 @@ void NetLockstep::BeginSimUpdate() {
 	if (s_Epoch == 0 && s_SimUpdate == s_ForcedDesyncUpdate) {
 		// Only once, in the first game that gets there, as with the forced rebuild.
 		s_ForcedDesyncUpdate = -1;
-		if (g_SceneMan.AnythingUnseen(Activity::TeamTwo)) {
-			// With fog, a box of it changed on this machine alone is the only difference, for the state hash to find and the correction to mend. It is revealed, or made unseen again where an activity revealed it already.
-			if (g_SceneMan.IsUnseen(0, 0, Activity::TeamTwo)) {
-				g_SceneMan.RevealUnseenBox(0, 0, 64, 64, Activity::TeamTwo);
-			} else {
-				g_SceneMan.RestoreUnseenBox(0, 0, 64, 64, Activity::TeamTwo);
-			}
-		} else {
-			// Using up a random number is enough to send this machine's simulation its own way. Hurting every actor a little makes for objects that are off as well, so that the correction has to recreate all of them, brains and the players' own actors included, as it did when testers' games crashed after one.
-			RandomNum();
-			for (int team = Activity::TeamOne; team < Activity::MaxTeamCount; ++team) {
-				for (Actor* actor: *g_MovableMan.GetTeamRoster(team)) {
-					if (actor->GetHealth() > 1.0F) {
-						actor->SetHealth(actor->GetHealth() - 1.0F);
-					}
+		// Using up a random number is enough to send this machine's simulation its own way. Hurting every actor a little makes for objects that are off as well, so that the correction has to recreate all of them, brains and the players' own actors included, as it did when testers' games crashed after one.
+		RandomNum();
+		for (int team = Activity::TeamOne; team < Activity::MaxTeamCount; ++team) {
+			for (Actor* actor: *g_MovableMan.GetTeamRoster(team)) {
+				if (actor->GetHealth() > 1.0F) {
+					actor->SetHealth(actor->GetHealth() - 1.0F);
 				}
 			}
+		}
+	}
+	if (s_Epoch == 0 && s_SimUpdate == s_ForcedFogDesyncUpdate) {
+		s_ForcedFogDesyncUpdate = -1;
+		if (BITMAP* fog = GetFogBitmap(Activity::TeamTwo)) {
+			// A strip of the second team's fog changed on this machine alone is the only difference, for the state hash to find and the correction to mend. It is made unseen, with seen rows around an unseen line one pixel thick.
+			rectfill(fog, 0, 0, 63, 4, g_BlackColor);
+			rectfill(fog, 0, 1, 63, 1, g_MaskColor);
+			rectfill(fog, 0, 3, 63, 3, g_MaskColor);
+			// Listed as RevealUnseen lists what it reveals, from where the fog's clean-up eats along the line one pixel each update, on past the correction.
+			g_SceneMan.GetScene()->GetSeenPixels(Activity::TeamTwo).push_back(Vector(0, 1));
 		}
 	}
 	if (s_LocalPlayer == 0 && s_Epoch == 0 && s_SimUpdate == s_ForcedResyncUpdate) {
@@ -2176,6 +2190,7 @@ bool NetLockstep::CorrectOtherMachine() {
 		s_CorrectionIsWanted = false;
 		s_CorrectionUpdate = 0;
 		ForgetStateHashes();
+		ForgetRevealedFog();
 		// The traces of the two machines can't match up to here, so this marks where they are to match from again.
 		DeterminismCheck("Lockstep correction", s_LastBlobID);
 		s_Log << std::format("Lockstep: recreated the objects that the other player had differently at update {}, in {:.0f} ms.", s_SimUpdate, std::chrono::duration<double, std::milli>(Clock::now() - correctionStart).count()) << std::endl;
@@ -2348,6 +2363,7 @@ bool NetLockstep::UseReceivedBlob() {
 		++s_PatchCount;
 		s_CorrectionIsWanted = false;
 		ForgetStateHashes();
+		ForgetRevealedFog();
 		DeterminismCheck("Lockstep correction", s_LastBlobID);
 		s_Log << std::format("Lockstep: recreated {} objects from the host's, removed {} and copied {} tiles of terrain and fog at update {}: {}.", recreatedCount, removedCount, tileCount, s_SimUpdate, changedObjects) << std::endl;
 	} else {

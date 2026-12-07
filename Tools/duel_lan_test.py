@@ -546,7 +546,7 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None, serv
             if long_agreement:
                 env["CCCP_NET_AGREEMENT_PAD"] = "3000"
             resync = ["-net-force-resync", str(force_resync)] if force_resync and role == "host" else []
-            desync = ["-net-force-desync", str(force_desync)] if force_desync and role == "join" else []
+            desync = ["-net-force-fog-desync" if fog else "-net-force-desync", str(force_desync)] if force_desync and role == "join" else []
             with (run / "process.log").open("w") as log:
                 processes.append(subprocess.Popen([exe, *MACOS_ARGS, *resync, *desync], cwd=run, env=env, stdout=log, stderr=subprocess.STDOUT))
         deadline = time.monotonic() + 200

@@ -83,9 +83,13 @@ namespace RTE {
 		/// @param simUpdate The simulation update to do it at.
 		static void SetForcedResyncUpdate(long long simUpdate) { s_ForcedResyncUpdate = simUpdate; }
 
-		/// Sets this machine to throw its simulation off at a simulation update, once, so that the machines stop matching. With fog, only the second team's fog is thrown off. This is for testing what happens then.
+		/// Sets this machine to throw its simulation off at a simulation update, once, so that the machines stop matching. This is for testing what happens then.
 		/// @param simUpdate The simulation update to do it at.
 		static void SetForcedDesyncUpdate(long long simUpdate) { s_ForcedDesyncUpdate = simUpdate; }
+
+		/// Sets this machine to change some of the second team's fog at a simulation update, once, as the only difference between the machines. This is for testing that the state hash and the correction cover fog.
+		/// @param simUpdate The simulation update to do it at.
+		static void SetForcedFogDesyncUpdate(long long simUpdate) { s_ForcedFogDesyncUpdate = simUpdate; }
 
 		/// Sets the host to put an attack into what it sends the other machine when it corrects it, as a modified game could. This is for testing that the other machine stops it.
 		/// @param kind Which attack: rebuild-class-name, copy-script-path, copy-include, copy-script-not-lua, copy-script-value or copy-huge-rotation.
@@ -262,6 +266,7 @@ namespace RTE {
 		static int s_LocalPlayer; //!< Which player this machine is.
 		static long long s_ForcedResyncUpdate; //!< The simulation update at which the host rebuilds the machines from its own game for testing, or -1.
 		static long long s_ForcedDesyncUpdate; //!< The simulation update at which this machine throws its simulation off for testing, or -1.
+		static long long s_ForcedFogDesyncUpdate; //!< The simulation update at which this machine changes some of the second team's fog for testing, or -1.
 		static std::string s_Attack; //!< The attack the host puts into its corrections for testing, or empty.
 		static std::string s_LastGameEnding; //!< Why the last game that was set up in the menus ended.
 
