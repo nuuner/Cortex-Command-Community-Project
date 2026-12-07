@@ -216,18 +216,19 @@ LAN_CHECK_FIELDS = ("hosting", "joined", "peer", "scene", "team1", "team2", "rea
                     "active", "overlay", "ending", "fire", "online", "relayed", "code", "server")
 
 
-def scripts(online):
+def scripts(online, server_delay_ms=0):
     """The host's and the joiner's script for a mode. Online, both type a name with a space in it, which is cleaned out."""
     if not online:
         return HOST.replace("@pick", PICK[None]), JOINER.replace("@join", JOIN).replace("@rejoin", JOIN)
-    host = HOST.replace("@pick", PICK["code" if online == "code" else "list"] + "\n" + NAME.format("host") + "\nwait 1300")
+    host = HOST.replace("@pick", PICK["code" if online == "code" else "list"] + "\n" + NAME.format("host") + f"\nwait {1300 + 2 * server_delay_ms}")
     join_name = "click 385 381\n" + NAME.format("join") + "\nwait 300"
+    trip = f"\nwait {2 * server_delay_ms}"  # What the server takes to answer, on top of the waits the screens need.
     if online == "code":
         # The joiner types the host's code in lower case and with a space, as read from the host's screen.
-        return host, JOINER.replace("@join", join_name + "\nwaitfile CODE\n" + JOIN_CODE).replace("@rejoin", "click 643 381")
+        return host, JOINER.replace("@join", join_name + "\nwaitfile CODE\n" + JOIN_CODE + trip).replace("@rejoin", "click 643 381" + trip)
     # The list comes from the server every 3 s, so the game that the joiner just left can show as full for that long.
     join = "waitopengame\n" + JOIN
-    return host, JOINER.replace("@join", join_name + "\n" + join).replace("@rejoin", join)
+    return host, JOINER.replace("@join", join_name + "\n" + join + trip).replace("@rejoin", join + trip)
 
 
 def lan_checks(run):
@@ -461,7 +462,7 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None, serv
                 proxy, server_address = start_delay_proxy(server_address, server_delay_ms / 1000, stop)
         if online == "relay":
             threading.Thread(target=intrude, args=(output, server_address, stop, intruder), daemon=True).start()
-        for role, script in zip(("host", "join"), scripts(online)):
+        for role, script in zip(("host", "join"), scripts(online, server_delay_ms)):
             if force_resync:
                 # The rebuild lands in the first match's countdown to resuming, and holds that up for as long as it takes.
                 slack = script.replace("waitfile RESUME\nwait 4000", "waitfile RESUME\nwait 9000").replace("touch RESUME\nwait 4700", "touch RESUME\nwait 9700")
