@@ -840,6 +840,7 @@
     <ClInclude Include="Source\System\Fuzzing.h" />
     <ClInclude Include="Source\System\RebuildPacket.h" />
     <ClInclude Include="Source\System\NetFragments.h" />
+    <ClInclude Include="Source\System\NetChatGlyphs.h" />
     <ClInclude Include="Source\System\InstantInput.h" />
     <ClInclude Include="Source\System\NetSocket.h" />
     <ClInclude Include="Source\System\System.h" />

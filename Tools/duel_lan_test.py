@@ -216,7 +216,7 @@ HOST_CHAT = f"keydown 7\nkey 40\ntype {CHAT_TEXT}\nkey 40\nkeyup 7\nwait 1500\nk
 # types a word and takes one letter back with Backspace, and looks again after more than the 10 s that lines stay up.
 CYRILLIC = "Привіт, ґаво! Ўсё ok"
 JOINER_CHAT = (f"key 40\ntype pau\nshot chat_box\nkey 42\nkey 42\nkey 42\ntype {CYRILLIC}\nkey 40\nwait 800\nshot chat_cyrillic\n"
-               "key 40\ntype жук\nkey 42\nlanstate chat_backspace\nkey 41\nwait 12000\nlanstate chat_after_12s\n")
+               "key 40\ntype жу\ntype к\nkey 42\nlanstate chat_backspace\nkey 41\nwait 12000\nlanstate chat_after_12s\n")
 
 
 # How each mode hosts and joins through the screens: the host's Multiplayer list, and the joiner's name box, Join Game, or code box and Join by code.
@@ -294,7 +294,7 @@ def stage(root, run, script):
 """.replace("    ", "\t"))
     script = re.sub(r"(?m)^(touch|waitfile) ([A-Z0-9]+)$", r"\1 ../\2.flag", script)
     script = re.sub(r"(?m)^shot (\w+)$", r"lanstate \1\nshot \1", script)
-    (run / "steps").write_text(script)
+    (run / "steps").write_text(script, encoding="utf-8")
 
 
 def verify(run, role, long_agreement=False, online=None, force_resync=None, chat=False):
@@ -308,7 +308,7 @@ def verify(run, role, long_agreement=False, online=None, force_resync=None, chat
         for field, value in expected.items():
             assert checks[label][field] == value, (role, label, field, checks[label], value)
 
-    console = (run / "LogConsole.txt").read_text(errors="replace")
+    console = (run / "LogConsole.txt").read_text(encoding="utf-8", errors="replace")
     assert "is too long to send" not in console, (role, console[-3500:])
     if long_agreement:
         # Unpadded lobby messages may be split too, so it is the longest one that has to be the long agreement.
@@ -322,7 +322,7 @@ def verify(run, role, long_agreement=False, online=None, force_resync=None, chat
     assert "DESYNCED" not in log and corrections == [("0", "1" if force_resync else "0"), ("0", "0"), ("0", "0")], corrections
     assert log.count("starting a game from the menus") == 3
     # What players send in when something goes wrong: every game of the session, with how it was set up and how it ended.
-    sent_log = (run / ("LogMultiplayerHost.txt" if role == "host" else "LogMultiplayerJoiner.txt")).read_text(errors="replace")
+    sent_log = (run / ("LogMultiplayerHost.txt" if role == "host" else "LogMultiplayerJoiner.txt")).read_text(encoding="utf-8", errors="replace")
     connection = "Lockstep: playing through the server's relay." if online == "relay" else "Lockstep: playing directly."
     for line in ("The game as set up in the lobby:", "What both machines agreed on:", "Lockstep: the game ended at update", "Lockstep: ran ", connection):
         assert sent_log.count(line) == 3, (role, line, sent_log[-3500:])

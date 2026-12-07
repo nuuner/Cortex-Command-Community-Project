@@ -127,6 +127,9 @@
     <ClInclude Include="Source\System\NetFragments.h">
       <Filter>System</Filter>
     </ClInclude>
+    <ClInclude Include="Source\System\NetChatGlyphs.h">
+      <Filter>System</Filter>
+    </ClInclude>
     <ClInclude Include="Source\System\InstantInput.h">
       <Filter>System</Filter>
     </ClInclude>

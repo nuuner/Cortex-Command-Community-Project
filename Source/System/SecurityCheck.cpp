@@ -347,9 +347,9 @@ bool SecurityCheck::CheckInputLines() {
 	chatCase("a\x80" "b", "ab");
 	chatCase("a\xc1\x81" "b", "ab");
 	chatCase("a\xff" "b", "ab");
-	// Each letter is drawn as one slot byte, the first letter of Zhuk through the table (Zhe is slot 138).
+	// Each letter is drawn as one slot byte through the table: Zhe is 138, u is the Latin y (121) and ka is 171.
 	std::string drawn = NetLockstep::ChatToFontSlots("\xd0\x96\xd1\x83\xd0\xba" "a");
-	if (drawn.size() != 4 || static_cast<unsigned char>(drawn[0]) != 138 || drawn[3] != 'a') {
+	if (drawn.size() != 4 || static_cast<unsigned char>(drawn[0]) != 138 || static_cast<unsigned char>(drawn[1]) != 121 || static_cast<unsigned char>(drawn[2]) != 171 || drawn[3] != 'a') {
 		std::cerr << "Security check failed: chat letters to font slots" << std::endl;
 		passed = false;
 	}
