@@ -119,9 +119,9 @@ namespace {
 	constexpr int c_CorrectionTimeoutS = 60; //!< How long correcting the other machine can wait on it for its input or for an answer before it is given up on.
 	constexpr char c_DigestBlob = 'D'; //!< What the host's digest of its objects, for the other machine to find its differences by, starts with.
 	constexpr char c_ObjectsBlob = 'O'; //!< What the host's copies of the objects that the other machine asked for start with.
-	constexpr int c_TerrainTileSize = 64; //!< How wide and tall the tiles are that the terrain is compared and copied in, in pixels.
+	constexpr int c_TileSize = 64; //!< How wide and tall the tiles are that the terrain and the fog are compared and copied in, in pixels of each.
 	constexpr long long c_ObjectCorrectionHoldUpdates = 90; //!< How many simulation updates the machines have to keep matching for after objects were recreated, for the next correction to be tried that way too. Sooner than that, what is off isn't something that recreating objects gets at.
-	constexpr size_t c_MaxWantedSize = 800; //!< How long the other machine's answer about which objects it wants can get, in bytes, since it has to fit in a message. It takes a byte for every four objects and terrain tiles there are.
+	constexpr size_t c_MaxWantedSize = 800; //!< How long the other machine's answer about which objects it wants can get, in bytes, since it has to fit in a message. It takes a byte for every four objects and tiles there are.
 	constexpr char c_ReloadBlob = 'L'; //!< What the host's game for both machines to rebuild theirs from starts with.
 
 	int s_Epoch = 0; //!< How many times the machines have been rebuilt from the host's game. Messages say which time they are from, so that ones from before can be told apart.
@@ -257,27 +257,45 @@ namespace {
 		return true;
 	}
 
-	/// Goes through the tiles of the terrain, handing over the rows of each one's material and foreground color pixels.
-	// shortcut: the background color and the unseen layers are left out, since they don't change how the simulation goes. Add them if a difference in them shows.
+	/// Gets the bitmap of a team's fog, its unseen layer.
+	/// @return The bitmap, or nullptr if the team has no fog.
+	BITMAP* GetFogBitmap(int team) {
+		const Scene* scene = g_SceneMan.GetScene();
+		const SceneLayer* unseenLayer = scene ? scene->GetUnseenLayer(team) : nullptr;
+		return unseenLayer ? unseenLayer->GetBitmap() : nullptr;
+	}
+
+	/// Goes through the tiles of the terrain and then those of each team's fog, handing over the rows of each one's pixels: the terrain's material and foreground color, and the fog's.
+	// shortcut: the terrain's background color is left out, since it doesn't change how the simulation goes. Add it if a difference in it shows.
 	template <typename RowFunction>
-	void ForEachTerrainTile(RowFunction&& onRow) {
-		SLTerrain* terrain = g_SceneMan.GetTerrain();
+	void ForEachTile(RowFunction&& onRow) {
 		uint32_t tile = 0;
-		for (int tileY = 0; tileY < terrain->GetMaterialBitmap()->h; tileY += c_TerrainTileSize) {
-			for (int tileX = 0; tileX < terrain->GetMaterialBitmap()->w; tileX += c_TerrainTileSize, ++tile) {
-				for (BITMAP* bitmap: {terrain->GetMaterialBitmap(), terrain->GetFGColorBitmap()}) {
-					for (int y = tileY; y < std::min(tileY + c_TerrainTileSize, bitmap->h); ++y) {
-						onRow(tile, bitmap->line[y] + tileX, static_cast<size_t>(std::min(c_TerrainTileSize, bitmap->w - tileX)));
+		// Numbers on the tiles of bitmaps of one size, each tile with its rows of all of them.
+		auto forEachTileOf = [&tile, &onRow](std::initializer_list<BITMAP*> bitmaps) {
+			BITMAP* first = *bitmaps.begin();
+			for (int tileY = 0; tileY < first->h; tileY += c_TileSize) {
+				for (int tileX = 0; tileX < first->w; tileX += c_TileSize, ++tile) {
+					for (BITMAP* bitmap: bitmaps) {
+						for (int y = tileY; y < std::min(tileY + c_TileSize, bitmap->h); ++y) {
+							onRow(tile, bitmap->line[y] + tileX, static_cast<size_t>(std::min(c_TileSize, bitmap->w - tileX)));
+						}
 					}
 				}
+			}
+		};
+		SLTerrain* terrain = g_SceneMan.GetTerrain();
+		forEachTileOf({terrain->GetMaterialBitmap(), terrain->GetFGColorBitmap()});
+		for (int team = Activity::TeamOne; team < Activity::MaxTeamCount; ++team) {
+			if (BITMAP* fog = GetFogBitmap(team)) {
+				forEachTileOf({fog});
 			}
 		}
 	}
 
-	/// Gets a hash of each tile of the terrain.
-	std::vector<uint64_t> GetTerrainTileHashes() {
+	/// Gets a hash of each tile of the terrain and of the fog.
+	std::vector<uint64_t> GetTileHashes() {
 		std::vector<StateHasher> hashers;
-		ForEachTerrainTile([&hashers](uint32_t tile, unsigned char* row, size_t size) {
+		ForEachTile([&hashers](uint32_t tile, unsigned char* row, size_t size) {
 			hashers.resize(tile + 1);
 			hashers[tile].AddBytes(row, size);
 		});
@@ -313,6 +331,15 @@ namespace {
 			parts->Actors = g_MovableMan.GetActorDumpValues();
 		}
 		hasher.Add(nextRandomNumber);
+		// The fog decides where the AI of the players' actors goes. Without Fog of War there is none, and the hash is as it was.
+		// shortcut: all of the fog is hashed every update, a byte at a time, about 1 ms on the biggest stock scene with two teams' fog on an M1-class Mac. Hash it a word at a time if that shows.
+		for (int team = Activity::TeamOne; team < Activity::MaxTeamCount; ++team) {
+			if (const BITMAP* fog = GetFogBitmap(team)) {
+				for (int y = 0; y < fog->h; ++y) {
+					hasher.AddBytes(fog->line[y], static_cast<size_t>(fog->w));
+				}
+			}
+		}
 		return hasher.GetHash();
 	}
 
@@ -963,12 +990,23 @@ void NetLockstep::BeginSimUpdate() {
 		s_NewFrame = false;
 	}
 	if (s_Epoch == 0 && s_SimUpdate == s_ForcedDesyncUpdate) {
-		// Using up a random number is enough to send this machine's simulation its own way. Hurting every actor a little makes for objects that are off as well, so that the correction has to recreate all of them, brains and the players' own actors included, as it did when testers' games crashed after one.
-		RandomNum();
-		for (int team = Activity::TeamOne; team < Activity::MaxTeamCount; ++team) {
-			for (Actor* actor: *g_MovableMan.GetTeamRoster(team)) {
-				if (actor->GetHealth() > 1.0F) {
-					actor->SetHealth(actor->GetHealth() - 1.0F);
+		// Only once, in the first game that gets there, as with the forced rebuild.
+		s_ForcedDesyncUpdate = -1;
+		if (g_SceneMan.AnythingUnseen(Activity::TeamTwo)) {
+			// With fog, a box of it changed on this machine alone is the only difference, for the state hash to find and the correction to mend. It is revealed, or made unseen again where an activity revealed it already.
+			if (g_SceneMan.IsUnseen(0, 0, Activity::TeamTwo)) {
+				g_SceneMan.RevealUnseenBox(0, 0, 64, 64, Activity::TeamTwo);
+			} else {
+				g_SceneMan.RestoreUnseenBox(0, 0, 64, 64, Activity::TeamTwo);
+			}
+		} else {
+			// Using up a random number is enough to send this machine's simulation its own way. Hurting every actor a little makes for objects that are off as well, so that the correction has to recreate all of them, brains and the players' own actors included, as it did when testers' games crashed after one.
+			RandomNum();
+			for (int team = Activity::TeamOne; team < Activity::MaxTeamCount; ++team) {
+				for (Actor* actor: *g_MovableMan.GetTeamRoster(team)) {
+					if (actor->GetHealth() > 1.0F) {
+						actor->SetHealth(actor->GetHealth() - 1.0F);
+					}
 				}
 			}
 		}
@@ -2063,7 +2101,7 @@ bool NetLockstep::CorrectOtherMachine() {
 		AppendValue(digestBlob, s_SimUpdate);
 		AppendValue(digestBlob, static_cast<uint32_t>(digest.size()));
 		digestBlob += digest;
-		std::vector<uint64_t> tileHashes = GetTerrainTileHashes();
+		std::vector<uint64_t> tileHashes = GetTileHashes();
 		for (uint64_t tileHash: tileHashes) {
 			AppendValue(digestBlob, tileHash);
 		}
@@ -2078,7 +2116,7 @@ bool NetLockstep::CorrectOtherMachine() {
 					wanted.push_back((bits >> bit) & 1);
 				}
 			}
-			// The terrain tiles come before the objects in what the other machine wants. Those are the same bytes on both ends, so this machine's own stay as they are.
+			// The tiles come before the objects in what the other machine wants. Those are the same bytes on both ends, so this machine's own stay as they are.
 			wanted.resize(std::max(wanted.size(), tileHashes.size()), false);
 			std::vector<bool> wantedObjects(wanted.begin() + static_cast<std::ptrdiff_t>(tileHashes.size()), wanted.end());
 			// Before they get recreated, which changes them.
@@ -2087,7 +2125,7 @@ bool NetLockstep::CorrectOtherMachine() {
 			g_MovableMan.WriteSyncObjects(wantedObjects, objects);
 			std::string tiles;
 			uint32_t lastTile = UINT32_MAX;
-			ForEachTerrainTile([&](uint32_t tile, unsigned char* row, size_t size) {
+			ForEachTile([&](uint32_t tile, unsigned char* row, size_t size) {
 				if (wanted[tile]) {
 					if (tile != lastTile) {
 						AppendValue(tiles, tile);
@@ -2228,11 +2266,13 @@ bool NetLockstep::UseReceivedBlob() {
 		if (readable) {
 			// The tiles go first, since the host knows how many of those there are, and so where the objects start.
 			blob.remove_prefix(digestSize);
-			for (uint64_t ownTileHash: GetTerrainTileHashes()) {
+			for (uint64_t ownTileHash: GetTileHashes()) {
 				uint64_t hostTileHash = 0;
 				readable = readable && TakeValue(blob, hostTileHash);
 				wanted.push_back(hostTileHash != ownTileHash);
 			}
+			// Fog that only one machine has would put the tiles after it out of step, so both have to have as many.
+			readable = readable && blob.empty();
 			wanted.insert(wanted.end(), wantedObjects.begin(), wantedObjects.end());
 		}
 		s_ReceivedBlob.clear();
@@ -2273,7 +2313,7 @@ bool NetLockstep::UseReceivedBlob() {
 		MovableObject::SetUniqueIDCounters(uniqueIDCounters);
 		SeedSimRandomGenerators(seed);
 		std::string refusal;
-		matching = g_MovableMan.ApplySyncObjects(s_SyncDigest, blob.substr(0, objectsSize), recreatedCount, removedCount, changedObjects, refusal) && GetStateHash() == hostStateHash;
+		bool applied = g_MovableMan.ApplySyncObjects(s_SyncDigest, blob.substr(0, objectsSize), recreatedCount, removedCount, changedObjects, refusal);
 		// An MO whose copy couldn't be read can be left half read in its place, which the game can't go on with.
 		if (!refusal.empty()) {
 			s_ReceivedBlob.clear();
@@ -2282,11 +2322,11 @@ bool NetLockstep::UseReceivedBlob() {
 			EndGame("The host sent an object that couldn't be read.");
 			return true;
 		}
-		// What is left are the terrain tiles that this machine asked for, each as its number and then its pixels.
+		// What is left are the tiles that this machine asked for, each as its number and then its pixels.
 		blob.remove_prefix(objectsSize);
 		uint32_t hostTile = 0;
 		bool moreTiles = TakeValue(blob, hostTile);
-		ForEachTerrainTile([&](uint32_t tile, unsigned char* row, size_t size) {
+		ForEachTile([&](uint32_t tile, unsigned char* row, size_t size) {
 			while (moreTiles && hostTile < tile) {
 				// That was all of that tile, so the number of the next one follows.
 				++tileCount;
@@ -2298,6 +2338,8 @@ bool NetLockstep::UseReceivedBlob() {
 			}
 		});
 		tileCount += moreTiles;
+		// The state hash takes in the fog, which is only the host's once its tiles are copied.
+		matching = applied && GetStateHash() == hostStateHash;
 	}
 	s_ReceivedBlob.clear();
 	s_VerdictBlobID = s_LastBlobID;
@@ -2307,7 +2349,7 @@ bool NetLockstep::UseReceivedBlob() {
 		s_CorrectionIsWanted = false;
 		ForgetStateHashes();
 		DeterminismCheck("Lockstep correction", s_LastBlobID);
-		s_Log << std::format("Lockstep: recreated {} objects from the host's, removed {} and copied {} terrain tiles at update {}: {}.", recreatedCount, removedCount, tileCount, s_SimUpdate, changedObjects) << std::endl;
+		s_Log << std::format("Lockstep: recreated {} objects from the host's, removed {} and copied {} tiles of terrain and fog at update {}: {}.", recreatedCount, removedCount, tileCount, s_SimUpdate, changedObjects) << std::endl;
 	} else {
 		s_Log << std::format("Lockstep: recreating {} objects from the host's and removing {} at update {} didn't get the games matching: {}.", recreatedCount, removedCount, s_SimUpdate, changedObjects) << std::endl;
 	}

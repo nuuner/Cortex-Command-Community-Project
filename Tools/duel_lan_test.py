@@ -7,6 +7,7 @@ Pass --online list|code|relay to play through a local lobby server instead of th
 Pass --server-delay-ms 50 with --online to have the lobby server 50 ms further away each way, through a proxy.
 Pass --chat to have the players send chat lines in the first match, one while it runs with a key held and one while it is paused.
 Pass --force-resync 600 to have the host rebuild both games in the first match, through the relay with --online relay.
+Pass --fog --force-desync 300 to give both teams fog, and have the joiner change a box of its own alone, for the two to find and correct in the first match.
 Set CCCP_NET_TEST_LOAD_DELAY_S=15 to have both games take 15 s longer to load the first match.
 """
 
@@ -207,6 +208,19 @@ function Duel:StartActivity(isNewGame)
 end
 """
 
+# Fog of War for both teams, made at the start the way activities with it make it. Duel makes none of its own.
+FOG_PROBE = """
+local startWithoutFog = Duel.StartActivity
+function Duel:StartActivity(isNewGame)
+    startWithoutFog(self, isNewGame)
+    if isNewGame then
+        for team = Activity.TEAM_1, Activity.TEAM_2 do
+            SceneMan:MakeAllUnseen(Vector(4, 4), team)
+        end
+    end
+end
+"""
+
 # The host types a line with what the game has to clean out of it, while holding a key: a tab, a letter that isn't ASCII, and more than 80 characters.
 CHAT_TEXT = "a\tb\u010d " + "x" * 100
 CHAT_EXPECTED = "ab " + "x" * 77
@@ -263,7 +277,7 @@ def lan_checks(run):
     return checks
 
 
-def stage(root, run, script):
+def stage(root, run, script, fog=False):
     # Only the probe's Lua file is private. Assets are shared read-only.
     original = root / "Data"
     dest = run / "Data"
@@ -273,7 +287,7 @@ def stage(root, run, script):
             if path.name != part:
                 (dest / path.name).symlink_to(path, target_is_directory=path.is_dir())
         original, dest = original / part, dest / part
-    dest.write_text(original.read_text() + PROBE)
+    dest.write_text(original.read_text() + PROBE + (FOG_PROBE if fog else ""))
 
     (run / "Userdata").mkdir()
     settings = run / "Userdata/Settings.ini"
@@ -297,7 +311,7 @@ def stage(root, run, script):
     (run / "steps").write_text(script, encoding="utf-8")
 
 
-def verify(run, role, long_agreement=False, online=None, force_resync=None, chat=False):
+def verify(run, role, long_agreement=False, online=None, force_resync=None, chat=False, force_desync=None, fog=False):
     log = (run / "process.log").read_text(errors="replace")
     checks = lan_checks(run)
     # Loading sends nothing by itself, and home routers can forget a connection that goes quiet. CCCP_NET_TEST_LOAD_DELAY_S makes the first load long.
@@ -318,8 +332,16 @@ def verify(run, role, long_agreement=False, online=None, force_resync=None, chat
     hashes = re.findall(r"ran (\d+) updates, (\d+) state hashes matched", log)
     assert len(hashes) == 3 and all(int(count) > 0 for _, count in hashes), hashes
     corrections = re.findall(r"set to the host's (\d+) times, and the machines were rebuilt from the host's game (\d+) times\.", log)
-    # A forced rebuild happens in the first match only.
-    assert "DESYNCED" not in log and corrections == [("0", "1" if force_resync else "0"), ("0", "0"), ("0", "0")], corrections
+    if force_desync:
+        # The joiner's forced difference is found, and the one correction that follows mends it for the rest of the match.
+        assert log.count("Lockstep: DESYNC!") == 1, (role, "desyncs found", re.findall(r"Lockstep: DESYNC!.*", log))
+        if fog and role == "join":
+            # With fog, the difference is in the fog alone, which only copying tiles of it mends.
+            copied = re.findall(r"removed \d+ and copied (\d+) tiles of terrain and fog", log)
+            assert copied and int(copied[0]) > 0, (role, "tiles copied", copied)
+    # A forced rebuild or desync happens in the first match only.
+    first = ("1" if force_desync else "0", "1" if force_resync else "0")
+    assert "DESYNCED" not in log and corrections == [first, ("0", "0"), ("0", "0")], corrections
     assert log.count("starting a game from the menus") == 3
     # What players send in when something goes wrong: every game of the session, with how it was set up and how it ended.
     sent_log = (run / ("LogMultiplayerHost.txt" if role == "host" else "LogMultiplayerJoiner.txt")).read_text(encoding="utf-8", errors="replace")
@@ -487,7 +509,7 @@ def intrude(output, server_address, stop, result):
                 pass
 
 
-def test(exe, output, long_agreement=False, online=None, force_resync=None, server_delay_ms=0, chat=False):
+def test(exe, output, long_agreement=False, online=None, force_resync=None, server_delay_ms=0, chat=False, force_desync=None, fog=False):
     root = Path.cwd()
     processes = []
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as discovery:
@@ -510,7 +532,7 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None, serv
                 script = slack
             run = output / role
             run.mkdir()
-            stage(root, run, script)
+            stage(root, run, script, fog)
             # "-" keeps the LAN games off the public lobby server.
             env = dict(os.environ, CCCP_UI_SCRIPT=str(run / "steps"), CCCP_NET_NAME="Test" + role, CCCP_LOBBY_SERVER="-",
                        SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT="0xFFFF/0xFFFF",
@@ -524,8 +546,9 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None, serv
             if long_agreement:
                 env["CCCP_NET_AGREEMENT_PAD"] = "3000"
             resync = ["-net-force-resync", str(force_resync)] if force_resync and role == "host" else []
+            desync = ["-net-force-desync", str(force_desync)] if force_desync and role == "join" else []
             with (run / "process.log").open("w") as log:
-                processes.append(subprocess.Popen([exe, *MACOS_ARGS, *resync], cwd=run, env=env, stdout=log, stderr=subprocess.STDOUT))
+                processes.append(subprocess.Popen([exe, *MACOS_ARGS, *resync, *desync], cwd=run, env=env, stdout=log, stderr=subprocess.STDOUT))
         deadline = time.monotonic() + 200
 
         def wait_for(flag):
@@ -550,7 +573,7 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None, serv
             if proc.wait(timeout=max(1, deadline - time.monotonic())):
                 raise RuntimeError("Game exited with an error")
         for role in ("host", "join"):
-            verify(output / role, role, long_agreement, online, force_resync, chat)
+            verify(output / role, role, long_agreement, online, force_resync, chat, force_desync, fog)
         if online:
             # Rematches come back under the code that the first registration got.
             registrations = (output / "lobby_server.log").read_text().count("new game from")
@@ -580,6 +603,9 @@ if __name__ == "__main__":
     parser.add_argument("--chat", action="store_true", help="have both players send a chat line in the first match, one of them while the game is paused")
     parser.add_argument("--force-resync", type=int, metavar="UPDATE",
                         help="have the host rebuild both games from its own at this sim update of the first match, as it does when the joiner can't be corrected with less")
+    parser.add_argument("--force-desync", type=int, metavar="UPDATE",
+                        help="have the joiner throw its game off at this sim update of the first match, for the two to find out and correct; with --fog only its fog")
+    parser.add_argument("--fog", action="store_true", help="give both teams Fog of War in every match")
     parser.add_argument("--server-delay-ms", type=int, default=0, metavar="MS",
                         help="with --online, delay what goes to and comes from the lobby server by this much each way")
     args = parser.parse_args()
@@ -588,4 +614,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as scratch:
         output = (args.output or Path(scratch)).resolve()
         output.mkdir(parents=True, exist_ok=True)
-        test(args.exe.resolve(), output, args.long_agreement, args.online, args.force_resync, args.server_delay_ms, args.chat)
+        test(args.exe.resolve(), output, args.long_agreement, args.online, args.force_resync, args.server_delay_ms, args.chat, args.force_desync, args.fog)

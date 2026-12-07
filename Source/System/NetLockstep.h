@@ -83,7 +83,7 @@ namespace RTE {
 		/// @param simUpdate The simulation update to do it at.
 		static void SetForcedResyncUpdate(long long simUpdate) { s_ForcedResyncUpdate = simUpdate; }
 
-		/// Sets this machine to throw its simulation off at a simulation update, so that the machines stop matching. This is for testing what happens then.
+		/// Sets this machine to throw its simulation off at a simulation update, once, so that the machines stop matching. With fog, only the second team's fog is thrown off. This is for testing what happens then.
 		/// @param simUpdate The simulation update to do it at.
 		static void SetForcedDesyncUpdate(long long simUpdate) { s_ForcedDesyncUpdate = simUpdate; }
 
