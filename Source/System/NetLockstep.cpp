@@ -663,15 +663,16 @@ void NetLockstep::Connect() {
 }
 
 std::string NetLockstep::GetStatusText() {
+	const char* routeText = s_Relayed ? ", relay" : ", peer-to-peer";
 	if (s_PingSamplesMS.empty()) {
-		return std::format("Input delay {:.0f} ms", static_cast<double>(s_InputDelay) * g_TimerMan.GetDeltaTimeMS());
+		return std::format("Input delay {:.0f} ms{}", static_cast<double>(s_InputDelay) * g_TimerMan.GetDeltaTimeMS(), routeText);
 	}
 	// Each machine only reads what has arrived once per update, which adds an update to the measurements on average that isn't the connection's doing.
 	double averagePingMS = 0.0;
 	for (double pingSampleMS: s_PingSamplesMS) {
 		averagePingMS += pingSampleMS / static_cast<double>(s_PingSamplesMS.size());
 	}
-	return std::format("Ping {:.0f} ms, input delay {:.0f} ms", std::max(0.0, averagePingMS - g_TimerMan.GetDeltaTimeMS()), static_cast<double>(s_InputDelay) * g_TimerMan.GetDeltaTimeMS());
+	return std::format("Ping {:.0f} ms, input delay {:.0f} ms{}", std::max(0.0, averagePingMS - g_TimerMan.GetDeltaTimeMS()), static_cast<double>(s_InputDelay) * g_TimerMan.GetDeltaTimeMS(), routeText);
 }
 
 bool NetLockstep::CaptureLocalInput(const SDL_Event& inputEvent) {
