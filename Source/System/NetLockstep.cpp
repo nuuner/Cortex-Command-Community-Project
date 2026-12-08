@@ -140,7 +140,7 @@ namespace {
 	constexpr size_t c_MaxEvidenceSize = 2 * 1024 * 1024; //!< How much of the log is kept for the evidence of a desync at most, in bytes.
 	constexpr std::chrono::seconds c_EvidenceInputSpan(30); //!< How far back before a desync the timing and input lines in its evidence go.
 	constexpr std::chrono::seconds c_EvidenceCaptureTime(60); //!< How long the log is kept for the evidence of a desync at most, when its correction takes longer.
-	constexpr std::chrono::milliseconds c_EvidencePieceInterval(200); //!< How long there is between the pieces of evidence sent, which makes 5 a second.
+	constexpr std::chrono::milliseconds c_EvidencePieceInterval(200); //!< How long there is between the pieces of evidence that this machine sends, for all of its desyncs together, which makes 5 a second.
 	constexpr std::chrono::seconds c_EvidenceResendDelay(60); //!< How long after the pieces of evidence were sent they are all sent again, so that a short outage doesn't lose both.
 	constexpr int c_EvidenceLookupWaitS = 600; //!< How long sending the evidence waits for the lobby server's address to be found, in seconds.
 	constexpr const char* c_EvidenceLeftOutLine = "Lockstep: the rest of this desync's log was left out.\n"; //!< What the evidence of a desync ends with when some of it was left out for its size.
@@ -468,6 +468,12 @@ namespace {
 	// Both are logged before the match's reports start over, so they are kept apart from the rest.
 	std::string s_EvidenceHeader; //!< This game's "=== Lockstep:" line, which the evidence starts with so that it reads as a game of the log.
 	std::string s_EvidenceSetup; //!< How the game was set up in the lobby, as logged, which the evidence has next. Empty for a game started from the command line.
+	/// When the next piece of evidence can be sent, which the threads that send the evidence of different desyncs share so that together they keep to c_EvidencePieceInterval. Each has a share of its own, so a game that quits first leaves it nothing freed.
+	struct EvidencePacer {
+		std::mutex Mutex; //!< Held by a thread from waiting for its turn until it has sent, so the pieces go one at a time.
+		Clock::time_point NextSendAt;
+	};
+	std::shared_ptr<EvidencePacer> s_EvidencePacer = std::make_shared<EvidencePacer>(); //!< Taken by each thread that sends evidence as it starts.
 
 	/// Takes a finished line of the log, without its time, for the evidence of a desync.
 	void OnLogLine(std::string_view line) {
@@ -551,14 +557,14 @@ namespace {
 	}
 
 	/// Sends the evidence of a desync to the lobby server, from a thread of its own that has its own copy of everything it goes by, so that nothing waits for it and a game that quits first leaves it nothing freed.
-	/// The thread packs the evidence, waits for the server's address if the look-up hasn't found it yet, and sends all of the pieces at 5 a second, from a socket of its own, then all of them again a minute later. Whatever is unsent when the game closes is lost.
+	/// The thread packs the evidence, waits for the server's address if the look-up hasn't found it yet, and sends all of the pieces from a socket of its own, then all of them again a minute later. It takes turns with the threads of other desyncs, so that this machine sends 5 pieces a second at most. Whatever is unsent when the game closes is lost.
 	/// @param text The evidence.
 	/// @param number Which desync of the match it is, from 1.
 	void SendEvidence(std::string text, int number) {
 		// Test only: a line of this many letters, which don't compress much, to make the evidence take many pieces.
 		static const char* s_TestPad = std::getenv("CCCP_NET_EVIDENCE_PAD");
 		long long padSize = s_TestPad ? std::clamp(std::atoll(s_TestPad), 0LL, 4000000LL) : 0;
-		std::thread([text = std::move(text), number, padSize, lookup = s_Report.Lookup, matchID = s_MatchID, player = NetLockstep::GetLocalPlayer() + 1]() mutable {
+		std::thread([text = std::move(text), number, padSize, lookup = s_Report.Lookup, pacer = s_EvidencePacer, matchID = s_MatchID, player = NetLockstep::GetLocalPlayer() + 1]() mutable {
 			if (padSize > 0) {
 				std::minstd_rand letters;
 				for (long long i = 0; i < padSize; ++i) {
@@ -582,8 +588,11 @@ namespace {
 				}
 				for (size_t part = 0; part < pieces.size(); ++part) {
 					std::string datagram = std::format("CCO1 desync\nv=1\nmatch={:016x}\nplayer={}\nn={}\npart={}\nparts={}\ndata={}", matchID, player, number, part + 1, pieces.size(), pieces[part]);
+					// One piece at a time for the whole machine, each one at least the interval after the last one actually went.
+					std::lock_guard<std::mutex> lock(pacer->Mutex);
+					std::this_thread::sleep_until(pacer->NextSendAt);
 					sendto(evidenceSocket, datagram.data(), datagram.size(), 0, reinterpret_cast<const sockaddr*>(&*address), sizeof(sockaddr_in));
-					std::this_thread::sleep_for(c_EvidencePieceInterval);
+					pacer->NextSendAt = Clock::now() + c_EvidencePieceInterval;
 				}
 			}
 			NetSocket::Close(evidenceSocket);
