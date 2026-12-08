@@ -86,7 +86,8 @@ def write_random_input(path, seed, updates):
 
 def run_game(exe, scenario_args, checker_args, headless, settings, timeout):
     """Runs the game through one scenario. Returns whether it finished properly, and what it reported if not."""
-    args = [exe, *scenario_args, *checker_args]
+    # No test run reports match stats to the public lobby server.
+    args = [exe, *scenario_args, *checker_args, "-net-no-stats"]
     if headless:
         args.append("-headless")
     # This is where the game looks for its settings file, when set.

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <optional>
@@ -94,6 +95,9 @@ namespace RTE {
 		/// Sets the host to put an attack into what it sends the other machine when it corrects it, as a modified game could. This is for testing that the other machine stops it.
 		/// @param kind Which attack: rebuild-class-name, copy-script-path, copy-include, copy-script-not-lua, copy-script-value or copy-huge-rotation.
 		static void SetAttack(const std::string& kind) { s_Attack = kind; }
+
+		/// Keeps this machine from reporting its matches' numbers to the lobby server, which test runs do so as not to report to the public one.
+		static void SetStatsDisabled() { s_StatsDisabled = true; }
 
 		/// Makes the connection that was asked for with SetHostPort or SetJoinAddress, if any. This doesn't return until the other machine is there.
 		static void Connect();
@@ -197,7 +201,8 @@ namespace RTE {
 		/// Hands over a connection to the other machine that was made in the menus, for playing the game that is about to start over. A keep-alive goes over it from here until the game is loaded.
 		/// @param connectedSocket The UDP socket that is connected to the other machine. This closes it when done with it.
 		/// @param localPlayer Which player this machine is, with the host being the first.
-		static void StartWhenGameStarts(int connectedSocket, int localPlayer);
+		/// @param matchID The number that the host picked for the match, which both machines report it by.
+		static void StartWhenGameStarts(int connectedSocket, int localPlayer, uint64_t matchID);
 
 		/// Sets whether the connection handed over for the game that is about to start goes through the game server's relay, which the log tells.
 		/// @param relayed Whether it does.
@@ -219,7 +224,8 @@ namespace RTE {
 
 		/// Ends the game for a reason that the player is told: by going back to the menus if it was set up there, and by quitting otherwise.
 		/// @param reason The reason.
-		static void EndGame(const std::string& reason);
+		/// @param end How the match ended, for the report to the lobby server: finished (played out), left (a player ended it or left), lost (the connection) or desync (the machines couldn't be got matching again).
+		static void EndGame(const std::string& reason, const char* end = "finished");
 
 		/// Sets what the other machine's player is called, for telling this machine's player about them.
 		static void SetPeerName(const std::string& name);
@@ -268,6 +274,7 @@ namespace RTE {
 		static long long s_ForcedDesyncUpdate; //!< The simulation update at which this machine throws its simulation off for testing, or -1.
 		static long long s_ForcedFogDesyncUpdate; //!< The simulation update at which this machine changes some of the second team's fog for testing, or -1.
 		static std::string s_Attack; //!< The attack the host puts into its corrections for testing, or empty.
+		static bool s_StatsDisabled; //!< Whether this machine's matches go unreported to the lobby server.
 		static std::string s_LastGameEnding; //!< Why the last game that was set up in the menus ended.
 
 		/// Gets whether what this machine sends is held back at all, for the artificial latency, jitter, spike or bandwidth.
@@ -296,6 +303,10 @@ namespace RTE {
 		/// Sends the other machine everything it may still be missing: the input it hasn't confirmed having, how far this machine has its input, and the latest state hashes.
 		/// @param extraLines Lines that only get sent this once, since nothing depends on them getting there.
 		static void SendState(const std::string& extraLines = "");
+
+		/// Sends the lobby server this machine's numbers about the match so far, if reports are on and its address was found. Nothing is waited for.
+		/// @param isFinal Whether this is the last report, at the end of the match.
+		static void SendReport(bool isFinal);
 
 		/// Sends a message to the other machine, after the artificial latency and loss if there are any.
 		/// @param text The message.

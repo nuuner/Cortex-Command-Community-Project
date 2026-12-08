@@ -27,14 +27,18 @@
 #include "NetLobby.h"
 #include "UInputMan.h"
 #include "RTETools.h"
+#include "SecurityCheck.h"
+#include "SettingsMan.h"
 #include "System.h"
 #include "RebuildPacket.h"
 #include "SceneLayer.h"
 #include "Base64/base64.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -46,7 +50,9 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <mutex>
+#include <numeric>
 #include <optional>
 #include <random>
 #include <set>
@@ -81,6 +87,7 @@ long long NetLockstep::s_ForcedResyncUpdate = -1;
 long long NetLockstep::s_ForcedDesyncUpdate = -1;
 long long NetLockstep::s_ForcedFogDesyncUpdate = -1;
 std::string NetLockstep::s_Attack;
+bool NetLockstep::s_StatsDisabled = false;
 
 namespace {
 	using Clock = std::chrono::steady_clock;
@@ -240,6 +247,49 @@ namespace {
 	std::thread s_KeepAliveThread; //!< Tells the other machine that this one is still there while it does something long that sends nothing, such as loading.
 	std::atomic<bool> s_KeepAliveRunning = false; //!< Whether the keep-alive thread is to keep going.
 	std::mt19937_64 s_LocalRandom{std::random_device{}()}; //!< Random numbers for what has nothing to do with the simulation: how long the artificial jitter holds a message, and new seeds for the simulation's random numbers.
+
+	uint64_t s_MatchID = 0; //!< The number that the host picked for the match, which both machines report it to the lobby server by.
+	/// Where the reports about the match go, which a thread looks up so that the game doesn't wait for it, as the lobby does. The thread has a share of its own, so a game that quits first leaves it nothing freed to write to.
+	struct StatsLookup {
+		std::mutex Mutex;
+		std::optional<sockaddr_in> Address; //!< Set once the look-up has found it.
+	};
+	/// What the reports to the lobby server about the match go by, besides what the game keeps for itself. All of it is for the whole match so far, so that the last report tells all of it.
+	struct MatchReport {
+		std::shared_ptr<StatsLookup> Lookup; //!< Where the reports go, or nothing when they are off.
+		int Sent = 0; //!< How many reports there have been, which the next one is numbered after.
+		Clock::time_point NextAt; //!< When the next report is due, besides the one at the end.
+		const char* End = nullptr; //!< How the match ended, once EndGame said. One that ends without, as when the program is closed, was left.
+		long long Updates = 0; //!< How many simulation updates have begun, counted on through rebuilds, which count s_SimUpdate over.
+		long long LargestDelay = 0; //!< The longest the input delay has been, in simulation updates.
+		long long Desyncs = 0; //!< How many times the machines were found to have stopped matching.
+		long long Repairs = 0; //!< How many times they were got matching again.
+		long long RepairBytes = 0; //!< How much the host sent to get them matching, or this machine got from it, in bytes.
+		std::array<long long, 1000> PingsByMS{}; //!< How many ping measurements took each whole number of milliseconds.
+		double WorstPingMS = 0.0;
+		std::array<long long, 1000> FramesByMS{}; //!< How many frames took this machine each whole number of milliseconds, apart from waiting for the other one. The last counts those of a second or more.
+		double WorstFrameMS = 0.0;
+	};
+	MatchReport s_Report; //!< About the match being played, started over with each.
+
+	/// Counts a time by the whole millisecond, the last count taking all that are longer.
+	void CountMS(std::array<long long, 1000>& countsByMS, double ms) {
+		++countsByMS[static_cast<size_t>(std::clamp(std::llround(ms), 0LL, 999LL))];
+	}
+
+	/// Gets the typical one of the times counted: the middle one, or the higher of the two in the middle, as the ping that the input delay goes by.
+	/// @return The time in milliseconds, or 0 when none were counted.
+	long long GetTypicalMS(const std::array<long long, 1000>& countsByMS) {
+		long long total = std::accumulate(countsByMS.begin(), countsByMS.end(), 0LL);
+		long long counted = 0;
+		for (size_t ms = 0; ms < countsByMS.size(); ++ms) {
+			counted += countsByMS[ms];
+			if (counted > total / 2) {
+				return static_cast<long long>(ms);
+			}
+		}
+		return 0;
+	}
 
 	/// Adds a value to the end of something to send, as its bytes.
 	template <typename ValueType>
@@ -734,7 +784,10 @@ void NetLockstep::Connect() {
 		if (connect(s_Socket, reinterpret_cast<sockaddr*>(&joinerAddress), joinerAddressSize) != 0) {
 			FailSetup("Failed to connect back to the other player!");
 		}
-		SendNow("welcome");
+		// Not from the simulation's random numbers, which both machines have to keep the same.
+		std::random_device device;
+		s_MatchID = std::uniform_int_distribution<uint64_t>()(device);
+		SendNow(std::format("welcome {:016x}", s_MatchID));
 	} else {
 		size_t portStart = s_JoinAddress.rfind(':');
 		if (portStart == std::string::npos) {
@@ -759,7 +812,12 @@ void NetLockstep::Connect() {
 			SendNow("hello");
 			if (NetSocket::WaitToReceive(s_Socket, 200)) {
 				int received = NetSocket::ReceiveNow(s_Socket, buffer, sizeof(buffer));
-				welcomed = received > 0 && std::string_view(buffer, static_cast<size_t>(received)) == "welcome";
+				std::string_view welcome(buffer, static_cast<size_t>(std::max(received, 0)));
+				welcomed = welcome.starts_with("welcome");
+				// The match's number follows. One from a host that sent none is 0.
+				if (welcomed && welcome.size() > 8) {
+					std::from_chars(welcome.data() + 8, welcome.data() + welcome.size(), s_MatchID, 16);
+				}
 			}
 		}
 	}
@@ -974,6 +1032,12 @@ double NetLockstep::GetLastUpdateWaitSeconds() {
 }
 
 double NetLockstep::TakeWaitedSeconds() {
+	if (IsPlaying()) {
+		// This machine's own time over the frame, since the waits for the other one's input are reported apart.
+		double frameMS = std::max(0.0, std::chrono::duration<double, std::milli>(Clock::now() - s_WaitedLastTaken).count() - s_WaitedSinceTakenS * 1000.0);
+		CountMS(s_Report.FramesByMS, frameMS);
+		s_Report.WorstFrameMS = std::max(s_Report.WorstFrameMS, frameMS);
+	}
 	s_WaitedLastTaken = Clock::now();
 	s_NewFrame = true;
 	return std::exchange(s_WaitedSinceTakenS, 0.0);
@@ -986,10 +1050,14 @@ void NetLockstep::BeginSimUpdate() {
 	// The game is loaded, and the updates send from here on.
 	StopKeepAlive();
 	if (s_LeaveIsWanted) {
-		EndGame("You left the game.");
+		EndGame("You left the game.", "left");
 		return;
 	}
 	++s_SimUpdate;
+	++s_Report.Updates;
+	if (Clock::now() >= s_Report.NextAt) {
+		SendReport(false);
+	}
 	s_LastUpdateWaitS = 0.0;
 	if (s_ArtificialHitchMS > 0 && s_SimUpdate % 60 == 0) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(s_ArtificialHitchMS));
@@ -1045,7 +1113,7 @@ void NetLockstep::BeginSimUpdate() {
 			if (!corrected) {
 				s_Log << "Lockstep: failed to get the other player's game matching again, ending at update " << s_SimUpdate << "." << std::endl;
 				s_Desynced = true;
-				EndGame("The two games stopped matching.");
+				EndGame("The two games stopped matching.", "desync");
 				return;
 			}
 			if (s_SimUpdate == 0) {
@@ -1059,6 +1127,7 @@ void NetLockstep::BeginSimUpdate() {
 		return;
 	}
 	std::string extraLines = AdaptInputDelay();
+	s_Report.LargestDelay = std::max(s_Report.LargestDelay, s_InputDelay);
 	if (s_LocalPlayer != 0 && s_CorrectionIsWanted) {
 		// Only the host can do something about the machines not matching, so the other one keeps asking it to.
 		extraLines += std::format("{} r\n", s_SimUpdate);
@@ -1250,7 +1319,7 @@ void NetLockstep::BeginSimUpdate() {
 		s_ResumeAtUpdate = 0;
 	}
 	if (endedBy >= 0) {
-		EndGame((endedBy == s_LocalPlayer ? std::string("You") : StartOfSentence(s_PeerName)) + " ended the game.");
+		EndGame((endedBy == s_LocalPlayer ? std::string("You") : StartOfSentence(s_PeerName)) + " ended the game.", "left");
 		return;
 	}
 	if (s_SimUpdate % 60 == 0) {
@@ -1352,9 +1421,10 @@ bool NetLockstep::KeepWaiting(Clock::time_point waitStart, Clock::time_point& la
 	if (s_PeerIsGone || silentFor > std::chrono::seconds(limitS)) {
 		s_Log << "Lockstep: the other player is gone, ending at update " << s_SimUpdate << "." << std::endl;
 		std::string reason = s_PeerIsGone ? StartOfSentence(s_PeerName) + " left the game." : "Lost the connection to " + s_PeerName + ".";
+		const char* end = s_PeerIsGone ? "left" : "lost";
 		s_PeerIsGone = true;
 		s_WaitText.clear();
-		EndGame(reason);
+		EndGame(reason, end);
 		return false;
 	}
 	// A wait that the player gets to notice says who it is for and how long it can go on for, and the window is kept alive through it.
@@ -1375,7 +1445,7 @@ bool NetLockstep::KeepWaiting(Clock::time_point waitStart, Clock::time_point& la
 		}
 		if (s_LeaveIsWanted) {
 			s_WaitText.clear();
-			EndGame("You left the game.");
+			EndGame("You left the game.", "left");
 			return false;
 		}
 	}
@@ -1519,6 +1589,7 @@ void NetLockstep::Stop() {
 		s_Log << std::format("Lockstep: waited for the other machine's input {:.1f}% of the time, {:.0f} ms over {:.0f} s.", playedS > 0.0 ? 0.1 * s_WaitedMS / playedS : 0.0, s_WaitedMS, playedS) << std::endl;
 	}
 	s_Log << std::format("Lockstep: input delay ended at {} updates, with a ping of about {:.0f} ms. {} of {} datagrams were thrown away.", s_InputDelay, s_PingSamplesMS.empty() ? 0.0 : s_PingSamplesMS.back(), s_LostMessageCount, s_SentMessageCount) << std::endl;
+	SendReport(true);
 	s_LogFile.close();
 	ResetChat();
 	s_Active = false;
@@ -1533,6 +1604,54 @@ void NetLockstep::Stop() {
 		g_UInputMan.GiveBackGamepads();
 		s_ControlSchemesAreTakenOver = false;
 		g_UInputMan.CheckMultiMouseKeyboardEnabled();
+	}
+}
+
+void NetLockstep::SendReport(bool isFinal) {
+	if (!s_Report.Lookup) {
+		return;
+	}
+	++s_Report.Sent;
+	s_Report.NextAt = Clock::now() + std::chrono::seconds(60);
+	std::optional<sockaddr_in> address;
+	{
+		std::lock_guard<std::mutex> lock(s_Report.Lookup->Mutex);
+		address = s_Report.Lookup->Address;
+	}
+	if (!address) {
+		return;
+	}
+	// The lobby server takes printable ASCII only, and as much of it as it lists games with.
+	auto title = [](std::string text) {
+		std::erase_if(text, [](char letter) { return letter < ' ' || letter > '~'; });
+		return text.substr(0, 64);
+	};
+	const Activity* activity = g_ActivityMan.GetActivity();
+	const Scene* scene = g_SceneMan.GetScene();
+	long long sentCount = 0;
+	long long lostCount = 0;
+	{
+		std::lock_guard<std::mutex> lock(s_SendMutex);
+		sentCount = s_SentMessageCount;
+		lostCount = s_LostMessageCount;
+	}
+#ifdef _WIN32
+	const char* system = "win";
+#elif defined(__APPLE__)
+	const char* system = "mac";
+#else
+	const char* system = "linux";
+#endif
+	std::string report = std::format("CCO1 stats\nv=1\nmatch={:016x}\nseq={}\nfinal={}\nver={}\nos={}\nplayer={}\nlink={}\nactivity={}\nscene={}\nplayed_s={}\nupdates={}\nping_typ={}\nping_worst={}\ndelay_now={}\ndelay_max={}\nwaits={}\nwait_ms={}\nframe_typ_ms={}\nframe_worst_ms={}\ndesyncs={}\nrepairs={}\nrepair_bytes={}\nlost={}\nsent={}\nend={}",
+	                                 s_MatchID, s_Report.Sent, isFinal ? 1 : 0, NetLobby::c_SimVersion, system, s_LocalPlayer + 1, s_Relayed ? "relay" : "direct", title(activity ? activity->GetPresetName() : ""), title(scene ? scene->GetPresetName() : ""),
+	                                 s_WaitCountingStart ? std::llround(SecondsSince(*s_WaitCountingStart)) : 0LL, s_Report.Updates, GetTypicalMS(s_Report.PingsByMS), std::llround(s_Report.WorstPingMS), s_InputDelay, s_Report.LargestDelay,
+	                                 s_StalledUpdateCount, std::llround(s_WaitedMS), GetTypicalMS(s_Report.FramesByMS), std::llround(s_Report.WorstFrameMS), s_Report.Desyncs, s_Report.Repairs, s_Report.RepairBytes, lostCount, sentCount,
+	                                 !isFinal ? "running" : s_Report.End ? s_Report.End : "left");
+	// Sent once and forgotten, from a socket of its own: nothing waits for the server, and nothing that goes wrong is of any matter to the game.
+	int reportSocket = NetSocket::OpenUDP();
+	if (reportSocket >= 0) {
+		sendto(reportSocket, report.data(), report.size(), 0, reinterpret_cast<const sockaddr*>(&*address), sizeof(sockaddr_in));
+		NetSocket::Close(reportSocket);
 	}
 }
 
@@ -1567,8 +1686,12 @@ std::string NetLockstep::GetOverlayText() {
 	return "PAUSED BY " + pausedBy + "\n[Esc] Resume        [F10] End the game for both players";
 }
 
-void NetLockstep::EndGame(const std::string& reason) {
+void NetLockstep::EndGame(const std::string& reason, const char* end) {
 	s_Log << "Lockstep: the game ended at update " << s_SimUpdate << ": " << reason << std::endl;
+	// The first ending is the one. A game started from the command line is only stopped, and reported on, once the program quits.
+	if (!s_Report.End) {
+		s_Report.End = end;
+	}
 	if (!s_StartedFromMenus) {
 		System::SetQuit();
 		return;
@@ -1621,11 +1744,12 @@ void NetLockstep::SetUpControlSchemes() {
 	s_ControlSchemesAreTakenOver = true;
 }
 
-void NetLockstep::StartWhenGameStarts(int connectedSocket, int localPlayer) {
+void NetLockstep::StartWhenGameStarts(int connectedSocket, int localPlayer, uint64_t matchID) {
 	// A game still on would otherwise say its goodbye on the new socket, and close that, when the next one starts.
 	Stop();
 	s_PendingSocket = connectedSocket;
 	s_PendingLocalPlayer = localPlayer;
+	s_MatchID = matchID;
 	{
 		// Lockstep is off in the menus, so it can take the socket already, to send the keep-alive on until the game is loaded.
 		std::lock_guard<std::mutex> lock(s_SendMutex);
@@ -1656,6 +1780,8 @@ void NetLockstep::PrepareGameStart() {
 			std::lock_guard<std::mutex> lock(s_SendMutex);
 			s_LargestDatagramSent = 0;
 			s_SplitMessageCount = 0;
+			s_SentMessageCount = 0;
+			s_LostMessageCount = 0;
 		}
 
 		// Whatever is left of a game before this one is forgotten.
@@ -1684,6 +1810,8 @@ void NetLockstep::PrepareGameStart() {
 		s_WaitedMS = 0.0;
 		s_WaitedSinceTakenS = 0.0;
 		s_WaitCountingStart.reset();
+		s_StalledUpdateCount = 0;
+		s_StalledMS = 0.0;
 		s_StallAllowance = 0;
 		s_StallNoticesReceived.clear();
 		s_MatchedHashCount = 0;
@@ -1712,6 +1840,31 @@ void NetLockstep::PrepareGameStart() {
 	// Systems can give less than asked for.
 	s_Log << std::format("Lockstep: the socket keeps {} KB of what is sent and {} KB of what comes in.", NetSocket::Get(s_Socket, SO_SNDBUF) / 1024, NetSocket::Get(s_Socket, SO_RCVBUF) / 1024) << std::endl;
 	s_Log << (s_Relayed ? "Lockstep: playing through the server's relay." : "Lockstep: playing directly.") << std::endl;
+	// The match's reports start over, and go to the lobby server, which a thread looks up so that a name that takes long to look up can't hold the game up.
+	s_Report = {};
+	s_Report.NextAt = Clock::now() + std::chrono::seconds(60);
+	std::string serverAddress = g_SettingsMan.GetLobbyServerAddress();
+	size_t portStart = serverAddress.rfind(':');
+	std::string serverHost = serverAddress.substr(0, portStart);
+	if (!s_StatsDisabled && !SecurityCheck::IsRequested() && !InputRecorder::IsReplaying() && !serverHost.empty() && serverHost != "-") {
+		s_Report.Lookup = std::make_shared<StatsLookup>();
+		// The server's own port, when the setting leaves it out.
+		std::string serverPort = portStart == std::string::npos ? "27650" : serverAddress.substr(portStart + 1);
+		std::thread([lookup = s_Report.Lookup, serverHost, serverPort] {
+			addrinfo hints{};
+			hints.ai_family = AF_INET;
+			hints.ai_socktype = SOCK_DGRAM;
+			addrinfo* found = nullptr;
+			if (getaddrinfo(serverHost.c_str(), serverPort.c_str(), &hints, &found) == 0 && found && found->ai_addrlen >= sizeof(sockaddr_in)) {
+				std::lock_guard<std::mutex> lock(lookup->Mutex);
+				lookup->Address = *reinterpret_cast<const sockaddr_in*>(found->ai_addr);
+			}
+			if (found) {
+				freeaddrinfo(found);
+			}
+		}).detach();
+	}
+	s_Log << (s_Report.Lookup ? "Lockstep: the match's stats are on." : "Lockstep: the match's stats are off.") << std::endl;
 	// Everything that the simulation goes by and that the game doesn't set up itself has to start out the same on both machines.
 	if (s_StartedFromMenus) {
 		g_LuaMan.ResetMatchScripts();
@@ -1839,7 +1992,7 @@ void NetLockstep::HandleDatagram(const std::string& text) {
 	}
 	if (text == "hello") {
 		// The answer to the joiner's hello got lost, so it is still asking.
-		SendNow("welcome");
+		SendNow(std::format("welcome {:016x}", s_MatchID));
 	} else if (text == "bye") {
 		s_PeerIsGone = true;
 	} else if (text.starts_with("L ")) {
@@ -1849,7 +2002,7 @@ void NetLockstep::HandleDatagram(const std::string& text) {
 		}
 	} else if (text.starts_with("S ") || text.starts_with("K ")) {
 		HandleBlobPart(text);
-	} else if (text != "welcome") {
+	} else if (!text.starts_with("welcome")) {
 		HandleMessage(text);
 	}
 }
@@ -1935,6 +2088,8 @@ void NetLockstep::HandleMessage(const std::string& text) {
 			}
 			// A measurement this far off is the other machine having been busy with something like loading, and says nothing about the connection.
 			if (pingMS >= 0.0 && pingMS < 1000.0) {
+				CountMS(s_Report.PingsByMS, pingMS);
+				s_Report.WorstPingMS = std::max(s_Report.WorstPingMS, pingMS);
 				s_PingSamplesMS.push_back(pingMS);
 				if (s_PingSamplesMS.size() > InputDelayRule::c_PingSampleCount) {
 					s_PingSamplesMS.pop_front();
@@ -2187,6 +2342,7 @@ bool NetLockstep::CorrectOtherMachine() {
 
 	if (matching) {
 		++s_PatchCount;
+		++s_Report.Repairs;
 		s_CorrectionIsWanted = false;
 		s_CorrectionUpdate = 0;
 		ForgetStateHashes();
@@ -2254,7 +2410,7 @@ bool NetLockstep::UseReceivedBlob() {
 		s_ReceivedBlob.clear();
 		if (!RebuildGame(packed)) {
 			s_Desynced = true;
-			EndGame("The two games stopped matching.");
+			EndGame("The two games stopped matching.", "desync");
 		} else {
 			s_Log << "Lockstep: rebuilt this game from the host's." << std::endl;
 		}
@@ -2334,7 +2490,7 @@ bool NetLockstep::UseReceivedBlob() {
 			s_ReceivedBlob.clear();
 			s_Log << std::format("Lockstep: recreating objects from the host's at update {}: {}.", s_SimUpdate, changedObjects) << std::endl;
 			s_Desynced = true;
-			EndGame("The host sent an object that couldn't be read.");
+			EndGame("The host sent an object that couldn't be read.", "desync");
 			return true;
 		}
 		// What is left are the tiles that this machine asked for, each as its number and then its pixels.
@@ -2361,6 +2517,7 @@ bool NetLockstep::UseReceivedBlob() {
 	s_Verdict = matching;
 	if (matching) {
 		++s_PatchCount;
+		++s_Report.Repairs;
 		s_CorrectionIsWanted = false;
 		ForgetStateHashes();
 		ForgetRevealedFog();
@@ -2403,11 +2560,13 @@ bool NetLockstep::RebuildGame(std::string_view packed) {
 	}
 	StartEpoch(epoch);
 	DeterminismCheck("Lockstep correction", epoch);
+	s_Report.Repairs += loaded ? 1 : 0;
 	return loaded;
 }
 
 bool NetLockstep::SendBlob(const std::string& blob) {
 	++s_LastBlobID;
+	s_Report.RepairBytes += static_cast<long long>(blob.size());
 	s_Blob = blob;
 	size_t partCount = (s_Blob.size() + c_BlobPartSize - 1) / c_BlobPartSize;
 	s_BlobPartsDone.assign(partCount, false);
@@ -2531,6 +2690,7 @@ void NetLockstep::HandleBlobPart(const std::string& text) {
 	if (s_BlobPartsLeft == 0) {
 		s_LastBlobID = blobID;
 		s_ReceivedBlob = std::move(s_Blob);
+		s_Report.RepairBytes += static_cast<long long>(s_ReceivedBlob.size());
 		s_Blob.clear();
 		s_BlobPartsDone.clear();
 	}
@@ -2559,6 +2719,7 @@ void NetLockstep::CompareStateHashes(long long simUpdate) {
 		}
 		s_DetailLog.flush();
 		s_CorrectionIsWanted = true;
+		++s_Report.Desyncs;
 	}
 	// Hashes get repeated, and ones from before this update could still turn up, so those are done with as well.
 	s_LastComparedHashUpdate = std::max(s_LastComparedHashUpdate, simUpdate);

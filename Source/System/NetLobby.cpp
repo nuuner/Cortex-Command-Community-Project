@@ -25,6 +25,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <set>
 #include <sstream>
 #include <thread>
@@ -80,11 +81,11 @@ namespace {
 	std::string s_PeerControlScheme; //!< The control scheme that the other machine's player plays with, as text.
 
 	constexpr char c_AgreementMark = '\x1d'; //!< What comes before what the sender's simulation depends on, after everything else in a message.
-	constexpr int c_SimVersion = 16; //!< Goes up with every change to the game that makes its simulation play out differently, or that an older build couldn't start a game with, since builds of the same game version can't be told apart otherwise.
 	std::string s_PeerAgreement; //!< What the other machine's simulation depends on, as its GetAgreementText gave it.
 
 	constexpr char c_ExtrasMark = '\x1c'; //!< What comes before the rest of what the lobby screen needs, at the very end of a message: the sender's input device on the first line, and from the machine that joined its request number, its request, and the setup that it is ready for.
 	NetLobby::Setup s_LobbySetup; //!< How the hosted game was set up when it was started, before its random techs were settled, for opening the lobby again after it.
+	uint64_t s_MatchID = 0; //!< The number that the host picked for the game being started, which the start sends along for both machines to report the match by.
 	bool s_LastGameWasHosted = false; //!< Whether this machine hosted the game that was last started.
 	std::string s_LastHostName; //!< What the host of the game that this machine last joined is called.
 	bool s_HostReturnIsPending = false; //!< Whether the lobby is to be opened again after the game.
@@ -689,6 +690,9 @@ void NetLobby::StartGame(const Setup& setup) {
 		s_Setup = setup;
 		s_Starting = true;
 		s_LastSend = {};
+		// Not from the simulation's random numbers, which both machines have to keep the same.
+		std::random_device device;
+		s_MatchID = std::uniform_int_distribution<uint64_t>()(device);
 	}
 }
 
@@ -818,6 +822,9 @@ void NetLobby::HandleJoinerSide(const std::string& received) {
 			}
 			s_Setup = setup;
 			s_PeerDevice = std::atoi(extras.c_str());
+			// The start has the match's number on the line after the device. One from a host that sent none is 0.
+			size_t matchIDStart = extras.find('\n');
+			s_MatchID = isStart && matchIDStart != std::string::npos ? std::strtoull(extras.c_str() + matchIDStart + 1, nullptr, 10) : 0;
 			s_PeerControlScheme = controlScheme;
 			s_PeerAgreement = agreement;
 			// The host only starts a game that this machine said it was ready for, but it may have changed its mind and that not have got there yet.
@@ -977,7 +984,7 @@ void NetLobby::Update() {
 		}
 		if (s_HasPeer && now - s_LastSend > c_SendInterval) {
 			s_LastSend = now;
-			std::string text = (s_Starting ? "L start\n" : "L lobby\n") + GetPlayerName() + "\n" + s_Setup.ToText() + c_ControlSchemeMark + GetOwnControlSchemeText() + c_AgreementMark + GetAgreementText() + c_ExtrasMark + std::to_string(GetOwnDevice());
+			std::string text = (s_Starting ? "L start\n" : "L lobby\n") + GetPlayerName() + "\n" + s_Setup.ToText() + c_ControlSchemeMark + GetOwnControlSchemeText() + c_AgreementMark + GetAgreementText() + c_ExtrasMark + std::to_string(GetOwnDevice()) + (s_Starting ? "\n" + std::to_string(s_MatchID) : "");
 			SendOnGameSocket(text, &s_PeerAddress);
 		}
 		if (s_HostedReach == Reach::LAN && now - s_LastAnnouncement > c_AnnounceInterval) {
@@ -1304,7 +1311,7 @@ bool NetLobby::LaunchGame() {
 	// Each player plays with the controls that their own machine has for its first player.
 	std::string ownControlScheme = GetOwnControlSchemeText();
 	NetLockstep::SetPlayerControlSchemeTexts(s_State == State::Hosting ? ownControlScheme : s_PeerControlScheme, s_State == State::Hosting ? s_PeerControlScheme : ownControlScheme);
-	NetLockstep::StartWhenGameStarts(s_GameSocket, s_State == State::Hosting ? 0 : 1);
+	NetLockstep::StartWhenGameStarts(s_GameSocket, s_State == State::Hosting ? 0 : 1, s_MatchID);
 	NetLockstep::SetRelayed(IsRelayed());
 	NetLockstep::SetPeerName(s_PeerName);
 	s_LastGameWasHosted = s_State == State::Hosting;

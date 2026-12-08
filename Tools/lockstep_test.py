@@ -153,7 +153,7 @@ def main():
                 lines[1:1] = [f"\t{setting.strip()}" for setting in options.joiner_setting]
                 settings.write_text("\n".join(lines) + "\n")
             traces.append(trace)
-            args = [exe, "-activity", *options.activity, "-sim-updates", str(options.updates), "-quit-when-over", "-input-replay", str(player_input), "-determinism-record", str(trace), *net_args]
+            args = [exe, "-activity", *options.activity, "-sim-updates", str(options.updates), "-quit-when-over", "-input-replay", str(player_input), "-determinism-record", str(trace), *net_args, "-net-no-stats"]
             latency = options.joiner_latency if name == "joiner" and options.joiner_latency is not None else options.latency
             args += ["-net-latency", str(latency), "-net-loss", str(options.loss), "-net-bandwidth", str(options.bandwidth)] + (["-net-delay", str(options.delay)] if options.delay else [])
             if options.jitter:

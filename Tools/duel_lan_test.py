@@ -8,6 +8,8 @@ Pass --server-delay-ms 50 with --online to have the lobby server 50 ms further a
 Pass --chat to have the players send chat lines in the first match, one while it runs with a key held and one while it is paused.
 Pass --force-resync 600 to have the host rebuild both games in the first match, through the relay with --online relay.
 Pass --fog --force-desync 300 to give both teams fog, and have the joiner change a box of its own alone, for the two to find and correct in the first match.
+Pass --stats to have both games report match stats to a local lobby server, and check the lines it stores. --stats ADDRESS sends them to ADDRESS instead, such as - or a name that doesn't resolve, and only checks that the matches play.
+Without --stats both games get -net-no-stats, so that no test run reports to the public lobby server.
 Set CCCP_NET_TEST_LOAD_DELAY_S=15 to have both games take 15 s longer to load the first match.
 """
 
@@ -277,7 +279,7 @@ def lan_checks(run):
     return checks
 
 
-def stage(root, run, script, fog=False):
+def stage(root, run, script, fog=False, stats_address=None):
     # Only the probe's Lua file is private. Assets are shared read-only.
     original = root / "Data"
     dest = run / "Data"
@@ -291,7 +293,7 @@ def stage(root, run, script, fog=False):
 
     (run / "Userdata").mkdir()
     settings = run / "Userdata/Settings.ini"
-    settings.write_text("""SettingsMan
+    settings.write_text(("""SettingsMan
     ResolutionX = 960
     ResolutionY = 540
     ResolutionMultiplier = 1
@@ -300,12 +302,12 @@ def stage(root, run, script, fog=False):
     MuteMaster = 1
     DisableCrashDialogs = 1
     ForceImmediatePathingRequestCompletion = 1
-    Player1Scheme = InputScheme
+""" + (f"    LobbyServerAddress = {stats_address}\n" if stats_address else "") + """    Player1Scheme = InputScheme
         Device = 1
         Preset = 0
         Fire = InputMapping
             KeyMap = 17
-""".replace("    ", "\t"))
+""").replace("    ", "\t"))
     script = re.sub(r"(?m)^(touch|waitfile) ([A-Z0-9]+)$", r"\1 ../\2.flag", script)
     script = re.sub(r"(?m)^shot (\w+)$", r"lanstate \1\nshot \1", script)
     (run / "steps").write_text(script, encoding="utf-8")
@@ -412,14 +414,37 @@ def verify(run, role, long_agreement=False, online=None, force_resync=None, chat
     print(f"{role} passed three matches with {hashes} (updates, matched hashes)")
 
 
-def start_lobby_server(output):
-    """Builds and starts the lobby server on a free local port; returns the process and its address."""
+def check_stats(stats_dir):
+    """Both players' last reports of each of the three matches got stored, under one match id per match, with how the match ended and that it was played."""
+    reports = []
+    for path in sorted(stats_dir.glob("*.log")):
+        for line in path.read_text().splitlines():
+            _, _, *pairs = line.split("\t")
+            reports.append(dict(pair.split("=", 1) for pair in pairs))
+    finals = [report for report in reports if report["final"] == "1"]
+    matches = list(dict.fromkeys(report["match"] for report in finals))
+    assert len(matches) == 3, ("final reports", finals)
+    # The host ends the first match for both, the second is won, and in the third the host loses the joiner it froze, which finds the host gone or silent once it wakes.
+    ends = (("left", "left"), ("finished", "finished"), ("lost", "lost left"))
+    for match, match_ends in zip(matches, ends):
+        lines = [report for report in finals if report["match"] == match]
+        assert sorted(report["player"] for report in lines) == ["1", "2"], ("final reports of a match", lines)
+        for report in lines:
+            assert report["end"] in match_ends[int(report["player"]) - 1].split(), ("end", match_ends, report)
+            assert int(report["updates"]) > 0 and int(report["played_s"]) > 0, report
+    assert all(report["end"] == "running" for report in reports if report["final"] == "0"), reports
+    print(f"stats: {len(reports)} reports stored, the last of both players for each of {len(matches)} matches")
+
+
+def start_lobby_server(output, stats_dir=None):
+    """Builds and starts the lobby server on a free local port, storing match stats in stats_dir if given; returns the process and its address."""
     server_dir = Path("Tools/lobby_server")
     subprocess.run(["cargo", "build", "--release"], cwd=server_dir, check=True)
     # Its output goes to a file, which never fills up the way an unread pipe would.
     log_path = output / "lobby_server.log"
+    env = dict(os.environ, STATS_DIR=str(stats_dir)) if stats_dir else None
     with log_path.open("w") as log:
-        server = subprocess.Popen([server_dir / "target/release/lobby_server", "--bind", "127.0.0.1:0"], stdout=log, stderr=subprocess.STDOUT)
+        server = subprocess.Popen([server_dir / "target/release/lobby_server", "--bind", "127.0.0.1:0"], stdout=log, stderr=subprocess.STDOUT, env=env)
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline and server.poll() is None:
         first = log_path.read_text().partition("\n")
@@ -509,7 +534,7 @@ def intrude(output, server_address, stop, result):
                 pass
 
 
-def test(exe, output, long_agreement=False, online=None, force_resync=None, server_delay_ms=0, chat=False, force_desync=None, fog=False):
+def test(exe, output, long_agreement=False, online=None, force_resync=None, server_delay_ms=0, chat=False, force_desync=None, fog=False, stats=None):
     root = Path.cwd()
     processes = []
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as discovery:
@@ -517,9 +542,12 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None, serv
         port = str(discovery.getsockname()[1])
     server = proxy = None
     stop, intruder = threading.Event(), {}
+    stats_address = stats
     try:
-        if online:
-            server, server_address = start_lobby_server(output)
+        if online or stats == "local":
+            server, server_address = start_lobby_server(output, output / "stats" if stats == "local" else None)
+            if stats == "local":
+                stats_address = server_address
             if server_delay_ms:
                 proxy, server_address = start_delay_proxy(server_address, server_delay_ms / 1000, stop)
         if online == "relay":
@@ -532,7 +560,7 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None, serv
                 script = slack
             run = output / role
             run.mkdir()
-            stage(root, run, script, fog)
+            stage(root, run, script, fog, stats_address)
             # "-" keeps the LAN games off the public lobby server.
             env = dict(os.environ, CCCP_UI_SCRIPT=str(run / "steps"), CCCP_NET_NAME="Test" + role, CCCP_LOBBY_SERVER="-",
                        SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT="0xFFFF/0xFFFF",
@@ -547,8 +575,9 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None, serv
                 env["CCCP_NET_AGREEMENT_PAD"] = "3000"
             resync = ["-net-force-resync", str(force_resync)] if force_resync and role == "host" else []
             desync = ["-net-force-fog-desync" if fog else "-net-force-desync", str(force_desync)] if force_desync and role == "join" else []
+            no_stats = [] if stats else ["-net-no-stats"]
             with (run / "process.log").open("w") as log:
-                processes.append(subprocess.Popen([exe, *MACOS_ARGS, *resync, *desync], cwd=run, env=env, stdout=log, stderr=subprocess.STDOUT))
+                processes.append(subprocess.Popen([exe, *MACOS_ARGS, *no_stats, *resync, *desync], cwd=run, env=env, stdout=log, stderr=subprocess.STDOUT))
         deadline = time.monotonic() + 200
 
         def wait_for(flag):
@@ -574,6 +603,8 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None, serv
                 raise RuntimeError("Game exited with an error")
         for role in ("host", "join"):
             verify(output / role, role, long_agreement, online, force_resync, chat, force_desync, fog)
+        if stats == "local":
+            check_stats(output / "stats")
         if online:
             # Rematches come back under the code that the first registration got.
             registrations = (output / "lobby_server.log").read_text().count("new game from")
@@ -608,10 +639,12 @@ if __name__ == "__main__":
     parser.add_argument("--fog", action="store_true", help="give both teams Fog of War in every match")
     parser.add_argument("--server-delay-ms", type=int, default=0, metavar="MS",
                         help="with --online, delay what goes to and comes from the lobby server by this much each way")
+    parser.add_argument("--stats", nargs="?", const="local", metavar="ADDRESS",
+                        help="have both games report match stats: to a local lobby server whose stored lines are checked, or to ADDRESS, only checking that the matches play")
     args = parser.parse_args()
     if args.server_delay_ms and not args.online:
         parser.error("--server-delay-ms needs --online")
     with tempfile.TemporaryDirectory() as scratch:
         output = (args.output or Path(scratch)).resolve()
         output.mkdir(parents=True, exist_ok=True)
-        test(args.exe.resolve(), output, args.long_agreement, args.online, args.force_resync, args.server_delay_ms, args.chat, args.force_desync, args.fog)
+        test(args.exe.resolve(), output, args.long_agreement, args.online, args.force_resync, args.server_delay_ms, args.chat, args.force_desync, args.fog, args.stats)

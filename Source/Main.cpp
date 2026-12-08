@@ -238,6 +238,8 @@ void HandleEarlyMainArgs(int argCount, char** argValue) {
 			NetLockstep::SetHostPort(argValue[++i]);
 		} else if (!lastArg && currentArg == "-net-join") {
 			NetLockstep::SetJoinAddress(argValue[++i]);
+		} else if (currentArg == "-net-no-stats") {
+			NetLockstep::SetStatsDisabled();
 		} else if (!lastArg && currentArg == "-net-delay") {
 			NetLockstep::SetInputDelay(std::atoll(argValue[++i]));
 		} else if (!lastArg && currentArg == "-net-force-resync") {
