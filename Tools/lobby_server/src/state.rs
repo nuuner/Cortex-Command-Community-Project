@@ -2360,6 +2360,27 @@ mod tests {
         s.handle(S * (24 * 3600 + 2), a("9.9.9.9:5"), &stats_dgram());
         assert_eq!(s.take_stats().len(), 1);
     }
+    /// Player 2's report 27 of match e4afc3… on 8 Dec, the first that arrived, with the counters of reports 1 to 26.
+    #[test]
+    fn stats_like_the_missing_8_dec_reports_are_stored() {
+        let mut s = st();
+        for seq in 1..=26u64 {
+            let now = S * (60 * seq as u32);
+            for (player, from) in [("2", "203.0.113.2:50001"), ("1", "198.51.100.1:50002")] {
+                let line = format!("v=1\tmatch=e4afc3bfcc444d33\tseq={seq}\tfinal=0\tver=16\tos=win\tplayer={player}\tlink=direct\tactivity=Bunker Breach\tscene=Dvorak Caves fortress\tplayed_s={}\tupdates=88377\tping_typ=38\tping_worst=555\tdelay_now=3\tdelay_max=20\twaits=125\twait_ms=15011\tframe_typ_ms=17\tframe_worst_ms=135\tdesyncs=0\trepairs=0\trepair_bytes=0\tlost=0\tsent=97848\tend=running", 60 * seq);
+                let datagram = format!("CCO1 stats\n{}", line.replace('\t', "\n"));
+                assert!(
+                    matches!(parse(datagram.as_bytes()), Some(Request::Stats { line: l }) if l == line)
+                );
+                assert!(s.handle(now, a(from), datagram.as_bytes()).is_empty());
+                assert_eq!(
+                    s.take_stats(),
+                    vec![(a(from), line)],
+                    "report {seq} of player {player}"
+                );
+            }
+        }
+    }
     #[test]
     fn stats_leave_the_budget_and_forget_old_ips() {
         let mut s = st();
