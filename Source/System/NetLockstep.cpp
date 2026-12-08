@@ -28,7 +28,6 @@
 #include "UInputMan.h"
 #include "RTETools.h"
 #include "SecurityCheck.h"
-#include "SettingsMan.h"
 #include "System.h"
 #include "RebuildPacket.h"
 #include "SceneLayer.h"
@@ -1840,13 +1839,13 @@ void NetLockstep::PrepareGameStart() {
 	// Systems can give less than asked for.
 	s_Log << std::format("Lockstep: the socket keeps {} KB of what is sent and {} KB of what comes in.", NetSocket::Get(s_Socket, SO_SNDBUF) / 1024, NetSocket::Get(s_Socket, SO_RCVBUF) / 1024) << std::endl;
 	s_Log << (s_Relayed ? "Lockstep: playing through the server's relay." : "Lockstep: playing directly.") << std::endl;
-	// The match's reports start over, and go to the lobby server, which a thread looks up so that a name that takes long to look up can't hold the game up.
+	// The match's reports start over, and go to the lobby server that the lobby uses, which a thread looks up so that a name that takes long to look up can't hold the game up.
 	s_Report = {};
 	s_Report.NextAt = Clock::now() + std::chrono::seconds(60);
-	std::string serverAddress = g_SettingsMan.GetLobbyServerAddress();
+	std::string serverAddress = NetLobby::GetServerAddressText();
 	size_t portStart = serverAddress.rfind(':');
 	std::string serverHost = serverAddress.substr(0, portStart);
-	if (!s_StatsDisabled && !SecurityCheck::IsRequested() && !InputRecorder::IsReplaying() && !serverHost.empty() && serverHost != "-") {
+	if (!s_StatsDisabled && !SecurityCheck::IsRequested() && !InputRecorder::IsReplaying() && !serverHost.empty()) {
 		s_Report.Lookup = std::make_shared<StatsLookup>();
 		// The server's own port, when the setting leaves it out.
 		std::string serverPort = portStart == std::string::npos ? "27650" : serverAddress.substr(portStart + 1);

@@ -279,7 +279,7 @@ def lan_checks(run):
     return checks
 
 
-def stage(root, run, script, fog=False, stats_address=None):
+def stage(root, run, script, fog=False):
     # Only the probe's Lua file is private. Assets are shared read-only.
     original = root / "Data"
     dest = run / "Data"
@@ -293,7 +293,7 @@ def stage(root, run, script, fog=False, stats_address=None):
 
     (run / "Userdata").mkdir()
     settings = run / "Userdata/Settings.ini"
-    settings.write_text(("""SettingsMan
+    settings.write_text("""SettingsMan
     ResolutionX = 960
     ResolutionY = 540
     ResolutionMultiplier = 1
@@ -302,12 +302,12 @@ def stage(root, run, script, fog=False, stats_address=None):
     MuteMaster = 1
     DisableCrashDialogs = 1
     ForceImmediatePathingRequestCompletion = 1
-""" + (f"    LobbyServerAddress = {stats_address}\n" if stats_address else "") + """    Player1Scheme = InputScheme
+    Player1Scheme = InputScheme
         Device = 1
         Preset = 0
         Fire = InputMapping
             KeyMap = 17
-""").replace("    ", "\t"))
+""".replace("    ", "\t"))
     script = re.sub(r"(?m)^(touch|waitfile) ([A-Z0-9]+)$", r"\1 ../\2.flag", script)
     script = re.sub(r"(?m)^shot (\w+)$", r"lanstate \1\nshot \1", script)
     (run / "steps").write_text(script, encoding="utf-8")
@@ -560,9 +560,9 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None, serv
                 script = slack
             run = output / role
             run.mkdir()
-            stage(root, run, script, fog, stats_address)
-            # "-" keeps the LAN games off the public lobby server.
-            env = dict(os.environ, CCCP_UI_SCRIPT=str(run / "steps"), CCCP_NET_NAME="Test" + role, CCCP_LOBBY_SERVER="-",
+            stage(root, run, script, fog)
+            # "-" keeps the LAN games off the public lobby server. With --stats it is the server that they report to.
+            env = dict(os.environ, CCCP_UI_SCRIPT=str(run / "steps"), CCCP_NET_NAME="Test" + role, CCCP_LOBBY_SERVER=stats_address or "-",
                        SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT="0xFFFF/0xFFFF",
                        CCCP_LAN_TEST_PORT=port, CCCP_SETTINGSPATH=str(run / "Userdata/Settings.ini"))
             if online:
