@@ -1,6 +1,6 @@
 name: Multiplayer Alpha Release
 
-# Builds the multiplayer branch for every platform the way release.yaml does, and publishes it as a pre-release with .github/multiplayer-alpha.md as its page.
+# Builds the multiplayer branch for every platform the way release.yaml does, and publishes it as the Latest release with .github/multiplayer-alpha.md as its page.
 # Push a tag like multiplayer-alpha-1 to make one.
 on:
   push:
@@ -56,7 +56,8 @@ jobs:
           bundle CortexCommand.macos-arm64.zip "macOS (Apple silicon)" "release/CortexCommand (macOS ARM64)/CortexCommand-arm64.tar" external/lib/macos/libfmod.dylib
           bundle CortexCommand.macos-x86_64.zip "macOS (Intel)" "release/CortexCommand (macOS x86_64)/CortexCommand-x86_64.tar" external/lib/macos/libfmod.dylib
           if [ ! -f CortexCommand.windows.zip ] || [ ! -f CortexCommand.linux.zip ]; then echo "The Windows or Linux build failed."; exit 1; fi
-          gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease \
+          # A full release marked Latest, so .../releases/latest always points at the newest alpha.
+          gh release create "$GITHUB_REF_NAME" --verify-tag --latest \
             --title "Multiplayer Alpha ${GITHUB_REF_NAME#multiplayer-alpha-}" \
             --notes-file .github/multiplayer-alpha.md \
             "${assets[@]}"
