@@ -83,3 +83,71 @@ try:
 except SystemExit as e:
     assert "curl not found" in str(e)
 print("ok")
+
+# desync evidence
+import base64
+import zlib
+
+
+def evidence(player):
+    host = player == 1
+    agreed = ["game version\t7.0.0", "mod Base.rte\tversion 1", "mod Foo.rte\tversion 2", "mod loading order\tBase.rte Foo.rte"]
+    if host:
+        agreed.insert(1, "global script Foo.lua\ton")
+    inp = "Lockstep input: player %d on device 1, got 4 key, 0 mouse move and 0 mouse button events, aim 0.00 0.00."
+    labels = ["Activity updated - RNG", "MOs travelled - RNG", "MOs travelled - Actors"]
+    values = [1, 2, 3] if host else [1, 5, 6]
+    lines = ["=== Lockstep: game 7.0.0, built Dec  4 2026 15:58:28, on Windows 64-bit. The times are UTC.",
+             "The game as set up in the lobby:", "MultiplayerActivity", "Duel", "Highlands Bunkers", "3 2000 0 0 1 0 1 -1 50 50", "",
+             "What both machines agreed on:"] + agreed + [
+             "Lockstep timing: update 60, delay 3 (allowance 0), worst ping 0 ms, longest gap between updates 21 ms, waited 0 ms in all and 0 ms at most.",
+             inp % 1, inp % 2,
+             "Lockstep: DESYNC! The machines stopped matching by update 300. This one has %s (objects %s, random number 0000000a), the other one has %s."
+             % (("1" * 16, "a" * 16, "2" * 16) if host else ("2" * 16, "b" * 16, "1" * 16))]
+    lines += ["Lockstep checkpoint at update 299: %s %016x" % kv for kv in zip(labels, values)]
+    lines += ["Lockstep dump at update 331: 1 actors.",
+              "Lockstep actor: 12 AHuman 'Soldier Light' pos 1 2 [3f800000 40000000] vel 0 0 [00000000 00000000] rot 0 [00000000] angvel 0 [00000000] flipped false team 0 status 0 health %d [42c60000] aim 0.5 [3f000000] ai 1" % (99 if host else 100)]
+    return "\n".join(lines) + "\n"
+
+
+def pieces(text, player, match="a", n=1, drop=()):
+    raw = text.encode()
+    third = len(raw) // 3 + 1
+    out = []
+    for i in range(3):
+        if i + 1 in drop:
+            continue
+        data = base64.b64encode(zlib.compress(raw[i * third:(i + 1) * third])).decode()
+        out.append("1796720120\t10.0.0.1\tdesync\tv=1\tmatch=%s\tplayer=%d\tn=%03d\tpart=%03d\tparts=003\tdata=%s" % (match, player, n, i + 1, data))
+    return out
+
+
+h, j = evidence(1), evidence(2)
+both = pieces(h, 1) + pieces(j, 2)
+assert t.is_desync(both[0]) and not t.is_desync(lines[0])
+r = t.rebuild_desyncs(both + both[::-1])
+assert len(r) == 1 and r[0]["match"] == "a" and r[0]["n"] == 1, r
+assert r[0]["players"][1] == {"text": h, "parts": 3, "missing": []} and r[0]["players"][2] == {"text": j, "parts": 3, "missing": []}
+
+import tempfile
+od = tempfile.mkdtemp()
+rep = t.report_desyncs(both + both[::-1], od)
+print(rep)
+for s in ("Duel", "Highlands Bunkers", "DESYNC by update", "objects DIFFERENT", "First difference at update", "step 'MOs travelled'",
+          "differs: global script Foo.lua: on / -", "mods: Base.rte, Foo.rte"):
+    assert s in rep, s
+assert open(os.path.join(od, "a-1-player1.txt")).read() == h and open(os.path.join(od, "a-1-player2.txt")).read() == j
+
+gap = t.report_desyncs(pieces(h, 1) + pieces(j, 2, drop=(2,)))
+assert "player 2: missing pieces 2" in gap and "DESYNC by update" in gap, gap
+assert t.rebuild_desyncs(pieces(h, 1) + pieces(j, 2, drop=(2,)))[0]["players"][2]["missing"] == [2]
+bad = pieces(j, 2)
+bad[1] = bad[1].rsplit("data=", 1)[0] + "data=!!!!"
+assert t.rebuild_desyncs(bad)[0]["players"][2]["missing"] == [2]
+solo = t.report_desyncs(pieces(h, 1))
+assert "DESYNC! The machines stopped matching by update 300" in solo and "player 2's evidence is missing" in solo, solo
+
+multi = t.rebuild_desyncs(pieces(h, 1, n=1) + pieces(h, 1, n=2) + pieces(j, 2, n=1) + pieces(h, 1, match="b", n=1) + pieces(j, 2, n=2))
+assert [(e["match"], e["n"]) for e in multi] == [("a", 1), ("a", 2), ("b", 1)], multi
+assert t.summarize(lines + both) == t.summarize(lines)
+print("ok")

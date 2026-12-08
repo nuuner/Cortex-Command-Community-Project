@@ -4,12 +4,17 @@ Reads B2_KEY_ID, B2_APP_KEY and STATS_FILE_KEY from the environment or from --en
 `--dir PATH` reads already decrypted .log files instead of downloading.
 """
 import argparse
+import base64
 import os
 import statistics
 import subprocess
 import sys
+import zlib
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from compare_lockstep_logs import compare
 
 ENDPOINT = "https://s3.eu-central-003.backblazeb2.com"
 BUCKET = "cccp-mp-telemetry"
@@ -34,7 +39,7 @@ def parse(line):
 def summarize(lines):
     last, skipped = {}, 0
     for ln in lines:
-        if not ln.strip():
+        if not ln.strip() or is_desync(ln):
             continue
         r = parse(ln)
         if r is None:
@@ -72,6 +77,78 @@ def summarize(lines):
     out.append("By IP /24:")
     out += ["  %s: %d" % kv for kv in nets.most_common(10)]
     return "\n".join(out)
+
+
+def is_desync(line):
+    return line.split("\t")[2:3] == ["desync"]
+
+
+def rebuild_desyncs(lines):
+    """One entry per (match, n) in the order first seen, each player's evidence text joined from its pieces."""
+    got = {}  # (match, n) -> player -> {"parts": int, "data": {part: text}}
+    for ln in lines:
+        if not is_desync(ln):
+            continue
+        try:
+            d = dict(p.split("=", 1) for p in ln.split("\t")[3:])
+            key, player, part, parts = (d["match"], int(d["n"])), int(d["player"]), int(d["part"]), int(d["parts"])
+            piece = got.setdefault(key, {}).setdefault(player, {"parts": 0, "data": {}})
+            piece["parts"] = max(piece["parts"], parts)
+            try:  # a piece that does not decode counts as missing
+                piece["data"][part] = zlib.decompress(base64.b64decode(d["data"], validate=True)).decode("utf-8", "replace")
+            except Exception:
+                pass
+        except (KeyError, ValueError):
+            continue
+    return [{"match": m, "n": n, "players": {p: {"text": "".join(v["data"][i] for i in sorted(v["data"])), "parts": v["parts"],
+                                                 "missing": [i for i in range(1, v["parts"] + 1) if i not in v["data"]]}
+                                             for p, v in sorted(ps.items())}} for (m, n), ps in got.items()]
+
+
+def agreement(text):
+    """The key -> value lines after 'What both machines agreed on:'."""
+    out, on = {}, False
+    for ln in text.splitlines():
+        if ln == "What both machines agreed on:":
+            on = True
+        elif on and "\t" in ln:
+            k, v = ln.split("\t", 1)
+            out[k] = v
+        elif on:
+            break
+    return out
+
+
+def report_desyncs(lines, out_dir=None):
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
+    out = []
+    for e in rebuild_desyncs(lines):
+        out.append("=== match %s desync %d" % (e["match"], e["n"]))
+        ps = e["players"]
+        for p, v in ps.items():
+            if v["missing"]:
+                out.append("player %d: missing pieces %s" % (p, " ".join(map(str, v["missing"]))))
+            if out_dir:
+                open(os.path.join(out_dir, "%s-%d-player%d.txt" % (e["match"], e["n"], p)), "w", encoding="utf-8").write(v["text"])
+        if not ps:
+            continue
+        first = next(iter(ps.values()))["text"].splitlines()
+        setup = first[first.index("The game as set up in the lobby:") + 1:][:3] if "The game as set up in the lobby:" in first else []
+        if len(setup) == 3:
+            out.append("Game: %s on %s" % (setup[1], setup[2]))
+        agreed = {p: agreement(v["text"]) for p, v in ps.items()}
+        mods = next(iter(agreed.values()))
+        out.append("mods: " + ", ".join(k[4:] for k in mods if k.startswith("mod ") and k != "mod loading order"))
+        if len(ps) == 2:
+            a, b = agreed[1], agreed[2]
+            out += ["differs: %s: %s / %s" % (k, a.get(k, "-"), b.get(k, "-")) for k in a.keys() | b.keys() if a.get(k) != b.get(k)]
+            out += compare(ps[1]["text"], ps[2]["text"])
+        else:
+            p, v = next(iter(ps.items()))
+            out += [ln for ln in v["text"].splitlines() if "DESYNC!" in ln]
+            out.append("player %d's evidence is missing, so nothing to compare." % (3 - p))
+    return "\n".join(out) if out else "No desync evidence."
 
 
 def gather(names, fetch, decrypt):
@@ -128,7 +205,11 @@ def main():
     ap.add_argument("--days", type=int, default=7)
     ap.add_argument("--dir")
     ap.add_argument("--env")
+    ap.add_argument("--desyncs", action="store_true")
+    ap.add_argument("--out")
     a = ap.parse_args()
+    if a.out and not a.desyncs:
+        ap.error("--out needs --desyncs")
     if a.dir:
         lines = []
         for n in sorted(os.listdir(a.dir)):
@@ -144,7 +225,7 @@ def main():
         now = datetime.now(timezone.utc)
         names = [(now - timedelta(hours=h)).strftime("%Y/%m/%d/%H") for h in range(a.days * 24, -1, -1)]
         lines, failed = gather(names, make_fetch(), decrypt)
-    print(summarize(lines))
+    print(report_desyncs(lines, a.out) if a.desyncs else summarize(lines))
     for n in failed:
         print("could not decrypt %s, skipped" % n)
 
