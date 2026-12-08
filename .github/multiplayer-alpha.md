@@ -5,7 +5,7 @@ A test build of two-player games over a LAN or the internet for the Cortex Comma
 - Chat accepts Russian, Ukrainian and Belarusian letters.
 - Brain vs Brain: you always see your own build area, also when the fight starts with Fog of War on.
 - Fog of War no longer depends on your screen size. That difference could cause desyncs.
-- The game reports match numbers (ping, input delay, waits, desyncs) and your IP address to the multiplayer server. No names or chat.
+- The game reports match numbers (ping, input delay, waits, desyncs) and your IP address to the multiplayer server. After a desync it also sends the state of the game at that moment and which mods and global scripts are on. No names or chat.
 
 Alpha 18 only plays against alpha 18.
 

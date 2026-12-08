@@ -149,7 +149,7 @@ Two-player games also work over the internet through a small lobby server, so Ra
 
 * The lobby server sees both players' IP addresses, and relayed traffic passes through it unencrypted. When someone joins an Online game, from the list or by code, the server sends them the host's internet and local network addresses, and sends the host theirs. This happens before the two games connect, so it also happens in relayed games. The list itself has no addresses (only code, name, Activity, Scene and whether the game is full), but anyone can join a listed game that has room. See `Tools/lobby_server/README.md`.
 
-* Opening the Multiplayer screen contacts the server, even to join a LAN game. Hosting `Online` or `Online (code only)` does too. Hosting on the LAN doesn't. Every multiplayer match (lockstep), including LAN and direct ones, also reports match numbers (ping, input delay, waits, desyncs) and the player's IP address to the multiplayer server. No names or chat. Single player reports nothing.
+* Opening the Multiplayer screen contacts the server, even to join a LAN game. Hosting `Online` or `Online (code only)` does too. Hosting on the LAN doesn't. Every multiplayer match (lockstep), including LAN and direct ones, also reports match numbers (ping, input delay, waits, desyncs) and the player's IP address to the multiplayer server. After a desync it also sends the state of the game at that moment and which mods and global scripts are on. No names or chat. Single player reports nothing.
 
 * `LobbyServerAddress` in `Settings.ini` (`host:port`) points the game at another server, which you can run from the source in `Tools/lobby_server`. The default is `cccp-mp.fly.dev:27650`. Setting it to `-` turns online play off, and the game then contacts no server.
 

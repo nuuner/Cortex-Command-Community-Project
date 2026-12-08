@@ -9,6 +9,7 @@ Pass --chat to have the players send chat lines in the first match, one while it
 Pass --force-resync 600 to have the host rebuild both games in the first match, through the relay with --online relay.
 Pass --fog --force-desync 300 to give both teams fog, and have the joiner change a box of its own alone, for the two to find and correct in the first match.
 Pass --stats to have both games report match stats to a local lobby server, and check the lines it stores. --stats ADDRESS sends them to ADDRESS instead, such as - or a name that doesn't resolve, and only checks that the matches play.
+With --stats and --force-desync, both games' evidence of the desync is checked against their full logs. Set CCCP_NET_EVIDENCE_PAD=5000 or 400000 to make it longer.
 Without --stats both games get -net-no-stats, so that no test run reports to the public lobby server.
 Set CCCP_NET_TEST_LOAD_DELAY_S=15 to have both games take 15 s longer to load the first match.
 """
@@ -28,7 +29,9 @@ import threading
 import time
 from pathlib import Path
 
+from compare_lockstep_logs import compare
 from lockstep_test import MACOS_ARGS
+from telemetry_report import is_desync, rebuild_desyncs
 
 HOST = """wait 5500
 shot main
@@ -414,11 +417,15 @@ def verify(run, role, long_agreement=False, online=None, force_resync=None, chat
     print(f"{role} passed three matches with {hashes} (updates, matched hashes)")
 
 
+def stored_lines(stats_dir):
+    return [line for path in sorted(stats_dir.glob("*.log")) for line in path.read_text().splitlines()]
+
+
 def check_stats(stats_dir):
     """Both players' last reports of each of the three matches got stored, under one match id per match, with how the match ended and that it was played."""
     reports = []
-    for path in sorted(stats_dir.glob("*.log")):
-        for line in path.read_text().splitlines():
+    for line in stored_lines(stats_dir):
+        if not is_desync(line):
             _, _, *pairs = line.split("\t")
             reports.append(dict(pair.split("=", 1) for pair in pairs))
     finals = [report for report in reports if report["final"] == "1"]
@@ -434,6 +441,34 @@ def check_stats(stats_dir):
             assert int(report["updates"]) > 0 and int(report["played_s"]) > 0, report
     assert all(report["end"] == "running" for report in reports if report["final"] == "0"), reports
     print(f"stats: {len(reports)} reports stored, the last of both players for each of {len(matches)} matches")
+
+
+def check_evidence(output):
+    """Both players' evidence of the first match's desync got stored, without names or chat, and tells what their full logs tell of that match.
+    CCCP_NET_EVIDENCE_PAD adds a line of that many letters to the evidence. 400000 of them take more than the 256 pieces sent, so the last piece says the rest was left out."""
+    lines = [line for line in stored_lines(output / "stats") if is_desync(line)]
+    desyncs = rebuild_desyncs(lines)
+    assert [(desync["n"], sorted(desync["players"])) for desync in desyncs] == [(1, [1, 2])], ("desyncs stored", [(d["match"], d["n"], sorted(d["players"])) for d in desyncs])
+    players = desyncs[0]["players"]
+    texts = [players[player]["text"] for player in (1, 2)]
+    pad = int(os.environ.get("CCCP_NET_EVIDENCE_PAD", "0"))
+    if pad >= 400000:
+        assert all("\tparts=256\t" in line for line in lines), ("piece counts", {re.search(r"\tparts=\d+", line)[0] for line in lines})
+        for player in players.values():
+            assert 256 in player["missing"] or player["text"].endswith("\nLockstep: the rest of this desync's log was left out.\n"), player["text"][-200:]
+    else:
+        assert not any(player["missing"] for player in players.values()), ("missing pieces", [player["missing"] for player in players.values()])
+        if pad:
+            assert all(re.search(rf"(?m)^[a-z]{{{pad}}}$", text) for text in texts), "the pad line didn't come back whole"
+    for text in texts:
+        assert "Testhost" not in text and "Testjoin" not in text, "a player's name was sent"
+        assert not any(line.startswith("Lockstep chat:") for line in text.splitlines()), "chat was sent"
+    whole = compare(*((output / role / name).read_text(encoding="utf-8", errors="replace") for role, name in (("host", "LogMultiplayerHost.txt"), ("join", "LogMultiplayerJoiner.txt"))))
+    starts = [index for index, line in enumerate(whole) if line.startswith("Game ")]
+    assert len(starts) == 3 and whole[0].startswith("Game 1 of 3"), whole
+    evidence = compare(*texts)
+    assert evidence[0].startswith("Game 1 of 1") and evidence[1:] == whole[1:starts[1]], ("evidence", evidence, "full logs", whole[:starts[1]])
+    print(f"evidence: {len(lines)} pieces stored, " + ", ".join(f"player {p} {len(v['text'])} bytes in {v['parts']} parts" for p, v in players.items()) + "; " + evidence[1].strip())
 
 
 def start_lobby_server(output, stats_dir=None):
@@ -605,6 +640,10 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None, serv
             verify(output / role, role, long_agreement, online, force_resync, chat, force_desync, fog)
         if stats == "local":
             check_stats(output / "stats")
+            if force_desync:
+                check_evidence(output)
+            elif not force_resync:
+                assert not any(is_desync(line) for line in stored_lines(output / "stats")), "evidence of a desync from matches without one"
         if online:
             # Rematches come back under the code that the first registration got.
             registrations = (output / "lobby_server.log").read_text().count("new game from")

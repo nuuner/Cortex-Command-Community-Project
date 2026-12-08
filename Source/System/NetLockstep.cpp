@@ -62,6 +62,8 @@
 
 #include "NetSocket.h"
 
+#include <zlib.h>
+
 using namespace RTE;
 
 std::string NetLockstep::s_HostPort;
@@ -130,6 +132,18 @@ namespace {
 	constexpr long long c_ObjectCorrectionHoldUpdates = 90; //!< How many simulation updates the machines have to keep matching for after objects were recreated, for the next correction to be tried that way too. Sooner than that, what is off isn't something that recreating objects gets at.
 	constexpr size_t c_MaxWantedSize = 800; //!< How long the other machine's answer about which objects it wants can get, in bytes, since it has to fit in a message. It takes a byte for every four objects and tiles there are.
 	constexpr char c_ReloadBlob = 'L'; //!< What the host's game for both machines to rebuild theirs from starts with.
+
+	constexpr int c_MaxEvidenceCaptures = 3; //!< How many desyncs of a match get their evidence sent to the lobby server.
+	constexpr size_t c_MaxEvidencePieces = 256; //!< The most pieces that the evidence of a desync is sent in. What doesn't fit in them is left out.
+	constexpr size_t c_MaxEvidencePieceSize = 825; //!< How long a piece of the evidence can be once compressed, in bytes. Base64 makes that 1,100 characters, which keeps its datagram within the lobby server's 1,200 bytes.
+	constexpr size_t c_EvidenceSliceSize = 800; //!< How much of a line that is too long for a piece each piece takes, in bytes. That much fits in a piece however badly it compresses.
+	constexpr size_t c_MaxEvidenceSize = 2 * 1024 * 1024; //!< How much of the log is kept for the evidence of a desync at most, in bytes.
+	constexpr std::chrono::seconds c_EvidenceInputSpan(30); //!< How far back before a desync the timing and input lines in its evidence go.
+	constexpr std::chrono::seconds c_EvidenceCaptureTime(60); //!< How long the log is kept for the evidence of a desync at most, when its correction takes longer.
+	constexpr std::chrono::milliseconds c_EvidencePieceInterval(200); //!< How long there is between the pieces of evidence sent, which makes 5 a second.
+	constexpr std::chrono::seconds c_EvidenceResendDelay(60); //!< How long after the pieces of evidence were sent they are all sent again, so that a short outage doesn't lose both.
+	constexpr int c_EvidenceLookupWaitS = 600; //!< How long sending the evidence waits for the lobby server's address to be found, in seconds.
+	constexpr const char* c_EvidenceLeftOutLine = "Lockstep: the rest of this desync's log was left out.\n"; //!< What the evidence of a desync ends with when some of it was left out for its size.
 
 	int s_Epoch = 0; //!< How many times the machines have been rebuilt from the host's game. Messages say which time they are from, so that ones from before can be told apart.
 	bool s_CorrectionIsWanted = false; //!< Whether the machines have stopped matching, and the other one is to be corrected from the host's state.
@@ -440,9 +454,177 @@ namespace {
 		return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch()).count();
 	}
 
+	/// What is kept of the match's log for the evidence of its desyncs, which goes to the lobby server as the reports do, to tell why the machines stopped matching without asking the players for their logs.
+	struct EvidenceCapture {
+		int Count = 0; //!< How many desyncs of the match have had their evidence kept.
+		bool IsOpen = false; //!< Whether the log is being kept for a desync now.
+		Clock::time_point OpenedAt; //!< When it started being kept for that desync.
+		bool HasDump = false; //!< Whether the Actors have been dumped since then.
+		std::string Text; //!< The evidence of that desync so far.
+		std::deque<std::pair<Clock::time_point, std::string>> InputLines; //!< The timing and input lines of the last c_EvidenceInputSpan, with when each was logged.
+	};
+	std::mutex s_EvidenceMutex; //!< Guards what is kept for the evidence, since a thread that sends can write to the log too.
+	EvidenceCapture s_Evidence; //!< What is kept for the evidence of the match's desyncs, started over with each match.
+	// Both are logged before the match's reports start over, so they are kept apart from the rest.
+	std::string s_EvidenceHeader; //!< This game's "=== Lockstep:" line, which the evidence starts with so that it reads as a game of the log.
+	std::string s_EvidenceSetup; //!< How the game was set up in the lobby, as logged, which the evidence has next. Empty for a game started from the command line.
+
+	/// Takes a finished line of the log, without its time, for the evidence of a desync.
+	void OnLogLine(std::string_view line) {
+		std::lock_guard<std::mutex> lock(s_EvidenceMutex);
+		if (line.starts_with("=== Lockstep:")) {
+			s_EvidenceHeader = line;
+		} else if (line.starts_with("Lockstep timing") || line.starts_with("Lockstep input")) {
+			s_Evidence.InputLines.emplace_back(Clock::now(), line);
+			while (Clock::now() - s_Evidence.InputLines.front().first > c_EvidenceInputSpan) {
+				s_Evidence.InputLines.pop_front();
+			}
+		}
+		// Chat, and the lines that name the other player, aren't for sending.
+		if (!s_Evidence.IsOpen || line.starts_with("Lockstep chat:") || line.starts_with("Lockstep: still ") || line.starts_with("Lockstep: starting a game from the menus with")) {
+			return;
+		}
+		s_Evidence.HasDump = s_Evidence.HasDump || line.starts_with("Lockstep dump at update");
+		if (s_Evidence.Text.size() <= c_MaxEvidenceSize) {
+			s_Evidence.Text.append(line) += '\n';
+			if (s_Evidence.Text.size() > c_MaxEvidenceSize) {
+				s_Evidence.Text += c_EvidenceLeftOutLine;
+			}
+		}
+	}
+
+	/// Cuts the evidence of a desync into pieces to send, each compressed on its own, so that a lost one loses only its own lines. A piece takes whole lines where it can, and a line that is too long for one is cut into slices.
+	/// @param text The evidence.
+	/// @return The pieces, base64 encoded, c_MaxEvidencePieces at most. When more would be needed, the last one says that the rest was left out instead.
+	std::vector<std::string> PackEvidence(std::string_view text) {
+		auto compress = [](std::string_view raw) {
+			uLongf size = compressBound(static_cast<uLong>(raw.size()));
+			std::string packed(size, '\0');
+			compress2(reinterpret_cast<Bytef*>(packed.data()), &size, reinterpret_cast<const Bytef*>(raw.data()), static_cast<uLong>(raw.size()), Z_BEST_COMPRESSION);
+			packed.resize(size);
+			return packed;
+		};
+		// Where each line, or slice of a long one, ends.
+		std::vector<size_t> ends;
+		for (size_t start = 0; start < text.size(); start = ends.back()) {
+			size_t lineEnd = text.find('\n', start);
+			ends.push_back(std::min(lineEnd == std::string_view::npos ? text.size() : lineEnd + 1, start + c_EvidenceSliceSize));
+		}
+		std::vector<std::string_view> slices;
+		// One more piece than can be sent tells that some has to be left out.
+		for (size_t first = 0, start = 0; first < ends.size() && slices.size() <= c_MaxEvidencePieces;) {
+			auto fits = [&](size_t last) { return compress(text.substr(start, ends[last] - start)).size() <= c_MaxEvidencePieceSize; };
+			// The most lines from the first that fit, by doubling and then halving, since compressing again for each line added would take long. The first alone always fits.
+			size_t good = first;
+			size_t bad = ends.size();
+			for (size_t step = 1; good + step < bad; step *= 2) {
+				if (!fits(good + step)) {
+					bad = good + step;
+					break;
+				}
+				good += step;
+			}
+			while (bad - good > 1) {
+				size_t middle = good + (bad - good) / 2;
+				if (fits(middle)) {
+					good = middle;
+				} else {
+					bad = middle;
+				}
+			}
+			slices.push_back(text.substr(start, ends[good] - start));
+			start = ends[good];
+			first = good + 1;
+		}
+		std::string leftOut;
+		if (slices.size() > c_MaxEvidencePieces) {
+			slices.resize(c_MaxEvidencePieces - 1);
+			// On a line of its own, after a slice of a long line too.
+			leftOut = (slices.back().ends_with('\n') ? "" : "\n") + std::string(c_EvidenceLeftOutLine);
+			slices.push_back(leftOut);
+		}
+		std::vector<std::string> pieces;
+		for (std::string_view slice: slices) {
+			pieces.push_back(base64_encode(compress(slice)));
+		}
+		return pieces;
+	}
+
+	/// Sends the evidence of a desync to the lobby server, from a thread of its own that has its own copy of everything it goes by, so that nothing waits for it and a game that quits first leaves it nothing freed.
+	/// The thread packs the evidence, waits for the server's address if the look-up hasn't found it yet, and sends all of the pieces at 5 a second, from a socket of its own, then all of them again a minute later. Whatever is unsent when the game closes is lost.
+	/// @param text The evidence.
+	/// @param number Which desync of the match it is, from 1.
+	void SendEvidence(std::string text, int number) {
+		// Test only: a line of this many letters, which don't compress much, to make the evidence take many pieces.
+		static const char* s_TestPad = std::getenv("CCCP_NET_EVIDENCE_PAD");
+		long long padSize = s_TestPad ? std::clamp(std::atoll(s_TestPad), 0LL, 4000000LL) : 0;
+		std::thread([text = std::move(text), number, padSize, lookup = s_Report.Lookup, matchID = s_MatchID, player = NetLockstep::GetLocalPlayer() + 1]() mutable {
+			if (padSize > 0) {
+				std::minstd_rand letters;
+				for (long long i = 0; i < padSize; ++i) {
+					text += static_cast<char>('a' + letters() % 26);
+				}
+				text += '\n';
+			}
+			std::vector<std::string> pieces = PackEvidence(text);
+			std::optional<sockaddr_in> address;
+			for (int waitedS = 0; !address && waitedS <= c_EvidenceLookupWaitS; ++waitedS) {
+				if (waitedS > 0) {
+					std::this_thread::sleep_for(std::chrono::seconds(1));
+				}
+				std::lock_guard<std::mutex> lock(lookup->Mutex);
+				address = lookup->Address;
+			}
+			int evidenceSocket = address ? NetSocket::OpenUDP() : -1;
+			for (int pass = 0; pass < 2 && evidenceSocket >= 0; ++pass) {
+				if (pass > 0) {
+					std::this_thread::sleep_for(c_EvidenceResendDelay);
+				}
+				for (size_t part = 0; part < pieces.size(); ++part) {
+					std::string datagram = std::format("CCO1 desync\nv=1\nmatch={:016x}\nplayer={}\nn={}\npart={}\nparts={}\ndata={}", matchID, player, number, part + 1, pieces.size(), pieces[part]);
+					sendto(evidenceSocket, datagram.data(), datagram.size(), 0, reinterpret_cast<const sockaddr*>(&*address), sizeof(sockaddr_in));
+					std::this_thread::sleep_for(c_EvidencePieceInterval);
+				}
+			}
+			NetSocket::Close(evidenceSocket);
+		}).detach();
+	}
+
+	/// Starts keeping the log for the evidence of a desync, after this game's header, how it was set up and its latest timing and input lines. Not when it is being kept already, the match's stats are off or c_MaxEvidenceCaptures desyncs were kept already.
+	void OpenEvidenceCapture() {
+		std::lock_guard<std::mutex> lock(s_EvidenceMutex);
+		if (!s_Report.Lookup || s_Evidence.IsOpen || s_Evidence.Count >= c_MaxEvidenceCaptures) {
+			return;
+		}
+		++s_Evidence.Count;
+		s_Evidence.IsOpen = true;
+		s_Evidence.OpenedAt = Clock::now();
+		s_Evidence.HasDump = false;
+		s_Evidence.Text = s_EvidenceHeader + "\n" + s_EvidenceSetup;
+		for (const auto& [loggedAt, line]: s_Evidence.InputLines) {
+			s_Evidence.Text += line + "\n";
+		}
+	}
+
+	/// Stops keeping the log for the evidence of a desync, if it is being kept, and sends what was kept.
+	void CloseEvidenceCapture() {
+		std::string text;
+		int number = 0;
+		{
+			std::lock_guard<std::mutex> lock(s_EvidenceMutex);
+			if (!s_Evidence.IsOpen) {
+				return;
+			}
+			s_Evidence.IsOpen = false;
+			text = std::exchange(s_Evidence.Text, {});
+			number = s_Evidence.Count;
+		}
+		SendEvidence(std::move(text), number);
+	}
+
 	std::ofstream s_LogFile; //!< The log of the games that this machine plays, for players to send in when something goes wrong.
 
-	/// Passes what is written to it on to the log file, with the time at the start of each line there, and to stderr if wanted.
+	/// Passes what is written to it on to the log file, with the time at the start of each line there, and to stderr if wanted. Each finished line goes to OnLogLine too.
 	class LogBuffer : public std::streambuf {
 	public:
 		explicit LogBuffer(bool toStderr) :
@@ -464,6 +646,12 @@ namespace {
 				s_LogFile.put(static_cast<char>(character));
 			}
 			m_AtLineStart = character == '\n';
+			if (m_AtLineStart) {
+				OnLogLine(m_Line);
+				m_Line.clear();
+			} else {
+				m_Line += static_cast<char>(character);
+			}
 			return character;
 		}
 
@@ -478,6 +666,7 @@ namespace {
 	private:
 		bool m_ToStderr; //!< Whether what is written goes to stderr as well.
 		bool m_AtLineStart = true; //!< Whether what is written next starts a line.
+		std::string m_Line; //!< What has been written of the line so far.
 	};
 
 	LogBuffer s_LogBuffer(true);
@@ -487,6 +676,8 @@ namespace {
 
 	/// Writes this machine's Actors to the log, once per simulation update that a correction happens at. Both machines do it at the same update, so their logs can be compared to tell which Actors differed and how.
 	void DumpActorsForCorrection() {
+		// A correction without a desync found here, as when only the other machine found it, has its evidence too.
+		OpenEvidenceCapture();
 		if (s_DumpedAtUpdate == s_SimUpdate) {
 			return;
 		}
@@ -1057,6 +1248,14 @@ void NetLockstep::BeginSimUpdate() {
 	if (Clock::now() >= s_Report.NextAt) {
 		SendReport(false);
 	}
+	{
+		// The evidence of a desync is all there once its correction is over and the Actors were dumped for it, or after c_EvidenceCaptureTime in any case.
+		std::unique_lock<std::mutex> lock(s_EvidenceMutex);
+		if (s_Evidence.IsOpen && ((!s_CorrectionIsWanted && s_Evidence.HasDump) || Clock::now() - s_Evidence.OpenedAt >= c_EvidenceCaptureTime)) {
+			lock.unlock();
+			CloseEvidenceCapture();
+		}
+	}
 	s_LastUpdateWaitS = 0.0;
 	if (s_ArtificialHitchMS > 0 && s_SimUpdate % 60 == 0) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(s_ArtificialHitchMS));
@@ -1588,6 +1787,7 @@ void NetLockstep::Stop() {
 		s_Log << std::format("Lockstep: waited for the other machine's input {:.1f}% of the time, {:.0f} ms over {:.0f} s.", playedS > 0.0 ? 0.1 * s_WaitedMS / playedS : 0.0, s_WaitedMS, playedS) << std::endl;
 	}
 	s_Log << std::format("Lockstep: input delay ended at {} updates, with a ping of about {:.0f} ms. {} of {} datagrams were thrown away.", s_InputDelay, s_PingSamplesMS.empty() ? 0.0 : s_PingSamplesMS.back(), s_LostMessageCount, s_SentMessageCount) << std::endl;
+	CloseEvidenceCapture();
 	SendReport(true);
 	s_LogFile.close();
 	ResetChat();
@@ -1686,6 +1886,8 @@ std::string NetLockstep::GetOverlayText() {
 }
 
 void NetLockstep::EndGame(const std::string& reason, const char* end) {
+	// The correction of a desync ends with the game, and the reason can name the other player.
+	CloseEvidenceCapture();
 	s_Log << "Lockstep: the game ended at update " << s_SimUpdate << ": " << reason << std::endl;
 	// The first ending is the one. A game started from the command line is only stopped, and reported on, once the program quits.
 	if (!s_Report.End) {
@@ -1821,7 +2023,8 @@ void NetLockstep::PrepareGameStart() {
 		s_Active = true;
 		OpenLog(s_LocalPlayer == 0);
 		s_Log << "Lockstep: starting a game from the menus with " << s_PeerName << ", playing as player " << s_LocalPlayer + 1 << "." << std::endl;
-		s_DetailLog << "The game as set up in the lobby:\n" << NetLobby::GetSetup().ToText() << "\nWhat both machines agreed on:\n" << NetLobby::GetAgreementText() << std::flush;
+		s_EvidenceSetup = "The game as set up in the lobby:\n" + NetLobby::GetSetup().ToText() + "\nWhat both machines agreed on:\n" + NetLobby::GetAgreementText();
+		s_DetailLog << s_EvidenceSetup << std::flush;
 		// Loading the game sends nothing, until the first simulation update.
 		StartKeepAlive(0);
 		// Test only: the first game takes this many seconds longer to load, for trying out how the connection gets through a long load. Only the first, so that the Duel test's later matches keep their timing.
@@ -1842,6 +2045,10 @@ void NetLockstep::PrepareGameStart() {
 	// The match's reports start over, and go to the lobby server that the lobby uses, which a thread looks up so that a name that takes long to look up can't hold the game up.
 	s_Report = {};
 	s_Report.NextAt = Clock::now() + std::chrono::seconds(60);
+	{
+		std::lock_guard<std::mutex> lock(s_EvidenceMutex);
+		s_Evidence = {};
+	}
 	std::string serverAddress = NetLobby::GetServerAddressText();
 	size_t portStart = serverAddress.rfind(':');
 	std::string serverHost = serverAddress.substr(0, portStart);
@@ -2706,6 +2913,7 @@ void NetLockstep::CompareStateHashes(long long simUpdate) {
 	if (localHash->second == remoteHash->second) {
 		++s_MatchedHashCount;
 	} else if (!s_Desynced && !s_CorrectionIsWanted) {
+		OpenEvidenceCapture();
 		s_Log << std::format("Lockstep: DESYNC! The machines stopped matching by update {}. This one has {:016x} ({}), the other one has {:016x}.", simUpdate, localHash->second, DescribeStateHashParts(s_StateHashParts[simUpdate]), remoteHash->second) << std::endl;
 		// The hash is taken as an update starts, so the state stopped matching during the update before. Its checkpoints tell at which step, and the Actors as they were at the hash tell which of them differed.
 		if (!DeterminismChecker::WriteHistory(s_DetailLog, simUpdate - 1, std::format("Lockstep checkpoint at update {}: ", simUpdate - 1))) {
