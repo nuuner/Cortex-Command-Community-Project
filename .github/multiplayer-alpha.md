@@ -1,4 +1,4 @@
-A test build of two-player games over a LAN or the internet for the Cortex Command Community Project. Only the Duel Activity is supported so far. Expect bugs.
+A test build of two-player games over a LAN or the internet for the Cortex Command Community Project. Duel and Brain vs Brain are the Activities tested so far. Expect bugs.
 
 ## New in alpha 18
 
@@ -49,7 +49,7 @@ There is no build for Intel Macs yet.
 ## Host a game
 
 1. In the main menu, click Scenario Battle.
-2. Choose the Duel Activity, pick a scene and click Start Here.
+2. Choose the Duel or Brain vs Brain Activity, pick a scene and click Start Here.
 3. Set Multiplayer to LAN, Online or Online (code only). Online shows a six-character code in the title.
 4. Put yourself (P1) on a team. Once the other player has joined, picked the other team and is ready, click Start Game.
 

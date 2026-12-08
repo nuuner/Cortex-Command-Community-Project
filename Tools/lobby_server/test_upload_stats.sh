@@ -6,10 +6,14 @@ cat > "$T/fakecurl" <<'EOS'
 #!/bin/sh
 echo "$@" >> "$FAKE_LOG"
 while [ $# -gt 0 ]; do
-  case $1 in --upload-file) cp "$2" "$FAKE_BODY.$(date +%s%N 2>/dev/null || echo $$)$$.$RANDOM" ;; esac
+  case $1 in
+    --upload-file) cp "$2" "$FAKE_BODY.$(date +%s%N 2>/dev/null || echo $$)$$.$RANDOM"; up=1 ;;
+    --output) out=$2 ;;
+  esac
   last=$1; shift
 done
 echo "$last" >> "$FAKE_LOG.urls"
+[ -z "$up" ] && [ -n "$FAKE_GET" ] && cp "$FAKE_GET" "$out"
 [ -z "$FAKE_FAIL" ]
 EOS
 cat > "$T/failcurl" <<'EOS'
@@ -49,5 +53,26 @@ reset
 echo old > "$T/stats/2020-01-02-03.log"
 STATS_FILE_KEY= STATS_CURL="$T/fakecurl" sh "$here/upload_stats.sh"
 check "unset key uploads nothing" '[ ! -e "$T/log" ] && [ -e "$T/stats/2020-01-02-03.log" ]'
+
+# restore: current hour's object is fetched, decrypted and written
+reset
+echo restored | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:STATS_FILE_KEY -out "$T/get.enc"
+FAKE_GET="$T/get.enc" STATS_CURL="$T/fakecurl" sh "$here/upload_stats.sh" restore
+check "restore writes the decrypted hour" '[ "$(cat "$T/stats/$cur.log")" = restored ]'
+check "restore asks for the current hour's object" 'rg -q "/bkt/$(echo $cur | sed "s|-|/|g").log.enc" "$T/log.urls"'
+check "restore sends no upload" '! rg -q -- "--upload-file" "$T/log"'
+check "key not in restore curl args" '! rg -q testkey "$T/log"'
+
+reset
+STATS_CURL="$T/failcurl" sh "$here/upload_stats.sh" restore
+check "failed GET leaves no file" '[ -z "$(ls "$T/stats")" ]'
+echo garbage > "$T/get.bad"
+FAKE_GET="$T/get.bad" STATS_CURL="$T/fakecurl" sh "$here/upload_stats.sh" restore
+check "undecryptable GET leaves no file" '[ -z "$(ls "$T/stats")" ]'
+
+reset
+echo local > "$T/stats/$cur.log"
+FAKE_GET="$T/get.enc" STATS_CURL="$T/fakecurl" sh "$here/upload_stats.sh" restore
+check "existing local file not overwritten" '[ "$(cat "$T/stats/$cur.log")" = local ]'
 
 [ $fails = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

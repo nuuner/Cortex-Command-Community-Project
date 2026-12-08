@@ -85,6 +85,11 @@ The probe registers a private game named `probe` and removes it again. It contac
 Player addresses (public and LAN), game names, player names, activity and scene names, and all relayed
 game traffic. Relayed traffic is not encrypted. Logs mask the last two bytes of addresses.
 
+A `stats` request carries match numbers (ping, input delay, waits, desyncs) and no names or chat. The server
+stores each report with the full IP address in an hourly file in `STATS_DIR`. It encrypts these files and
+uploads them to a storage bucket (`STATS_ENDPOINT`, `STATS_BUCKET`). The secrets are `B2_KEY_ID`, `B2_APP_KEY`
+and `STATS_FILE_KEY`. On start the container restores the current hour's file from the bucket.
+
 ## Known limits
 
 - There is no authentication. Someone who can spoof source IP addresses can fill the public list, push held codes out, burn another IP's rate allowance, or use up a victim IP's session allowance with spoofed joins.

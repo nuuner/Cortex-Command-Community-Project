@@ -39,6 +39,10 @@ assert "relay 1 direct 2" in out
 assert "10.0.0.0/24: 2" in out and "10.0.9.0/24: 1" in out
 assert t.summarize([]) == "No matches."
 
+# a late lower-seq line does not replace the final report
+late = t.summarize([line("10.0.0.1", seq=2, final=1), line("10.0.0.1", seq=1, final=0, end="running")])
+assert "ended without a final report: 0" in late, late
+
 # a file that fails to decrypt is named and skipped
 def dec(data):
     if data == b"bad":
@@ -48,4 +52,34 @@ def dec(data):
 lines2, failed = t.gather(["2026/12/07/10", "2026/12/07/11", "2026/12/07/12"],
                           {"2026/12/07/10": b"x\n", "2026/12/07/11": b"bad"}.get, dec)
 assert lines2 == ["x"] and failed == ["2026/12/07/11"], (lines2, failed)
+print("ok")
+
+# a failed download warns on stderr and goes on; 404 is silent
+import tempfile
+d = tempfile.mkdtemp()
+fake = os.path.join(d, "fakecurl")
+open(fake, "w").write("""#!/bin/sh
+for a; do u=$a; done
+case $u in
+  */10.log.enc) printf 'data200';;
+  */11.log.enc) printf '404';;
+  */12.log.enc) printf 'oops500';;
+  *) exit 7;;
+esac
+""")
+os.chmod(fake, 0o755)
+os.environ.update(B2_KEY_ID="k", B2_APP_KEY="a", STATS_CURL=fake)
+import contextlib
+import io
+err = io.StringIO()
+with contextlib.redirect_stderr(err):
+    got = [t.make_fetch()(n) for n in ("10", "11", "12", "13")]
+assert got == [b"data", None, None, None], got
+assert "12.log.enc not downloaded (HTTP 500)" in err.getvalue() and "13.log.enc not downloaded (curl exit 7)" in err.getvalue() and "11" not in err.getvalue(), err.getvalue()
+os.environ["STATS_CURL"] = os.path.join(d, "nonexistent")
+try:
+    t.make_fetch()("10")
+    raise AssertionError("expected exit")
+except SystemExit as e:
+    assert "curl not found" in str(e)
 print("ok")

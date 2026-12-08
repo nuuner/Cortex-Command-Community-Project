@@ -40,7 +40,13 @@ def summarize(lines):
         if r is None:
             skipped += 1
             continue
-        last[(r["match"], r["player"])] = r  # lines are in time order; the last report wins
+        try:
+            r["seq"] = int(r.get("seq", 0))
+        except ValueError:
+            r["seq"] = 0
+        k = (r["match"], r["player"])
+        if k not in last or r["seq"] >= last[k]["seq"]:  # highest seq wins, a later line breaks ties
+            last[k] = r
     if not last:
         return "No matches."
     reps = list(last.values())
@@ -94,14 +100,18 @@ def make_fetch():
     user = "%s:%s" % (os.environ["B2_KEY_ID"], os.environ["B2_APP_KEY"])
 
     def fetch(name):
-        p = subprocess.run([curl, "--silent", "--aws-sigv4", "aws:amz:eu-central-003:s3", "--user", user,
-                            "--write-out", "%{http_code}", "--output", "-", "%s/%s/%s.log.enc" % (ENDPOINT, BUCKET, name)],
-                           capture_output=True)
+        try:
+            p = subprocess.run([curl, "--silent", "--max-time", "60", "--aws-sigv4", "aws:amz:eu-central-003:s3", "--user", user,
+                                "--write-out", "%{http_code}", "--output", "-", "%s/%s/%s.log.enc" % (ENDPOINT, BUCKET, name)],
+                               capture_output=True)
+        except FileNotFoundError:
+            sys.exit("curl not found: %s" % curl)
         code = p.stdout[-3:]
         if code == b"404":
             return None
         if code != b"200":
-            raise SystemExit("download of %s failed: HTTP %s" % (name, code.decode()))
+            print("warning: %s.log.enc not downloaded (%s), skipped" % (name, "HTTP " + code.decode() if p.returncode == 0 else "curl exit %d" % p.returncode), file=sys.stderr)
+            return None
         return p.stdout[:-3]
 
     return fetch
