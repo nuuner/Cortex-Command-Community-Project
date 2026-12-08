@@ -243,7 +243,7 @@ fn small(v: &str) -> Option<u16> {
 fn base64_ok(v: &str) -> bool {
     let body = v.trim_end_matches('=');
     (4..=crate::state::DESYNC_DATA_MAX).contains(&v.len())
-        && v.len() % 4 == 0
+        && v.len().is_multiple_of(4)
         && v.len() - body.len() <= 2
         && body
             .bytes()
