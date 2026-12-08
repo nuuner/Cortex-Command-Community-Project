@@ -138,8 +138,9 @@ def report_desyncs(lines, out_dir=None):
         if len(setup) == 3:
             out.append("Game: %s on %s" % (setup[1], setup[2]))
         agreed = {p: agreement(v["text"]) for p, v in ps.items()}
-        mods = next(iter(agreed.values()))
-        out.append("mods: " + ", ".join(k[4:] for k in mods if k.startswith("mod ") and k != "mod loading order"))
+        used = next((a for a in agreed.values() if a), {})  # player 1's agreed block, else player 2's
+        out.append("global scripts: " + ", ".join(k[14:] for k in used if k.startswith("global script ")))
+        out.append("mods: " + ", ".join(k[4:] for k in used if k.startswith("mod ") and k != "mod loading order"))
         if len(ps) == 2:
             a, b = agreed[1], agreed[2]
             out += ["differs: %s: %s / %s" % (k, a.get(k, "-"), b.get(k, "-")) for k in a.keys() | b.keys() if a.get(k) != b.get(k)]

@@ -91,7 +91,7 @@ import zlib
 
 def evidence(player):
     host = player == 1
-    agreed = ["game version\t7.0.0", "mod Base.rte\tversion 1", "mod Foo.rte\tversion 2", "mod loading order\tBase.rte Foo.rte"]
+    agreed = ["game version\t7.0.0", "mod Base.rte\tversion 1", "mod Foo.rte\tversion 2", "global script Bar.lua\ton", "mod loading order\tBase.rte Foo.rte"]
     if host:
         agreed.insert(1, "global script Foo.lua\ton")
     inp = "Lockstep input: player %d on device 1, got 4 key, 0 mouse move and 0 mouse button events, aim 0.00 0.00."
@@ -134,7 +134,7 @@ od = tempfile.mkdtemp()
 rep = t.report_desyncs(both + both[::-1], od)
 print(rep)
 for s in ("Duel", "Highlands Bunkers", "DESYNC by update", "objects DIFFERENT", "First difference at update", "step 'MOs travelled'",
-          "differs: global script Foo.lua: on / -", "mods: Base.rte, Foo.rte"):
+          "differs: global script Foo.lua: on / -", "mods: Base.rte, Foo.rte", "global scripts: Foo.lua, Bar.lua"):
     assert s in rep, s
 assert open(os.path.join(od, "a-1-player1.txt")).read() == h and open(os.path.join(od, "a-1-player2.txt")).read() == j
 
@@ -146,6 +146,10 @@ bad[1] = bad[1].rsplit("data=", 1)[0] + "data=!!!!"
 assert t.rebuild_desyncs(bad)[0]["players"][2]["missing"] == [2]
 solo = t.report_desyncs(pieces(h, 1))
 assert "DESYNC! The machines stopped matching by update 300" in solo and "player 2's evidence is missing" in solo, solo
+
+nohead = pieces(h.replace("What both machines agreed on:", "x"), 1) + pieces(j, 2)
+nr = t.report_desyncs(nohead)
+assert "mods: Base.rte, Foo.rte" in nr and "global scripts: Bar.lua" in nr, nr
 
 multi = t.rebuild_desyncs(pieces(h, 1, n=1) + pieces(h, 1, n=2) + pieces(j, 2, n=1) + pieces(h, 1, match="b", n=1) + pieces(j, 2, n=2))
 assert [(e["match"], e["n"]) for e in multi] == [("a", 1), ("a", 2), ("b", 1)], multi
