@@ -59,6 +59,12 @@ const SESSIONS_PER_GAME: usize = 8;
 pub const STATS_PER_IP_PER_MIN: usize = 12;
 /// Bytes of `stats` lines kept per 24 hours, all senders together.
 pub const STATS_BYTES_PER_DAY: usize = 20_000_000;
+/// `desync` pieces kept per source IP in any minute.
+pub const DESYNC_PER_IP_PER_MIN: usize = 600;
+/// Bytes of `desync` lines kept per 24 hours, all senders together.
+pub const DESYNC_BYTES_PER_DAY: usize = 200_000_000;
+/// Longest `data` value of a `desync` piece.
+pub const DESYNC_DATA_MAX: usize = 1100;
 const LOG_MAX: usize = 1000;
 const CODE_TRIES: usize = 100;
 
@@ -112,6 +118,61 @@ struct Relay {
 
 /// `games` is the truth. The other collections are indexes that only
 /// `put` and `detach` touch, so they cannot drift from it.
+/// Per-IP-per-minute and all-senders-per-day limits on one kind of accepted line.
+#[derive(Default)]
+struct Quota {
+    /// When each IP's lines of the last minute were accepted.
+    ips: HashMap<Ipv4Addr, VecDeque<Duration>>,
+    /// Accepted lines of the last 24 hours: when and how long.
+    day: VecDeque<(Duration, usize)>,
+    bytes: usize,
+}
+
+impl Quota {
+    fn forget_day(&mut self, now: Duration) {
+        while let Some(&(t, len)) = self.day.front() {
+            if now.saturating_sub(t) < Duration::from_secs(24 * 3600) {
+                break;
+            }
+            self.day.pop_front();
+            self.bytes -= len;
+        }
+    }
+
+    fn ok(
+        &mut self,
+        now: Duration,
+        ip: Ipv4Addr,
+        len: usize,
+        per_min: usize,
+        per_day: usize,
+    ) -> bool {
+        self.forget_day(now);
+        let q = self.ips.entry(ip).or_default();
+        while q
+            .front()
+            .is_some_and(|t| now.saturating_sub(*t) >= Duration::from_secs(60))
+        {
+            q.pop_front();
+        }
+        if q.len() >= per_min || self.bytes + len > per_day {
+            return false;
+        }
+        q.push_back(now);
+        self.day.push_back((now, len));
+        self.bytes += len;
+        true
+    }
+
+    fn expire(&mut self, now: Duration) {
+        self.forget_day(now);
+        self.ips.retain(|_, q| {
+            q.back()
+                .is_some_and(|t| now.saturating_sub(*t) < Duration::from_secs(60))
+        });
+    }
+}
+
 pub struct State {
     random: Box<dyn FnMut() -> u64>,
     games: HashMap<String /* secret */, Game>,
@@ -152,11 +213,8 @@ pub struct State {
     log: Vec<String>,
     /// Accepted `stats` lines not yet taken.
     stats: Vec<(SocketAddrV4, String)>,
-    /// When each IP's `stats` of the last minute were accepted.
-    stats_ips: HashMap<Ipv4Addr, VecDeque<Duration>>,
-    /// Accepted `stats` lines of the last 24 hours: when and how long.
-    stats_day: VecDeque<(Duration, usize)>,
-    stats_bytes: usize,
+    stats_quota: Quota,
+    desync_quota: Quota,
     /// Games `list` looked at, for the complexity test.
     #[cfg(test)]
     visited: std::cell::Cell<usize>,
@@ -261,9 +319,8 @@ impl State {
             budget_logged: (None, None),
             log: Vec::new(),
             stats: Vec::new(),
-            stats_ips: HashMap::new(),
-            stats_day: VecDeque::new(),
-            stats_bytes: 0,
+            stats_quota: Quota::default(),
+            desync_quota: Quota::default(),
             #[cfg(test)]
             visited: std::cell::Cell::new(0),
         }
@@ -281,35 +338,6 @@ impl State {
 
     pub fn take_stats(&mut self) -> Vec<(SocketAddrV4, String)> {
         std::mem::take(&mut self.stats)
-    }
-
-    /// Forgets the `stats` of the last 24 hours that have aged out.
-    fn stats_forget_day(&mut self, now: Duration) {
-        while let Some(&(t, len)) = self.stats_day.front() {
-            if now.saturating_sub(t) < Duration::from_secs(24 * 3600) {
-                break;
-            }
-            self.stats_day.pop_front();
-            self.stats_bytes -= len;
-        }
-    }
-
-    fn stats_ok(&mut self, now: Duration, ip: Ipv4Addr, len: usize) -> bool {
-        self.stats_forget_day(now);
-        let q = self.stats_ips.entry(ip).or_default();
-        while q
-            .front()
-            .is_some_and(|t| now.saturating_sub(*t) >= Duration::from_secs(60))
-        {
-            q.pop_front();
-        }
-        if q.len() >= STATS_PER_IP_PER_MIN || self.stats_bytes + len > STATS_BYTES_PER_DAY {
-            return false;
-        }
-        q.push_back(now);
-        self.stats_day.push_back((now, len));
-        self.stats_bytes += len;
-        true
     }
 
     fn listed(&self, now: Duration, code: &str) -> Option<&Game> {
@@ -662,7 +690,26 @@ impl State {
             Request::Join { code, lan } => self.join(now, from, budget, code, lan, &mut out),
             Request::Relay { key } => self.relay(now, from, budget, key, &mut out),
             Request::Stats { line } => {
-                if self.stats_ok(now, *from.ip(), line.len()) {
+                let q = &mut self.stats_quota;
+                if q.ok(
+                    now,
+                    *from.ip(),
+                    line.len(),
+                    STATS_PER_IP_PER_MIN,
+                    STATS_BYTES_PER_DAY,
+                ) {
+                    self.stats.push((from, line));
+                }
+            }
+            Request::Desync { line } => {
+                let q = &mut self.desync_quota;
+                if q.ok(
+                    now,
+                    *from.ip(),
+                    line.len(),
+                    DESYNC_PER_IP_PER_MIN,
+                    DESYNC_BYTES_PER_DAY,
+                ) {
                     self.stats.push((from, line));
                 }
             }
@@ -1041,11 +1088,8 @@ impl State {
 
     pub fn expire(&mut self, now: Duration) {
         self.rates.clear();
-        self.stats_forget_day(now);
-        self.stats_ips.retain(|_, q| {
-            q.back()
-                .is_some_and(|t| now.saturating_sub(*t) < Duration::from_secs(60))
-        });
+        self.stats_quota.expire(now);
+        self.desync_quota.expire(now);
         self.sweep(now);
         self.check();
     }
@@ -2323,6 +2367,94 @@ mod tests {
         s.handle(S, a("1.2.3.4:5"), &stats_dgram());
         assert_eq!(s.budget.0, before);
         s.expire(S * 120);
-        assert!(s.stats_ips.is_empty());
+        assert!(s.stats_quota.ips.is_empty());
+    }
+
+    fn desync_dgram() -> Vec<u8> {
+        let data = "A".repeat(DESYNC_DATA_MAX);
+        format!(
+            "CCO1 desync\nv=1\nmatch=0123456789abcdef\nplayer=1\nn=1\npart=1\nparts=1\ndata={data}"
+        )
+        .into_bytes()
+    }
+    /// The `i`th piece from `ip`, 20 a second so only the desync limits can refuse.
+    fn piece(s: &mut State, t0: Duration, ip: &str, i: usize) {
+        let t = t0 + Duration::from_millis(50 * i as u64);
+        s.handle(t, a(&format!("{ip}:{}", i + 1)), &desync_dgram());
+    }
+    fn stats_taken(s: &mut State) -> usize {
+        s.take_stats()
+            .iter()
+            .filter(|(_, l)| !l.starts_with("desync\t"))
+            .count()
+    }
+    #[test]
+    fn desync_pieces_are_taken_without_reply() {
+        let mut s = st();
+        let before = s.budget.0;
+        assert!(s.handle(S, a("1.2.3.4:5"), &desync_dgram()).is_empty());
+        assert_eq!(s.budget.0, before);
+        let got = s.take_stats();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].0, a("1.2.3.4:5"));
+        assert!(got[0]
+            .1
+            .starts_with("desync\tv=1\tmatch=0123456789abcdef\t"));
+        assert!(s.handle(S, a("1.2.3.4:5"), b"CCO1 desync\nv=1").is_empty());
+        assert!(s.take_stats().is_empty());
+        s.expire(S * 120);
+        assert!(s.desync_quota.ips.is_empty());
+    }
+    #[test]
+    fn desync_pieces_are_limited_per_ip_per_minute() {
+        let mut s = st();
+        for i in 0..DESYNC_PER_IP_PER_MIN {
+            piece(&mut s, S, "1.2.3.4", i);
+        }
+        s.handle(S * 35, a("1.2.3.4:9999"), &desync_dgram());
+        assert_eq!(s.take_stats().len(), DESYNC_PER_IP_PER_MIN);
+        s.handle(S * 62, a("1.2.3.4:9999"), &desync_dgram());
+        assert_eq!(s.take_stats().len(), 1);
+    }
+    #[test]
+    fn desync_pieces_are_limited_per_day() {
+        let mut s = st();
+        let len = String::from_utf8(desync_dgram()).unwrap().len() - "CCO1 ".len();
+        let n = DESYNC_BYTES_PER_DAY / len;
+        for i in 0..=n {
+            // 500 pieces per IP, so only the daily cap can refuse
+            let ip = format!(
+                "{}.{}.{}.1",
+                1 + i / 500 / 62500,
+                (i / 500 / 250) % 250 + 1,
+                (i / 500) % 250 + 1
+            );
+            piece(&mut s, S, &ip, i % 500);
+        }
+        assert_eq!(s.take_stats().len(), n);
+        s.handle(S * 3600, a("9.9.9.9:5"), &desync_dgram());
+        assert!(s.take_stats().is_empty());
+        s.handle(S * (24 * 3600 + 2), a("9.9.9.9:5"), &desync_dgram());
+        assert_eq!(s.take_stats().len(), 1);
+    }
+    #[test]
+    fn reports_and_pieces_do_not_share_limits() {
+        let mut s = st();
+        for i in 0..DESYNC_PER_IP_PER_MIN {
+            piece(&mut s, S, "1.2.3.4", i);
+        }
+        s.take_stats();
+        for i in 0..STATS_PER_IP_PER_MIN {
+            s.handle(S * 40, a(&format!("1.2.3.4:{}", i + 1)), &stats_dgram());
+        }
+        assert_eq!(stats_taken(&mut s), STATS_PER_IP_PER_MIN);
+        for i in 0..STATS_PER_IP_PER_MIN {
+            s.handle(S * 40, a(&format!("5.6.7.8:{}", i + 1)), &stats_dgram());
+        }
+        s.take_stats();
+        for i in 0..DESYNC_PER_IP_PER_MIN {
+            piece(&mut s, S * 41, "5.6.7.8", i);
+        }
+        assert_eq!(s.take_stats().len(), DESYNC_PER_IP_PER_MIN);
     }
 }

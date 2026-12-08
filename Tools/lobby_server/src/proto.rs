@@ -40,6 +40,10 @@ pub enum Request {
     Stats {
         line: String,
     },
+    /// One piece of a desync's log: `desync`, then the validated pairs in `DESYNC_KEYS` order, joined by tabs.
+    Desync {
+        line: String,
+    },
 }
 
 pub struct GameLine {
@@ -223,6 +227,56 @@ fn stats(pairs: &[&str]) -> Option<Request> {
     })
 }
 
+/// The keys of a `desync` piece, in the order they are stored.
+const DESYNC_KEYS: [&str; 7] = ["v", "match", "player", "n", "part", "parts", "data"];
+
+/// 1 to 3 digits, no sign.
+fn small(v: &str) -> Option<u16> {
+    if (1..=3).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_digit()) {
+        v.parse().ok()
+    } else {
+        None
+    }
+}
+
+/// Standard base64 with padding, a multiple of 4 characters.
+fn base64_ok(v: &str) -> bool {
+    let body = v.trim_end_matches('=');
+    (4..=crate::state::DESYNC_DATA_MAX).contains(&v.len())
+        && v.len() % 4 == 0
+        && v.len() - body.len() <= 2
+        && body
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
+}
+
+/// Every key exactly once with a valid value, else None.
+fn desync(pairs: &[&str]) -> Option<Request> {
+    let mut found: [Option<&str>; DESYNC_KEYS.len()] = [None; DESYNC_KEYS.len()];
+    for p in pairs {
+        let (k, v) = p.split_once('=')?;
+        let i = DESYNC_KEYS.iter().position(|x| *x == k)?;
+        let ok = match k {
+            "v" => v == "1",
+            "match" => hex16(v).is_some(),
+            "player" => matches!(v, "1" | "2"),
+            "n" => matches!(small(v), Some(1..=3)),
+            "part" | "parts" => small(v).is_some(),
+            _ => base64_ok(v),
+        };
+        if found[i].is_some() || !ok {
+            return None;
+        }
+        found[i] = Some(p);
+    }
+    let all: Vec<&str> = found.into_iter().collect::<Option<_>>()?;
+    let num = |i: usize| small(all[i].split_once('=')?.1);
+    let (part, parts) = (num(4)?, num(5)?);
+    ((1..=256).contains(&parts) && (1..=parts).contains(&part)).then(|| Request::Desync {
+        line: format!("desync\t{}", all.join("\t")),
+    })
+}
+
 /// None for anything that isn't a well-formed request.
 pub fn parse(datagram: &[u8]) -> Option<Request> {
     if datagram.len() > crate::state::MAX_DATAGRAM
@@ -273,6 +327,7 @@ pub fn parse(datagram: &[u8]) -> Option<Request> {
         }),
         ("relay", [key]) => Some(Request::Relay { key: hex16(key)? }),
         ("stats", pairs) => stats(pairs),
+        ("desync", pairs) => desync(pairs),
         _ => None,
     }
 }
@@ -688,5 +743,81 @@ mod tests {
         }
         assert!(parse(&stats_with(&[("sent", "123456789012")])).is_some());
         assert!(parse(b"CCO1 stats").is_none());
+    }
+    const DESYNC: [(&str, &str); 7] = [
+        ("v", "1"),
+        ("match", "0123456789abcdef"),
+        ("player", "2"),
+        ("n", "3"),
+        ("part", "2"),
+        ("parts", "5"),
+        ("data", "eJwDAAAAAAE="),
+    ];
+    fn desync_with(change: &[(&str, &str)]) -> Vec<u8> {
+        let mut d = String::from("CCO1 desync");
+        for (k, v) in DESYNC {
+            let v = change.iter().find(|c| c.0 == k).map_or(v, |c| c.1);
+            d += &format!("\n{k}={v}");
+        }
+        d.into_bytes()
+    }
+    #[test]
+    fn parses_desync_in_table_order() {
+        let want = format!(
+            "desync\t{}",
+            DESYNC.map(|(k, v)| format!("{k}={v}")).join("\t")
+        );
+        assert!(want.starts_with("desync\tv=1\tmatch="));
+        match parse(&desync_with(&[])) {
+            Some(Request::Desync { line }) => assert_eq!(line, want),
+            _ => panic!(),
+        }
+        let text = String::from_utf8(desync_with(&[])).unwrap();
+        let mut rows: Vec<&str> = text.split('\n').skip(1).collect();
+        rows.reverse();
+        let d = format!("CCO1 desync\n{}", rows.join("\n"));
+        match parse(d.as_bytes()) {
+            Some(Request::Desync { line }) => assert_eq!(line, want),
+            _ => panic!(),
+        }
+        let max = "A".repeat(1100);
+        assert!(parse(&desync_with(&[("data", &max)])).is_some());
+    }
+    #[test]
+    fn rejects_bad_desync() {
+        let long = "A".repeat(1101);
+        let mut unknown = desync_with(&[]);
+        unknown.extend_from_slice(b"\nx=1");
+        let mut dup = desync_with(&[]);
+        dup.extend_from_slice(b"\nn=1");
+        let missing = String::from_utf8(desync_with(&[])).unwrap();
+        let missing = missing
+            .rsplit_once('\n')
+            .unwrap()
+            .0
+            .to_string()
+            .into_bytes();
+        for d in [
+            desync_with(&[("data", &long)]),
+            desync_with(&[("data", "ab-d")]),
+            desync_with(&[("data", "abcdef")]),
+            desync_with(&[("data", "")]),
+            desync_with(&[("data", "a=cd")]),
+            desync_with(&[("part", "3"), ("parts", "2")]),
+            desync_with(&[("part", "0")]),
+            desync_with(&[("parts", "257")]),
+            desync_with(&[("n", "4")]),
+            desync_with(&[("n", "0")]),
+            desync_with(&[("player", "3")]),
+            desync_with(&[("v", "2")]),
+            desync_with(&[("match", "0123456789ABCDEF")]),
+            desync_with(&[("part", "+1")]),
+            desync_with(&[("part", "0001")]),
+            unknown,
+            dup,
+            missing,
+        ] {
+            assert!(parse(&d).is_none(), "{}", String::from_utf8_lossy(&d));
+        }
     }
 }
