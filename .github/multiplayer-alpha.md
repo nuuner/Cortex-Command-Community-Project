@@ -2,15 +2,12 @@ A test build of two-player games over a LAN or the internet for the Cortex Comma
 
 ## New in alpha 18
 
+- Chat accepts Russian, Ukrainian and Belarusian letters.
 - Brain vs Brain: you always see your own build area, also when the fight starts with Fog of War on.
 - Fog of War is the same on both machines.
 - The game reports match numbers (ping, input delay, waits, desyncs) and your IP address to the multiplayer server. No names or chat.
 
 Alpha 18 only plays against alpha 18.
-
-## New in alpha 17
-
-- Chat accepts Russian, Ukrainian and Belarusian letters.
 
 ## New in alpha 16
 
