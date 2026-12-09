@@ -448,6 +448,8 @@ void ScenarioActivityConfigGUI::PlaceHostedPlayers() {
 	m_LANHadPeer = NetLobby::HasPeer();
 	m_LANPeerLeft = false;
 	m_LANPeerName = NetLobby::GetPeerName();
+	// A team the joiner asked for while the host was picking was for the old setup; the joiner places themselves again.
+	NetLobby::TakeRequest();
 	PlaceInColumn(Players::PlayerTwo, m_LANHadPeer ? static_cast<int>(TeamRows::DisabledTeam) : -1);
 	PlaceInColumn(Players::PlayerThree, TeamRows::DisabledTeam);
 	PlaceInColumn(Players::PlayerFour, TeamRows::DisabledTeam);

@@ -529,6 +529,21 @@ const std::string& NetLobby::GetServerStatus() {
 	return s_ServerStatus;
 }
 
+std::string NetLobby::GetHostingText() {
+	if (!IsHosting()) {
+		return "";
+	}
+	if (IsOnline() && !GetServerStatus().empty()) {
+		return GetServerStatus();
+	}
+	std::string text = IsOnline() ? "Hosting an Online game" : "Hosting a LAN game";
+	if (HasPeer()) {
+		return text + " with " + GetPeerName() + (IsRelayed() ? " (relayed)." : ".");
+	}
+	text += ". Waiting for a player.";
+	return GetHostedReach() == Reach::OnlinePrivate && !GetHostedCode().empty() ? text + " Code: " + GetHostedCode() : text;
+}
+
 void NetLobby::SetHostedSetup(const Setup& setup) {
 	if (!s_Starting) {
 		s_Setup = setup;

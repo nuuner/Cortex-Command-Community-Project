@@ -7,6 +7,7 @@ Pass --online list|code|relay to play through a local lobby server instead of th
 Pass --server-delay-ms 50 with --online to have the lobby server 50 ms further away each way, through a proxy.
 Pass --chat to have the players send chat lines in the first match, one while it runs with a key held and one while it is paused.
 Pass --change-setup to have the host go back to the planet with the joiner in its lobby, and pick another Duel site there before the first match.
+Pass --disband button|main|solo to have the host go back to the planet with the joiner in its lobby, and end the game there: with Disband Lobby, by going to the main menu, or by starting a single player activity.
 Pass --force-resync 600 to have the host rebuild both games in the first match, through the relay with --online relay.
 Pass --fog --force-desync 300 to give both teams fog, and have the joiner change a box of its own alone, for the two to find and correct in the first match.
 Pass --stats to have both games report match stats to a local lobby server, and check the lines it stores. --stats ADDRESS sends them to ADDRESS instead, such as - or a name that doesn't resolve, and only checks that the matches play.
@@ -246,16 +247,23 @@ NAME = "type Test {}\nkey 40"
 JOIN = "click 480 356"
 JOIN_CODE = "click 553 381\ntypefile ../CODE.flag\nclick 643 381"
 LAN_CHECK_FIELDS = ("hosting", "joined", "peer", "scene", "team1", "team2", "ready", "controls",
-                    "active", "overlay", "ending", "fire", "online", "relayed", "code", "server", "chat", "picking")
+                    "active", "overlay", "ending", "fire", "online", "relayed", "code", "server", "chat", "picking", "hosting_text", "error")
 
 # The host goes back to the planet with the joiner in its lobby, stays there for longer than the lobby's timeout, picks another Duel site,
 # and puts itself on its team again. The joiner looks while the host is picking and once it has picked, and puts itself on its team again.
 HOST_PICK = ("key 41\nwait 700\nshot picking\ntouch PICKING\nwait 20000\nclick 607 228\nwait 500\nclick 848 190\nwait 700\n"
              "click 342 287\nwait 500\nshot repicked\ntouch REPICKED\n")
-JOINER_PICK = "waitfile PICKING\nwait 800\nlanstate host_picking\nwaitfile REPICKED\nwait 800\nlanstate after_pick\nclick 377 312\nwait 900\n"
+# The joiner's click on its team while the host picks is dropped: the joiner places itself again once the host has picked.
+JOINER_PICK = "waitfile PICKING\nwait 800\nlanstate host_picking\nclick 377 287\nwaitfile REPICKED\nwait 800\nlanstate after_pick\nclick 377 312\nwait 900\n"
+
+# The host goes back to the planet with the joiner in its lobby, and ends the game from there; the joiner looks once the host has.
+# Disband Lobby; Escape to the main menu; or Keepie Uppie (one player) from the activity list, its Isoun Sand Caves site, and Start Here.
+DISBAND = {"button": "click 64 508", "main": "key 41", "solo": "click 110 49\nclick 100 248\nwait 500\nclick 316 217\nwait 500\nclick 848 200"}
+HOST_DISBAND = "key 41\nwait 700\nshot planet\n{}\nwait 700\nshot disbanded\ntouch DISBANDED\nquit"
+JOINER_DISBAND = "waitfile DISBANDED\nwait 1500\nlanstate host_gone\nquit"
 
 
-def scripts(online, server_delay_ms=0, chat=False, change_setup=False):
+def scripts(online, server_delay_ms=0, chat=False, change_setup=False, disband=None):
     """The host's and the joiner's script for a mode. Online, both type a name with a space in it, which is cleaned out."""
     host, joiner = plain_scripts(online, server_delay_ms)
     if chat:
@@ -268,6 +276,9 @@ def scripts(online, server_delay_ms=0, chat=False, change_setup=False):
         host = host.replace("waitfile JOINED\n", "waitfile JOINED\n" + HOST_PICK, 1)
         joiner = joiner.replace("touch JOINED\n", "touch JOINED\n" + JOINER_PICK, 1)
         assert HOST_PICK in host and JOINER_PICK in joiner
+    if disband:
+        host = host[:host.index("waitfile JOINED\n")] + "waitfile JOINED\n" + HOST_DISBAND.format(DISBAND[disband])
+        joiner = joiner[:joiner.index("touch JOINED\n")] + "touch JOINED\n" + JOINER_DISBAND
     return host, joiner
 
 
@@ -329,15 +340,23 @@ def stage(root, run, script, fog=False):
     (run / "steps").write_text(script, encoding="utf-8")
 
 
-def check_change_setup(output):
-    """While the host was picking on the planet both stayed in the lobby, the joiner saw it picking, and both got the newly picked scene."""
-    expected = {"host": {"picking": dict(hosting="1", peer="1", picking="1"), "repicked": dict(hosting="1", peer="1", picking="0", team2="-1")},
-                "join": {"host_picking": dict(joined="1", peer="1", picking="1", ready="0"), "after_pick": dict(joined="1", peer="1", picking="0", team2="-1")}}
+def check_roles(output, expected):
+    """Checks the fields of each role's labels, as expected[role][label] has them, and returns each role's checks."""
+    found = {}
     for role, labels in expected.items():
-        checks = lan_checks(output / role)
+        checks = found[role] = lan_checks(output / role)
         for label, fields in labels.items():
             for field, value in fields.items():
                 assert checks[label][field] == value, (role, label, field, checks[label], value)
+    return found
+
+
+def check_change_setup(output, online=None):
+    """While the host was picking on the planet both stayed in the lobby, the joiner saw it picking, and both got the newly picked scene."""
+    hosting_text = f"Hosting {'an Online' if online else 'a LAN'} game with Testjoin{' (relayed)' if online == 'relay' else ''}."
+    expected = {"host": {"picking": dict(hosting="1", peer="1", picking="1", hosting_text=hosting_text), "repicked": dict(hosting="1", peer="1", picking="0", team2="-1")},
+                "join": {"host_picking": dict(joined="1", peer="1", picking="1", ready="0"), "after_pick": dict(joined="1", peer="1", picking="0", team2="-1")}}
+    for role, checks in check_roles(output, expected).items():
         before, picked = ("picking", "repicked") if role == "host" else ("joined", "after_pick")
         scenes = [checks[label]["scene"] for label in (before, picked, "changed")]
         assert scenes[0] != scenes[1] and scenes[1] != scenes[2], (role, "scenes before, as picked and after the Scene button", scenes)
@@ -598,7 +617,7 @@ def intrude(output, server_address, stop, result):
                 pass
 
 
-def test(exe, output, long_agreement=False, online=None, force_resync=None, server_delay_ms=0, chat=False, force_desync=None, fog=False, stats=None, change_setup=False):
+def test(exe, output, long_agreement=False, online=None, force_resync=None, server_delay_ms=0, chat=False, force_desync=None, fog=False, stats=None, change_setup=False, disband=None):
     root = Path.cwd()
     processes = []
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as discovery:
@@ -616,7 +635,7 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None, serv
                 proxy, server_address = start_delay_proxy(server_address, server_delay_ms / 1000, stop)
         if online == "relay":
             threading.Thread(target=intrude, args=(output, server_address, stop, intruder), daemon=True).start()
-        for role, script in zip(("host", "join"), scripts(online, server_delay_ms, chat, change_setup)):
+        for role, script in zip(("host", "join"), scripts(online, server_delay_ms, chat, change_setup, disband)):
             if force_resync:
                 # The rebuild lands in the first match's countdown to resuming, and holds that up for as long as it takes.
                 slack = script.replace("waitfile RESUME\nwait 4000", "waitfile RESUME\nwait 9000").replace("touch RESUME\nwait 4700", "touch RESUME\nwait 9700")
@@ -659,7 +678,16 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None, serv
         if change_setup:
             # By READY both have looked at the lobby while the host was picking, after it picked, and after the Scene button. Checked at once, as a lobby lost to picking derails the rest.
             wait_for("READY")
-            check_change_setup(output)
+            check_change_setup(output, online)
+        if disband:
+            # The host ended the game on the planet screen, and the joiner heard of it.
+            for proc in processes:
+                if proc.wait(timeout=max(1, deadline - time.monotonic())):
+                    raise RuntimeError("Game exited with an error")
+            check_roles(output, {"host": {"planet": dict(hosting="1", peer="1", hosting_text="Hosting a LAN game with Testjoin."), "disbanded": dict(hosting="0", hosting_text="")},
+                                 "join": {"host_gone": dict(joined="0", error="Testhost closed the game.")}})
+            print(f"the host disbanded its lobby ({disband}) and the joiner heard of it")
+            return
         # A silent peer exercises the timeout path independently of a clean UDP goodbye.
         for flag, action in (("LAST", signal.SIGSTOP), ("FINISHED", signal.SIGCONT)):
             wait_for(flag)
@@ -717,6 +745,7 @@ if __name__ == "__main__":
                         help="have the joiner throw its game off at this sim update of the first match, for the two to find out and correct; with --fog only its fog")
     parser.add_argument("--fog", action="store_true", help="give both teams Fog of War in every match")
     parser.add_argument("--change-setup", action="store_true", help="have the host go back to the planet from its lobby with the joiner in it, and pick another Duel site")
+    parser.add_argument("--disband", choices=tuple(DISBAND), help="have the host go back to the planet from its lobby with the joiner in it, and end the game there")
     parser.add_argument("--server-delay-ms", type=int, default=0, metavar="MS",
                         help="with --online, delay what goes to and comes from the lobby server by this much each way")
     parser.add_argument("--stats", nargs="?", const="local", metavar="ADDRESS",
@@ -724,7 +753,9 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.server_delay_ms and not args.online:
         parser.error("--server-delay-ms needs --online")
+    if args.disband and (args.online or args.change_setup):
+        parser.error("--disband is for a LAN game alone")
     with tempfile.TemporaryDirectory() as scratch:
         output = (args.output or Path(scratch)).resolve()
         output.mkdir(parents=True, exist_ok=True)
-        test(args.exe.resolve(), output, args.long_agreement, args.online, args.force_resync, args.server_delay_ms, args.chat, args.force_desync, args.fog, args.stats, args.change_setup)
+        test(args.exe.resolve(), output, args.long_agreement, args.online, args.force_resync, args.server_delay_ms, args.chat, args.force_desync, args.fog, args.stats, args.change_setup, args.disband)

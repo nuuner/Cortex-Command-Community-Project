@@ -64,6 +64,10 @@ void ScenarioGUI::Create(AllegroScreen* guiScreen, GUIInputWrapper* guiInput) {
 	m_BackToMainButton->SetPositionRel(m_RootBox->GetWidth() - m_BackToMainButton->GetWidth() - 16, m_RootBox->GetHeight() - m_BackToMainButton->GetHeight() - 22);
 	m_ResumeButton = dynamic_cast<GUIButton*>(m_GUIControlManager->GetControl("ButtonResume"));
 	m_ResumeButton->SetPositionRel(m_RootBox->GetWidth() - m_ResumeButton->GetWidth() - 16, m_RootBox->GetHeight() - m_ResumeButton->GetHeight() - 47);
+	m_DisbandLobbyButton = dynamic_cast<GUIButton*>(m_GUIControlManager->GetControl("ButtonDisbandLobby"));
+	m_DisbandLobbyButton->SetPositionRel(16, m_RootBox->GetHeight() - m_DisbandLobbyButton->GetHeight() - 22);
+	m_HostedGameLabel = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelHostedGame"));
+	m_HostedGameLabel->SetPositionRel(m_DisbandLobbyButton->GetRelXPos() + m_DisbandLobbyButton->GetWidth() + 8, m_DisbandLobbyButton->GetRelYPos());
 
 	m_SitePointNameLabel = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelSceneNameOnPlanet"));
 
@@ -453,6 +457,9 @@ ScenarioGUI::ScenarioMenuUpdateResult ScenarioGUI::Update() {
 			NetLobby::SetPicking(true);
 			NetLobby::Update();
 		}
+		m_DisbandLobbyButton->SetVisible(NetLobby::IsHosting());
+		m_HostedGameLabel->SetVisible(NetLobby::IsHosting());
+		m_HostedGameLabel->SetText(NetLobby::GetHostingText());
 		UpdateHoveredSitePointLabel(mousePosX, mousePosY);
 		HandleInputEvents(mousePosX, mousePosY);
 
@@ -524,6 +531,9 @@ void ScenarioGUI::HandleInputEvents(int mouseX, int mouseY) {
 			} else if (guiEvent.GetControl() == m_ResumeButton) {
 				g_GUISound.BackButtonPressSound()->Play();
 				m_UpdateResult = ScenarioMenuUpdateResult::ActivityResumed;
+			} else if (guiEvent.GetControl() == m_DisbandLobbyButton) {
+				g_GUISound.BackButtonPressSound()->Play();
+				NetLobby::Leave();
 			} else if (guiEvent.GetControl() == m_SceneBoxCloseButton) {
 				g_GUISound.ButtonPressSound()->Play();
 				SetSelectedScene(nullptr);

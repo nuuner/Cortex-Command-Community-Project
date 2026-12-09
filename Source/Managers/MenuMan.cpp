@@ -202,7 +202,12 @@ bool MenuMan::UpdateMainMenu() const {
 }
 
 void MenuMan::UpdateScenarioMenu() const {
-	switch (m_ScenarioMenu->Update()) {
+	ScenarioGUI::ScenarioMenuUpdateResult result = m_ScenarioMenu->Update();
+	// Nothing keeps a game hosted from the scenario screens going once the host leaves them.
+	if ((result == ScenarioGUI::ScenarioMenuUpdateResult::BackToMain || result == ScenarioGUI::ScenarioMenuUpdateResult::ActivityResumed) && NetLobby::IsHosting()) {
+		NetLobby::Leave();
+	}
+	switch (result) {
 		case ScenarioGUI::ScenarioMenuUpdateResult::BackToMain:
 			m_TitleScreen->SetTitleTransitionState(TitleScreen::TitleTransition::PlanetToMainMenu);
 			break;

@@ -96,6 +96,8 @@ namespace RTE {
 		GUICollectionBox* m_ActivityConfigBoxRootBox;
 		GUIButton* m_BackToMainButton;
 		GUIButton* m_ResumeButton;
+		GUIButton* m_DisbandLobbyButton; //!< Ends the game that is hosted while the host is picking an activity or map here.
+		GUILabel* m_HostedGameLabel; //!< Says what game is hosted and who is in it.
 		GUICollectionBox* m_ActivityInfoBox;
 		GUIComboBox* m_ActivitySelectComboBox;
 		GUILabel* m_ActivityDescriptionLabel;

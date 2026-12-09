@@ -81,6 +81,9 @@ namespace RTE {
 		/// Gets the code of the game hosted online, or nothing until the server has answered.
 		static const std::string& GetHostedCode();
 
+		/// Gets what kind of game is hosted and who is in it, or that it is waiting for a player, as a sentence for the planet screen; nothing when not hosting.
+		static std::string GetHostingText();
+
 		/// Sets how the hosted game is set up, for the other player to see.
 		static void SetHostedSetup(const Setup& setup);
 
