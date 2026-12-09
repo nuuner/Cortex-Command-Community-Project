@@ -1,13 +1,19 @@
 A test build of two-player games over a LAN or the internet for the Cortex Command Community Project. Duel and Brain vs Brain are the Activities tested so far. Expect bugs.
 
+## New in alpha 19
+
+- The other player stays in your game while you go back to the planet to pick another activity or map. The planet screen shows the game you're hosting and a Disband Lobby button.
+- Games on big maps run faster. The desync check of Fog of War took too long on them.
+- After a desync the game also sends the multiplayer server the state of the game at that moment and which mods and global scripts are on. No names or chat.
+
+Alpha 19 only plays against alpha 19.
+
 ## New in alpha 18
 
 - Chat accepts Russian, Ukrainian and Belarusian letters.
 - Brain vs Brain: you always see your own build area, also when the fight starts with Fog of War on.
 - Fog of War no longer depends on your screen size. That difference could cause desyncs.
-- The game reports match numbers (ping, input delay, waits, desyncs) and your IP address to the multiplayer server. After a desync it also sends the state of the game at that moment and which mods and global scripts are on. No names or chat.
-
-Alpha 18 only plays against alpha 18.
+- The game reports match numbers (ping, input delay, waits, desyncs) and your IP address to the multiplayer server. No names or chat.
 
 ## New in alpha 16
 
