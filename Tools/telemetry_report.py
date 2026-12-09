@@ -94,8 +94,11 @@ def rebuild_desyncs(lines):
             key, player, part, parts = (d["match"], int(d["n"])), int(d["player"]), int(d["part"]), int(d["parts"])
             piece = got.setdefault(key, {}).setdefault(player, {"parts": 0, "data": {}})
             piece["parts"] = max(piece["parts"], parts)
-            try:  # a piece that does not decode counts as missing
-                piece["data"][part] = zlib.decompress(base64.b64decode(d["data"], validate=True)).decode("utf-8", "replace")
+            try:  # a piece that does not decode, or inflates past 4 MB, counts as missing
+                o = zlib.decompressobj()
+                text = o.decompress(base64.b64decode(d["data"], validate=True), 4 << 20)
+                if not o.unconsumed_tail and o.eof:
+                    piece["data"][part] = text.decode("utf-8", "replace")
             except Exception:
                 pass
         except (KeyError, ValueError):
@@ -144,7 +147,9 @@ def report_desyncs(lines, out_dir=None):
         if len(ps) == 2:
             a, b = agreed[1], agreed[2]
             out += ["differs: %s: %s / %s" % (k, a.get(k, "-"), b.get(k, "-")) for k in a.keys() | b.keys() if a.get(k) != b.get(k)]
-            out += compare(ps[1]["text"], ps[2]["text"])
+            # compare finds the game by its "=== Lockstep:" line, which only piece 1 carries.
+            head = lambda s: s if any(ln.startswith("=== Lockstep:") for ln in s.splitlines()) else "=== Lockstep: (the first piece is missing)\n" + s
+            out += compare(head(ps[1]["text"]), head(ps[2]["text"]))
         else:
             p, v = next(iter(ps.items()))
             out += [ln for ln in v["text"].splitlines() if "DESYNC!" in ln]

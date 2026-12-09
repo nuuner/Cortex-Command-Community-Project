@@ -144,6 +144,14 @@ assert t.rebuild_desyncs(pieces(h, 1) + pieces(j, 2, drop=(2,)))[0]["players"][2
 bad = pieces(j, 2)
 bad[1] = bad[1].rsplit("data=", 1)[0] + "data=!!!!"
 assert t.rebuild_desyncs(bad)[0]["players"][2]["missing"] == [2]
+# a piece that inflates past 4 MB counts as missing, and the others still rebuild
+bomb = pieces(h, 1) + pieces(j, 2)
+bomb[4] = bomb[4].rsplit("data=", 1)[0] + "data=" + base64.b64encode(zlib.compress(b"a" * (5 << 20))).decode()
+br = t.rebuild_desyncs(bomb)[0]["players"]
+assert br[1] == {"text": h, "parts": 3, "missing": []} and br[2]["missing"] == [2] and br[2]["text"], br[2]["missing"]
+# without piece 1 there is no "=== Lockstep:" line, and there is a verdict still
+nofirst = t.report_desyncs(pieces(h, 1) + pieces(j, 2, drop=(1,)))
+assert "player 2: missing pieces 1" in nofirst and "DESYNC by update" in nofirst, nofirst
 solo = t.report_desyncs(pieces(h, 1))
 assert "DESYNC! The machines stopped matching by update 300" in solo and "player 2's evidence is missing" in solo, solo
 
