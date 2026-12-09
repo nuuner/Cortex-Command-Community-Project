@@ -6,6 +6,7 @@ Pass --output PATH to keep isolated settings, console logs and screenshots.
 Pass --online list|code|relay to play through a local lobby server instead of the LAN.
 Pass --server-delay-ms 50 with --online to have the lobby server 50 ms further away each way, through a proxy.
 Pass --chat to have the players send chat lines in the first match, one while it runs with a key held and one while it is paused.
+Pass --change-setup to have the host go back to the planet with the joiner in its lobby, and pick another Duel site there before the first match.
 Pass --force-resync 600 to have the host rebuild both games in the first match, through the relay with --online relay.
 Pass --fog --force-desync 300 to give both teams fog, and have the joiner change a box of its own alone, for the two to find and correct in the first match.
 Pass --stats to have both games report match stats to a local lobby server, and check the lines it stores. --stats ADDRESS sends them to ADDRESS instead, such as - or a name that doesn't resolve, and only checks that the matches play.
@@ -245,10 +246,16 @@ NAME = "type Test {}\nkey 40"
 JOIN = "click 480 356"
 JOIN_CODE = "click 553 381\ntypefile ../CODE.flag\nclick 643 381"
 LAN_CHECK_FIELDS = ("hosting", "joined", "peer", "scene", "team1", "team2", "ready", "controls",
-                    "active", "overlay", "ending", "fire", "online", "relayed", "code", "server", "chat")
+                    "active", "overlay", "ending", "fire", "online", "relayed", "code", "server", "chat", "picking")
+
+# The host goes back to the planet with the joiner in its lobby, stays there for longer than the lobby's timeout, picks another Duel site,
+# and puts itself on its team again. The joiner looks while the host is picking and once it has picked, and puts itself on its team again.
+HOST_PICK = ("key 41\nwait 700\nshot picking\ntouch PICKING\nwait 20000\nclick 607 228\nwait 500\nclick 848 190\nwait 700\n"
+             "click 342 287\nwait 500\nshot repicked\ntouch REPICKED\n")
+JOINER_PICK = "waitfile PICKING\nwait 800\nlanstate host_picking\nwaitfile REPICKED\nwait 800\nlanstate after_pick\nclick 377 312\nwait 900\n"
 
 
-def scripts(online, server_delay_ms=0, chat=False):
+def scripts(online, server_delay_ms=0, chat=False, change_setup=False):
     """The host's and the joiner's script for a mode. Online, both type a name with a space in it, which is cleaned out."""
     host, joiner = plain_scripts(online, server_delay_ms)
     if chat:
@@ -256,6 +263,11 @@ def scripts(online, server_delay_ms=0, chat=False):
         host = host.replace("shot game\nkey 41", "shot game\n" + HOST_CHAT + "key 41", 1)
         joiner = joiner.replace("shot paused\nkey 41", "shot paused\n" + JOINER_CHAT + "key 41", 1)
         assert HOST_CHAT in host and JOINER_CHAT in joiner
+    if change_setup:
+        # Then the host changes the scene with the Scene button, as without this.
+        host = host.replace("waitfile JOINED\n", "waitfile JOINED\n" + HOST_PICK, 1)
+        joiner = joiner.replace("touch JOINED\n", "touch JOINED\n" + JOINER_PICK, 1)
+        assert HOST_PICK in host and JOINER_PICK in joiner
     return host, joiner
 
 
@@ -317,7 +329,21 @@ def stage(root, run, script, fog=False):
     (run / "steps").write_text(script, encoding="utf-8")
 
 
-def verify(run, role, long_agreement=False, online=None, force_resync=None, chat=False, force_desync=None, fog=False):
+def check_change_setup(output):
+    """While the host was picking on the planet both stayed in the lobby, the joiner saw it picking, and both got the newly picked scene."""
+    expected = {"host": {"picking": dict(hosting="1", peer="1", picking="1"), "repicked": dict(hosting="1", peer="1", picking="0", team2="-1")},
+                "join": {"host_picking": dict(joined="1", peer="1", picking="1", ready="0"), "after_pick": dict(joined="1", peer="1", picking="0", team2="-1")}}
+    for role, labels in expected.items():
+        checks = lan_checks(output / role)
+        for label, fields in labels.items():
+            for field, value in fields.items():
+                assert checks[label][field] == value, (role, label, field, checks[label], value)
+        before, picked = ("picking", "repicked") if role == "host" else ("joined", "after_pick")
+        scenes = [checks[label]["scene"] for label in (before, picked, "changed")]
+        assert scenes[0] != scenes[1] and scenes[1] != scenes[2], (role, "scenes before, as picked and after the Scene button", scenes)
+
+
+def verify(run, role, long_agreement=False, online=None, force_resync=None, chat=False, force_desync=None, fog=False, change_setup=False):
     log = (run / "process.log").read_text(errors="replace")
     checks = lan_checks(run)
     # Loading sends nothing by itself, and home routers can forget a connection that goes quiet. CCCP_NET_TEST_LOAD_DELAY_S makes the first load long.
@@ -381,7 +407,8 @@ def verify(run, role, long_agreement=False, online=None, force_resync=None, chat
     if role == "host":
         check("hosting", hosting="1")
         check("changed", hosting="1", peer="1")
-        assert checks["hosting"]["scene"] != checks["changed"]["scene"]
+        # With --change-setup the Scene button goes on from the picked scene, see check_change_setup.
+        assert change_setup or checks["hosting"]["scene"] != checks["changed"]["scene"]
         check("game", active="1")
         check("play", active="1", overlay="")
         assert "End this match for both players?" in checks["confirm"]["overlay"]
@@ -397,7 +424,7 @@ def verify(run, role, long_agreement=False, online=None, force_resync=None, chat
         check("sameteam", joined="1", ready="0", team1="0", team2="0")
         check("ready_before_change", ready="1")
         check("changed", joined="1", peer="1", ready="0", team1="0", team2="1")
-        assert checks["joined"]["scene"] != checks["changed"]["scene"]
+        assert change_setup or checks["joined"]["scene"] != checks["changed"]["scene"]
         assert "PAUSED" in checks["paused"]["overlay"] and "PAUSED" in checks["paused2"]["overlay"]
         check("rematch", active="1", fire="17")
         # Online the joiner keeps asking the server for the host's lobby after the game, as it might open again.
@@ -571,7 +598,7 @@ def intrude(output, server_address, stop, result):
                 pass
 
 
-def test(exe, output, long_agreement=False, online=None, force_resync=None, server_delay_ms=0, chat=False, force_desync=None, fog=False, stats=None):
+def test(exe, output, long_agreement=False, online=None, force_resync=None, server_delay_ms=0, chat=False, force_desync=None, fog=False, stats=None, change_setup=False):
     root = Path.cwd()
     processes = []
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as discovery:
@@ -589,7 +616,7 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None, serv
                 proxy, server_address = start_delay_proxy(server_address, server_delay_ms / 1000, stop)
         if online == "relay":
             threading.Thread(target=intrude, args=(output, server_address, stop, intruder), daemon=True).start()
-        for role, script in zip(("host", "join"), scripts(online, server_delay_ms, chat)):
+        for role, script in zip(("host", "join"), scripts(online, server_delay_ms, chat, change_setup)):
             if force_resync:
                 # The rebuild lands in the first match's countdown to resuming, and holds that up for as long as it takes.
                 slack = script.replace("waitfile RESUME\nwait 4000", "waitfile RESUME\nwait 9000").replace("touch RESUME\nwait 4700", "touch RESUME\nwait 9700")
@@ -629,6 +656,10 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None, serv
             code = lan_checks(output / "host")["hosting"]["code"]
             assert len(code) == 6, code
             (output / "CODE.flag").write_text(f"{code[:3].lower()} {code[3:].lower()}\n")
+        if change_setup:
+            # By READY both have looked at the lobby while the host was picking, after it picked, and after the Scene button. Checked at once, as a lobby lost to picking derails the rest.
+            wait_for("READY")
+            check_change_setup(output)
         # A silent peer exercises the timeout path independently of a clean UDP goodbye.
         for flag, action in (("LAST", signal.SIGSTOP), ("FINISHED", signal.SIGCONT)):
             wait_for(flag)
@@ -639,7 +670,7 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None, serv
             if proc.wait(timeout=max(1, deadline - time.monotonic())):
                 raise RuntimeError("Game exited with an error")
         for role in ("host", "join"):
-            verify(output / role, role, long_agreement, online, force_resync, chat, force_desync, fog)
+            verify(output / role, role, long_agreement, online, force_resync, chat, force_desync, fog, change_setup)
         if stats == "local":
             matches = check_stats(output / "stats")
             if force_desync:
@@ -685,6 +716,7 @@ if __name__ == "__main__":
     parser.add_argument("--force-desync", type=int, metavar="UPDATE",
                         help="have the joiner throw its game off at this sim update of the first match, for the two to find out and correct; with --fog only its fog")
     parser.add_argument("--fog", action="store_true", help="give both teams Fog of War in every match")
+    parser.add_argument("--change-setup", action="store_true", help="have the host go back to the planet from its lobby with the joiner in it, and pick another Duel site")
     parser.add_argument("--server-delay-ms", type=int, default=0, metavar="MS",
                         help="with --online, delay what goes to and comes from the lobby server by this much each way")
     parser.add_argument("--stats", nargs="?", const="local", metavar="ADDRESS",
@@ -695,4 +727,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as scratch:
         output = (args.output or Path(scratch)).resolve()
         output.mkdir(parents=True, exist_ok=True)
-        test(args.exe.resolve(), output, args.long_agreement, args.online, args.force_resync, args.server_delay_ms, args.chat, args.force_desync, args.fog, args.stats)
+        test(args.exe.resolve(), output, args.long_agreement, args.online, args.force_resync, args.server_delay_ms, args.chat, args.force_desync, args.fog, args.stats, args.change_setup)

@@ -127,7 +127,8 @@ namespace {
 				return "A team's Technology changed.";
 			}
 		}
-		return "A team's AI Skill changed.";
+		// Otherwise only Picking changed, which the joiner's status line already tells of.
+		return std::ranges::equal(from.TeamAISkills, to.TeamAISkills) ? "" : "A team's AI Skill changed.";
 	}
 
 	/// Takes what comes after a mark off the end of a message, and returns it.
@@ -409,6 +410,7 @@ std::string NetLobby::Setup::ToText() const {
 	for (int teamAISkill: TeamAISkills) {
 		text << " " << teamAISkill;
 	}
+	text << " " << Picking;
 	for (const std::string& teamTech: TeamTechs) {
 		text << "\n" << teamTech;
 	}
@@ -427,6 +429,7 @@ bool NetLobby::Setup::FromText(const std::string& text) {
 	for (int& teamAISkill: TeamAISkills) {
 		numbers >> teamAISkill;
 	}
+	numbers >> Picking;
 	for (int team = 0; team < 4; ++team) {
 		TeamTechs[team] = lines[4 + team];
 	}
@@ -529,6 +532,12 @@ const std::string& NetLobby::GetServerStatus() {
 void NetLobby::SetHostedSetup(const Setup& setup) {
 	if (!s_Starting) {
 		s_Setup = setup;
+	}
+}
+
+void NetLobby::SetPicking(bool picking) {
+	if (s_State == State::Hosting && !s_Starting) {
+		s_Setup.Picking = picking;
 	}
 }
 
