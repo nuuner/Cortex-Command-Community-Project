@@ -5,10 +5,49 @@
 #include <algorithm>
 #include <deque>
 #include <chrono>
+#include <string>
 
 #define g_TimerMan TimerMan::Instance()
 
 namespace RTE {
+
+	/// Tallies where a stretch of the game's time went, for a line in the log: how many sim updates there were and how long they took apart from waiting for another machine, and how long frames took to draw and to show.
+	class SpeedStats {
+
+	public:
+		/// Notes a sim update.
+		/// @param workMS How long it took apart from waiting for another machine's input, in milliseconds.
+		void NoteSimUpdate(double workMS);
+
+		/// Notes a drawn frame.
+		/// @param drawMS How long drawing it took, in milliseconds.
+		/// @param showMS How long putting it on the screen took, which includes waiting for the display, in milliseconds.
+		void NoteFrame(double drawMS, double showMS);
+
+		/// Forgets everything noted, and starts the stretch over.
+		/// @param nowMS The time now, in milliseconds on a steady clock.
+		void Restart(double nowMS);
+
+		/// Describes the stretch since the last Take or Restart, and starts a new one.
+		/// @param nowMS The time now, in milliseconds on the clock Restart was given.
+		/// @param deltaTimeMS How much simulation time a sim update is, in milliseconds.
+		/// @param catchUpCostMS The update cost that the clock limits catching up by, in milliseconds.
+		/// @return The description, as "Speed: 60 updates in 1000 ms (100% of real time), …".
+		std::string Take(double nowMS, double deltaTimeMS, double catchUpCostMS);
+
+		/// Checks the description against cases worked out by hand, for -check-instant-aim.
+		/// @return Whether all of them passed. Each failing one is printed to stderr.
+		static bool Check();
+
+	private:
+		double m_StartMS = 0.0; //!< When the stretch started.
+		int m_Updates = 0; //!< How many sim updates there were in the stretch.
+		double m_WorkMS = 0.0; //!< How long they took in all, apart from waiting.
+		double m_MostWorkMS = 0.0; //!< How long the longest of them took, apart from waiting.
+		int m_Frames = 0; //!< How many frames were drawn in the stretch.
+		double m_DrawMS = 0.0; //!< How long drawing them took in all.
+		double m_ShowMS = 0.0; //!< How long showing them took in all.
+	};
 
 	/// The centralized singleton manager of all Timers and overall timekeeping in RTE.
 	/// Uses QueryPerformanceCounter for sub-ms resolution timers and the model described in http://www.gaffer.org/game-physics/fix-your-timestep.
@@ -135,7 +174,18 @@ namespace RTE {
 
 		/// Notes how long a simulation update took apart from waiting for another machine's input, which says whether a lockstep game has the time to make up a long frame.
 		/// @param workMS How long the update took, in milliseconds.
-		void NoteSimUpdateWork(double workMS) { m_SimUpdateWorkMS += 0.1 * (std::clamp(workMS, 0.0, 2.0 * GetDeltaTimeMS()) - m_SimUpdateWorkMS); }
+		void NoteSimUpdateWork(double workMS) {
+			m_SimUpdateWorkMS += 0.1 * (std::clamp(workMS, 0.0, 2.0 * GetDeltaTimeMS()) - m_SimUpdateWorkMS);
+			m_SpeedStats.NoteSimUpdate(workMS);
+		}
+
+		/// Gets the tally of where the game's time went since the last speed line, for noting frames in.
+		/// @return The tally.
+		SpeedStats& GetSpeedStats() { return m_SpeedStats; }
+
+		/// Describes where the game's time went since the last speed line, or since the game started, and starts the tally over.
+		/// @return The description, as SpeedStats::Take gives it.
+		std::string TakeSpeedStats();
 
 		/// Updates the simulation time to represent the current amount of simulation time passed from the start of the simulation up to the last update.
 		void UpdateSim();
@@ -165,6 +215,7 @@ namespace RTE {
 		long long m_WallTimeTicks; //!< The number of actual microseconds counted so far, which paces the simulation.
 		long long m_SimTimeTicks; //!< The number of simulation time ticks counted so far.
 		long long m_SimUpdateCount; //!< The number of whole simulation updates have been made since reset.
+		SpeedStats m_SpeedStats; //!< Where the game's time went since the last speed line.
 		double m_SimUpdateWorkMS; //!< A running average of how long simulation updates take apart from waiting for another machine's input, in milliseconds.
 		long long m_SimAccumulator; //!< Simulation time accumulator keeps track of how much actual time has passed and is chunked into whole DeltaTime:s upon UpdateSim.
 
@@ -183,6 +234,9 @@ namespace RTE {
 	private:
 		/// Clears all the member variables of this TimerMan, effectively resetting the members of this abstraction level only.
 		void Clear();
+
+		/// Gets the time now for the speed tally, in milliseconds on a steady clock.
+		static double GetSpeedStatsNowMS();
 
 		// Disallow the use of some implicit methods.
 		TimerMan(const TimerMan& reference) = delete;

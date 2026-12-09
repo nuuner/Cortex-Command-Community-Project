@@ -8,9 +8,76 @@
 #include "NetLockstep.h"
 
 #include <algorithm>
+#include <format>
+#include <iostream>
 #include <limits>
 
 using namespace RTE;
+
+void SpeedStats::NoteSimUpdate(double workMS) {
+	++m_Updates;
+	m_WorkMS += workMS;
+	m_MostWorkMS = std::max(m_MostWorkMS, workMS);
+}
+
+void SpeedStats::NoteFrame(double drawMS, double showMS) {
+	++m_Frames;
+	m_DrawMS += drawMS;
+	m_ShowMS += showMS;
+}
+
+void SpeedStats::Restart(double nowMS) {
+	*this = SpeedStats();
+	m_StartMS = nowMS;
+}
+
+std::string SpeedStats::Take(double nowMS, double deltaTimeMS, double catchUpCostMS) {
+	double realMS = nowMS - m_StartMS;
+	auto average = [](double total, int count) { return count > 0 ? total / count : 0.0; };
+	std::string text = std::format("Speed: {} updates in {:.0f} ms ({:.0f}% of real time), sim work {:.1f} ms average and {:.1f} ms at most, {} frames, drawing {:.1f} ms and showing {:.1f} ms a frame, catch-up goes by {:.1f} ms an update.",
+	                               m_Updates, realMS, realMS > 0.0 ? m_Updates * deltaTimeMS / realMS * 100.0 : 0.0, average(m_WorkMS, m_Updates), m_MostWorkMS, m_Frames, average(m_DrawMS, m_Frames), average(m_ShowMS, m_Frames), catchUpCostMS);
+	Restart(nowMS);
+	return text;
+}
+
+bool SpeedStats::Check() {
+	bool allPassed = true;
+	auto expect = [&allPassed](const std::string& name, const std::string& text, const std::string& wanted) {
+		if (text.find(wanted) == std::string::npos) {
+			std::cerr << std::format("Speed stats case {}: expected \"{}\" in \"{}\".", name, wanted, text) << std::endl;
+			allPassed = false;
+		}
+	};
+	const double deltaTimeMS = 1000.0 / 60.0;
+	const double catchUpCostMS = 20.0;
+
+	SpeedStats stats;
+	stats.Restart(0.0);
+	for (int i = 0; i < 60; ++i) {
+		stats.NoteSimUpdate(i == 0 ? 9.0 : 4.0);
+		stats.NoteFrame(3.0, 10.0);
+	}
+	expect("full speed", stats.Take(1000.0, deltaTimeMS, catchUpCostMS), "Speed: 60 updates in 1000 ms (100% of real time), sim work 4.1 ms average and 9.0 ms at most, 60 frames, drawing 3.0 ms and showing 10.0 ms a frame, catch-up goes by 20.0 ms an update.");
+	expect("take restarts", stats.Take(1000.0, deltaTimeMS, catchUpCostMS), "Speed: 0 updates");
+
+	stats.Restart(0.0);
+	for (int i = 0; i < 30; ++i) {
+		stats.NoteSimUpdate(4.0);
+	}
+	std::string slow = stats.Take(1000.0, deltaTimeMS, catchUpCostMS);
+	expect("slow motion", slow, "(50% of real time)");
+	expect("no frames", slow, "0 frames, drawing 0.0 ms and showing 0.0 ms a frame");
+
+	stats.Restart(0.0);
+	expect("empty", stats.Take(0.0, deltaTimeMS, catchUpCostMS), "0 updates in 0 ms (0% of real time), sim work 0.0 ms average and 0.0 ms at most");
+
+	stats.Restart(0.0);
+	stats.NoteSimUpdate(4.0);
+	stats.Restart(5000.0);
+	stats.NoteSimUpdate(4.0);
+	expect("restart", stats.Take(6000.0, deltaTimeMS, catchUpCostMS), "1 updates in 1000 ms");
+	return allPassed;
+}
 
 void TimerMan::Clear() {
 	m_StartTime = std::chrono::steady_clock::now();
@@ -41,6 +108,14 @@ void TimerMan::Initialize() {
 	}
 }
 
+double TimerMan::GetSpeedStatsNowMS() {
+	return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+std::string TimerMan::TakeSpeedStats() {
+	return m_SpeedStats.Take(GetSpeedStatsNowMS(), GetDeltaTimeMS(), g_PerformanceMan.GetMSPSUAverage());
+}
+
 long long TimerMan::GetAbsoluteTime() const {
 	return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
@@ -55,6 +130,7 @@ float TimerMan::GetAIDeltaTimeSecs() const {
 
 void TimerMan::ResetTime() {
 	m_StartTime = std::chrono::steady_clock::now();
+	m_SpeedStats.Restart(GetSpeedStatsNowMS());
 
 	m_RealTimeTicks = 0;
 	m_WallTimeTicks = 0;
@@ -77,6 +153,10 @@ void TimerMan::UpdateSim() {
 			m_RealTimeTicks += m_DeltaTime;
 		}
 
+		// The speed line goes from the first update on, not from the reset, which loading and a correction's rebuild come after.
+		if (m_SimUpdateCount == 0) {
+			m_SpeedStats.Restart(GetSpeedStatsNowMS());
+		}
 		++m_SimUpdateCount;
 		++m_SimUpdatesSinceDrawn;
 
