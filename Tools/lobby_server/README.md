@@ -79,6 +79,8 @@ The probe registers a private game named `probe` and removes it again. It contac
 | List pages | 10 (later pages are empty) |
 | Player name | letters and digits only, 32 at most (other characters are removed) |
 | Relay closes after silence | 150 s |
+| `desync` pieces per IP (`DESYNC_PER_IP_PER_MIN`) | 600 per minute |
+| `desync` pieces, all senders together (`DESYNC_BYTES_PER_DAY`) | 200 MB per 24 hours |
 
 ## What the server can see
 
@@ -89,6 +91,10 @@ A `stats` request carries match numbers (ping, input delay, waits, desyncs) and 
 stores each report with the full IP address in an hourly file in `STATS_DIR`. It encrypts these files and
 uploads them to a storage bucket (`STATS_ENDPOINT`, `STATS_BUCKET`). The secrets are `B2_KEY_ID`, `B2_APP_KEY`
 and `STATS_FILE_KEY`. On start the container restores the current hour's file from the bucket.
+
+After a desync the game also sends `desync` pieces, which the server stores with the full IP address like the stats:
+the game's own log of that desync (the state of the game at that moment) and which mods and global scripts are on,
+with no names or chat.
 
 ## Known limits
 
