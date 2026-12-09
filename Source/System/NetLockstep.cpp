@@ -562,7 +562,7 @@ namespace {
 	}
 
 	/// Sends the evidence of a desync to the lobby server, from a thread of its own that has its own copy of everything it goes by, so that nothing waits for it and a game that quits first leaves it nothing freed.
-	/// The thread packs the evidence, waits for the server's address if the look-up hasn't found it yet, and sends all of the pieces from a socket of its own, then all of them again a minute later. It takes turns with the threads of other desyncs, so that this machine sends 5 pieces a second at most. Whatever is unsent when the game closes is lost.
+	/// The thread packs the evidence, waits for the server's address if the look-up isn't over yet, and sends all of the pieces from a socket of its own, then all of them again a minute later. It takes turns with the threads of other desyncs, so that this machine sends 5 pieces a second at most. Whatever is unsent when the game closes is lost.
 	/// @param text The evidence.
 	/// @param number Which desync of the match it is, from 1.
 	void SendEvidence(std::string text, int number) {
@@ -579,12 +579,14 @@ namespace {
 			}
 			std::vector<std::string> pieces = PackEvidence(text);
 			std::optional<sockaddr_in> address;
-			for (int waitedS = 0; !address && waitedS <= c_EvidenceLookupWaitS; ++waitedS) {
+			bool isLookedUp = false;
+			for (int waitedS = 0; !isLookedUp && waitedS <= c_EvidenceLookupWaitS; ++waitedS) {
 				if (waitedS > 0) {
 					std::this_thread::sleep_for(std::chrono::seconds(1));
 				}
 				std::lock_guard<std::mutex> lock(lookup->Mutex);
 				address = lookup->Address;
+				isLookedUp = lookup->Done;
 			}
 			int evidenceSocket = address ? NetSocket::OpenUDP() : -1;
 			for (int pass = 0; pass < 2 && evidenceSocket >= 0; ++pass) {
