@@ -495,7 +495,7 @@ def check_evidence(output):
     """Both players' evidence of the first match's desync got stored, without names or chat, and tells what their full logs tell of that match.
     CCCP_NET_EVIDENCE_PAD adds a line of that many letters to the evidence. 400000 of them take more than the 256 pieces sent, so the last piece says the rest was left out."""
     lines = [line for line in stored_lines(output / "stats") if is_desync(line)]
-    desyncs = rebuild_desyncs(lines)
+    desyncs = list(rebuild_desyncs(lines))
     assert [(desync["n"], sorted(desync["players"])) for desync in desyncs] == [(1, [1, 2])], ("desyncs stored", [(d["match"], d["n"], sorted(d["players"])) for d in desyncs])
     players = desyncs[0]["players"]
     texts = [players[player]["text"] for player in (1, 2)]
@@ -705,7 +705,7 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None, serv
                 check_evidence(output)
             elif force_resync:
                 # A rebuild without a desync has no verdict to compare, only both players' evidence of it, whole.
-                desyncs = rebuild_desyncs([line for line in stored_lines(output / "stats") if is_desync(line)])
+                desyncs = list(rebuild_desyncs([line for line in stored_lines(output / "stats") if is_desync(line)]))
                 stored = [(d["match"], d["n"], sorted(d["players"])) for d in desyncs]
                 assert stored == [(matches[0], 1, [1, 2])], ("rebuild evidence stored", stored, "first match", matches[0])
                 assert all(p["text"] and not p["missing"] for p in desyncs[0]["players"].values()), ("missing pieces", [p["missing"] for p in desyncs[0]["players"].values()])

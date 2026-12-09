@@ -1,3 +1,4 @@
+import inspect
 import os
 import sys
 
@@ -125,7 +126,7 @@ def pieces(text, player, match="a", n=1, drop=()):
 h, j = evidence(1), evidence(2)
 both = pieces(h, 1) + pieces(j, 2)
 assert t.is_desync(both[0]) and not t.is_desync(lines[0])
-r = t.rebuild_desyncs(both + both[::-1])
+r = list(t.rebuild_desyncs(both + both[::-1]))
 assert len(r) == 1 and r[0]["match"] == "a" and r[0]["n"] == 1, r
 assert r[0]["players"][1] == {"text": h, "parts": 3, "missing": []} and r[0]["players"][2] == {"text": j, "parts": 3, "missing": []}
 
@@ -140,14 +141,14 @@ assert open(os.path.join(od, "a-1-player1.txt")).read() == h and open(os.path.jo
 
 gap = t.report_desyncs(pieces(h, 1) + pieces(j, 2, drop=(2,)))
 assert "player 2: missing pieces 2" in gap and "DESYNC by update" in gap, gap
-assert t.rebuild_desyncs(pieces(h, 1) + pieces(j, 2, drop=(2,)))[0]["players"][2]["missing"] == [2]
+assert next(t.rebuild_desyncs(pieces(h, 1) + pieces(j, 2, drop=(2,))))["players"][2]["missing"] == [2]
 bad = pieces(j, 2)
 bad[1] = bad[1].rsplit("data=", 1)[0] + "data=!!!!"
-assert t.rebuild_desyncs(bad)[0]["players"][2]["missing"] == [2]
+assert next(t.rebuild_desyncs(bad))["players"][2]["missing"] == [2]
 # a piece that inflates past 4 MB counts as missing, and the others still rebuild
 bomb = pieces(h, 1) + pieces(j, 2)
 bomb[4] = bomb[4].rsplit("data=", 1)[0] + "data=" + base64.b64encode(zlib.compress(b"a" * (5 << 20))).decode()
-br = t.rebuild_desyncs(bomb)[0]["players"]
+br = next(t.rebuild_desyncs(bomb))["players"]
 assert br[1] == {"text": h, "parts": 3, "missing": []} and br[2]["missing"] == [2] and br[2]["text"], br[2]["missing"]
 # without piece 1 there is no "=== Lockstep:" line, and there is a verdict still
 nofirst = t.report_desyncs(pieces(h, 1) + pieces(j, 2, drop=(1,)))
@@ -159,7 +160,12 @@ nohead = pieces(h.replace("What both machines agreed on:", "x"), 1) + pieces(j, 
 nr = t.report_desyncs(nohead)
 assert "mods: Base.rte, Foo.rte" in nr and "global scripts: Bar.lua" in nr, nr
 
-multi = t.rebuild_desyncs(pieces(h, 1, n=1) + pieces(h, 1, n=2) + pieces(j, 2, n=1) + pieces(h, 1, match="b", n=1) + pieces(j, 2, n=2))
+multi = list(t.rebuild_desyncs(pieces(h, 1, n=1) + pieces(h, 1, n=2) + pieces(j, 2, n=1) + pieces(h, 1, match="b", n=1) + pieces(j, 2, n=2)))
 assert [(e["match"], e["n"]) for e in multi] == [("a", 1), ("a", 2), ("b", 1)], multi
+assert inspect.isgenerator(t.rebuild_desyncs(both))
+big = base64.b64encode(zlib.compress(b"a" * 900000)).decode()
+caps = ["1796720120\t10.0.0.1\tdesync\tv=1\tmatch=c\tplayer=1\tn=001\tpart=%03d\tparts=008\tdata=%s" % (i, big) for i in range(1, 9)]
+(ce,) = list(t.rebuild_desyncs(caps))
+assert ce["players"][1]["missing"] == [5, 6, 7, 8] and len(ce["players"][1]["text"]) == 3600000, ce["players"][1]["missing"]
 assert t.summarize(lines + both) == t.summarize(lines)
 print("ok")
