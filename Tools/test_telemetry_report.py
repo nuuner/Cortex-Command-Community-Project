@@ -145,6 +145,10 @@ assert next(t.rebuild_desyncs(pieces(h, 1) + pieces(j, 2, drop=(2,))))["players"
 bad = pieces(j, 2)
 bad[1] = bad[1].rsplit("data=", 1)[0] + "data=!!!!"
 assert next(t.rebuild_desyncs(bad))["players"][2]["missing"] == [2]
+# a junk duplicate after a good piece does not displace it
+dup = pieces(h, 1) + pieces(j, 2)
+dup += [dup[1].rsplit("data=", 1)[0] + "data=!!!!"]
+assert next(t.rebuild_desyncs(dup))["players"][1] == {"text": h, "parts": 3, "missing": []}
 # a piece that inflates past 4 MB counts as missing, and the others still rebuild
 bomb = pieces(h, 1) + pieces(j, 2)
 bomb[4] = bomb[4].rsplit("data=", 1)[0] + "data=" + base64.b64encode(zlib.compress(b"a" * (5 << 20))).decode()

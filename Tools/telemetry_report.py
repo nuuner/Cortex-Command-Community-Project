@@ -86,7 +86,7 @@ def is_desync(line):
 def rebuild_desyncs(lines):
     """Yields one entry per (match, n) in the order first seen, each player's evidence text joined from its pieces.
     Only the base64 text of every piece is held at first, and one desync is decoded at a time."""
-    got = {}  # (match, n) -> player -> {"parts": int, "data": {part: base64 text}}
+    got = {}  # (match, n) -> player -> {"parts": int, "data": {part: [base64 text, ...]}}
     for ln in lines:
         if not is_desync(ln):
             continue
@@ -97,19 +97,21 @@ def rebuild_desyncs(lines):
             continue
         piece = got.setdefault(key, {}).setdefault(player, {"parts": 0, "data": {}})
         piece["parts"] = max(piece["parts"], parts)
-        piece["data"][part] = data
+        piece["data"].setdefault(part, []).append(data)
     for (m, n), ps in got.items():
         players = {}
         for p, v in sorted(ps.items()):
             texts, size = {}, 0
             for i in sorted(v["data"]):
-                try:  # a piece that does not decode, or would take the player's text past 4 MB, counts as missing
-                    o = zlib.decompressobj()
-                    raw = o.decompress(base64.b64decode(v["data"][i], validate=True), max((4 << 20) - size, 1))
-                    if not o.unconsumed_tail and o.eof and size + len(raw) <= 4 << 20:
-                        texts[i], size = raw.decode("utf-8", "replace"), size + len(raw)
-                except Exception:
-                    pass
+                for cand in v["data"][i]:  # the first copy that decodes and fits the cap wins; junk duplicates are skipped
+                    try:  # a piece that does not decode, or would take the player's text past 4 MB, counts as missing
+                        o = zlib.decompressobj()
+                        raw = o.decompress(base64.b64decode(cand, validate=True), max((4 << 20) - size, 1))
+                        if not o.unconsumed_tail and o.eof and size + len(raw) <= 4 << 20:
+                            texts[i], size = raw.decode("utf-8", "replace"), size + len(raw)
+                            break
+                    except Exception:
+                        pass
             players[p] = {"text": "".join(texts[i] for i in sorted(texts)), "parts": v["parts"],
                           "missing": [i for i in range(1, v["parts"] + 1) if i not in texts]}
         yield {"match": m, "n": n, "players": players}
