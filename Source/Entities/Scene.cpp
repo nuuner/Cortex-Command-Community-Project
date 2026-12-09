@@ -685,7 +685,7 @@ int Scene::LoadData(bool placeObjects, bool initPathfinding, bool placeUnits) {
 								int scaledW = std::ceil(terrainObjectBitmap->w / scale.m_X);
 								int scaledH = std::ceil(terrainObjectBitmap->h / scale.m_Y);
 								// Fill the box with key color for the owner ownerTeam, revealing the area that this thing is on
-								rectfill(m_apUnseenLayer[ownerTeam]->GetBitmap(), scaledX, scaledY, scaledX + scaledW, scaledY + scaledH, g_MaskColor);
+								m_apUnseenLayer[ownerTeam]->FillRectWrapped(scaledX, scaledY, scaledX + scaledW, scaledY + scaledH, g_MaskColor);
 								// Expand the box a little so the whole placed object is going to be hidden
 								scaledX -= 1;
 								scaledY -= 1;
@@ -694,7 +694,7 @@ int Scene::LoadData(bool placeObjects, bool initPathfinding, bool placeUnits) {
 								// Fill the box with BLACK for all the other teams so they can't see the new developments here!
 								for (int t = Activity::TeamOne; t < Activity::MaxTeamCount; ++t) {
 									if (t != ownerTeam && m_apUnseenLayer[t] && m_apUnseenLayer[t]->GetBitmap())
-										rectfill(m_apUnseenLayer[t]->GetBitmap(), scaledX, scaledY, scaledX + scaledW, scaledY + scaledH, g_BlackColor);
+										m_apUnseenLayer[t]->FillRectWrapped(scaledX, scaledY, scaledX + scaledW, scaledY + scaledH, g_BlackColor);
 								}
 							}
 						}

@@ -301,6 +301,33 @@ void SceneLayerImpl<TRACK_DRAWINGS, STATIC_TEXTURE>::SetPixel(int pixelX, int pi
 }
 
 template <bool TRACK_DRAWINGS, bool STATIC_TEXTURE>
+void SceneLayerImpl<TRACK_DRAWINGS, STATIC_TEXTURE>::FillRectWrapped(int left, int top, int right, int bottom, int color) {
+	if (!m_MainBitmap) {
+		return;
+	}
+	const int width = m_MainBitmap->w;
+	const int height = m_MainBitmap->h;
+
+	// Each wrapped axis is drawn at the rectangle's own position and one layer size to either side, so the part hanging past a seam lands on the far side.
+	// Allegro clips each copy to the bitmap.
+	const int xShifts = m_WrapX ? 1 : 0;
+	const int yShifts = m_WrapY ? 1 : 0;
+	for (int xShift = -xShifts; xShift <= xShifts; ++xShift) {
+		for (int yShift = -yShifts; yShift <= yShifts; ++yShift) {
+			const int shiftedLeft = left + xShift * width;
+			const int shiftedRight = right + xShift * width;
+			const int shiftedTop = top + yShift * height;
+			const int shiftedBottom = bottom + yShift * height;
+			if (shiftedRight < 0 || shiftedLeft >= width || shiftedBottom < 0 || shiftedTop >= height) {
+				continue;
+			}
+			rectfill(m_MainBitmap, shiftedLeft, shiftedTop, shiftedRight, shiftedBottom, color);
+			RegisterDrawing(std::max(shiftedLeft, 0), std::max(shiftedTop, 0), std::min(shiftedRight, width - 1), std::min(shiftedBottom, height - 1));
+		}
+	}
+}
+
+template <bool TRACK_DRAWINGS, bool STATIC_TEXTURE>
 bool SceneLayerImpl<TRACK_DRAWINGS, STATIC_TEXTURE>::IsWithinBounds(const int pixelX, const int pixelY, const int margin) const {
 	return (m_WrapX || (pixelX >= -margin && pixelX < m_MainBitmap->w + margin)) && (m_WrapY || (pixelY >= -margin && pixelY < m_MainBitmap->h + margin));
 }

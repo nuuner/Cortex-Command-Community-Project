@@ -152,6 +152,14 @@ namespace RTE {
 		/// @param materialID The color index to set the pixel to.
 		void SetPixel(int pixelX, int pixelY, int materialID);
 
+		/// Fills a rectangle on the bitmap of this SceneLayer, also filling the parts that cross a wrapped seam on the far side of the layer.
+		/// @param left The left edge of the rectangle, in this layer's pixels. May be outside the layer.
+		/// @param top The top edge of the rectangle, in this layer's pixels. May be outside the layer.
+		/// @param right The right edge of the rectangle, inclusive.
+		/// @param bottom The bottom edge of the rectangle, inclusive.
+		/// @param color The color index to fill with.
+		void FillRectWrapped(int left, int top, int right, int bottom, int color);
+
 		void SetUpdated() { m_MainBitmapUpdated = true; }
 
 		/// Returns whether the integer coordinates passed in are within the bounds of this SceneLayer.

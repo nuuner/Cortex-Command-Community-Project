@@ -1022,7 +1022,7 @@ void SceneMan::RevealUnseenBox(const int posX, const int posY, const int width, 
 		int scaledH = height / scale.m_Y;
 
 		// Fill the box
-		rectfill(pUnseenLayer->GetBitmap(), scaledX, scaledY, scaledX + scaledW, scaledY + scaledH, g_MaskColor);
+		pUnseenLayer->FillRectWrapped(scaledX, scaledY, scaledX + scaledW, scaledY + scaledH, g_MaskColor);
 	}
 }
 
@@ -1041,7 +1041,7 @@ void SceneMan::RestoreUnseenBox(const int posX, const int posY, const int width,
 		int scaledH = height / scale.m_Y;
 
 		// Fill the box
-		rectfill(pUnseenLayer->GetBitmap(), scaledX, scaledY, scaledX + scaledW, scaledY + scaledH, g_BlackColor);
+		pUnseenLayer->FillRectWrapped(scaledX, scaledY, scaledX + scaledW, scaledY + scaledH, g_BlackColor);
 	}
 }
 
