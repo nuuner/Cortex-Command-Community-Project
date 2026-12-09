@@ -10,6 +10,7 @@ Pass --force-resync 600 to have the host rebuild both games in the first match, 
 Pass --fog --force-desync 300 to give both teams fog, and have the joiner change a box of its own alone, for the two to find and correct in the first match.
 Pass --stats to have both games report match stats to a local lobby server, and check the lines it stores. --stats ADDRESS sends them to ADDRESS instead, such as - or a name that doesn't resolve, and only checks that the matches play.
 With --stats and --force-desync, both games' evidence of the desync is checked against their full logs. Set CCCP_NET_EVIDENCE_PAD=5000 or 400000 to make it longer.
+With --stats and --force-resync, both games' evidence of the rebuild is checked to be stored whole.
 Without --stats both games get -net-no-stats, so that no test run reports to the public lobby server.
 Set CCCP_NET_TEST_LOAD_DELAY_S=15 to have both games take 15 s longer to load the first match.
 """
@@ -441,6 +442,7 @@ def check_stats(stats_dir):
             assert int(report["updates"]) > 0 and int(report["played_s"]) > 0, report
     assert all(report["end"] == "running" for report in reports if report["final"] == "0"), reports
     print(f"stats: {len(reports)} reports stored, the last of both players for each of {len(matches)} matches")
+    return matches
 
 
 def check_evidence(output):
@@ -639,10 +641,17 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None, serv
         for role in ("host", "join"):
             verify(output / role, role, long_agreement, online, force_resync, chat, force_desync, fog)
         if stats == "local":
-            check_stats(output / "stats")
+            matches = check_stats(output / "stats")
             if force_desync:
                 check_evidence(output)
-            elif not force_resync:
+            elif force_resync:
+                # A rebuild without a desync has no verdict to compare, only both players' evidence of it, whole.
+                desyncs = rebuild_desyncs([line for line in stored_lines(output / "stats") if is_desync(line)])
+                stored = [(d["match"], d["n"], sorted(d["players"])) for d in desyncs]
+                assert stored == [(matches[0], 1, [1, 2])], ("rebuild evidence stored", stored, "first match", matches[0])
+                assert all(p["text"] and not p["missing"] for p in desyncs[0]["players"].values()), ("missing pieces", [p["missing"] for p in desyncs[0]["players"].values()])
+                print("rebuild evidence: " + ", ".join(f"player {p} {len(v['text'])} bytes in {v['parts']} parts" for p, v in desyncs[0]["players"].items()))
+            else:
                 assert not any(is_desync(line) for line in stored_lines(output / "stats")), "evidence of a desync from matches without one"
         if online:
             # Rematches come back under the code that the first registration got.
