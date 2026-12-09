@@ -116,8 +116,6 @@ struct Relay {
     bytes: u64,
 }
 
-/// `games` is the truth. The other collections are indexes that only
-/// `put` and `detach` touch, so they cannot drift from it.
 /// Per-IP-per-minute and all-senders-per-day limits on one kind of accepted line.
 #[derive(Default)]
 struct Quota {
@@ -173,6 +171,8 @@ impl Quota {
     }
 }
 
+/// `games` is the truth. The other collections are indexes that only
+/// `put` and `detach` touch, so they cannot drift from it.
 pub struct State {
     random: Box<dyn FnMut() -> u64>,
     games: HashMap<String /* secret */, Game>,
