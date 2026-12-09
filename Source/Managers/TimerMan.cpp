@@ -153,6 +153,10 @@ void TimerMan::UpdateSim() {
 			m_RealTimeTicks += m_DeltaTime;
 		}
 
+		// The speed line goes from the first update on, not from the reset, which loading and a correction's rebuild come after.
+		if (m_SimUpdateCount == 0) {
+			m_SpeedStats.Restart(GetSpeedStatsNowMS());
+		}
 		++m_SimUpdateCount;
 		++m_SimUpdatesSinceDrawn;
 

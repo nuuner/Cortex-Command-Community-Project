@@ -1250,6 +1250,8 @@ double NetLockstep::TakeWaitedSeconds() {
 }
 
 void NetLockstep::BeginSimUpdate() {
+	// Cleared before anything else, so that an update after the game ended doesn't have the last game's wait taken off its work.
+	s_LastUpdateWaitS = 0.0;
 	if (!s_Active) {
 		return;
 	}
@@ -1272,7 +1274,6 @@ void NetLockstep::BeginSimUpdate() {
 			CloseEvidenceCapture();
 		}
 	}
-	s_LastUpdateWaitS = 0.0;
 	if (s_ArtificialHitchMS > 0 && s_SimUpdate % 60 == 0) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(s_ArtificialHitchMS));
 	}
