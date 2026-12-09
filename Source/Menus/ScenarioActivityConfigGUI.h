@@ -39,6 +39,9 @@ namespace RTE {
 		/// @param selectedActivity Pointer to the Activity this ScenarioActivityConfigGUI will be configuring for.
 		/// @param selectedScene Pointer to the Scene the passed in Activity will be using.
 		void SetEnabled(bool enable, const Activity* selectedActivity = nullptr, const Scene* selectedScene = nullptr, const std::vector<Scene*>& scenes = {});
+
+		/// Gets whether a game of an Activity can be hosted for another machine to join.
+		static bool CanBeHosted(const Activity& activity) { return activity.GetMaxPlayerSupport() >= 2 && !activity.GetHumansCanSpectate(); }
 #pragma endregion
 
 #pragma region Concrete Methods
@@ -157,6 +160,9 @@ namespace RTE {
 		/// @param reach Who can join it.
 		/// @return Whether that worked.
 		bool StartHostingGame(NetLobby::Reach reach);
+
+		/// Sets the player columns up for the game that is hosted: player two is whoever joined, and players three and four have no part in it.
+		void PlaceHostedPlayers();
 
 		/// Gets who can join, as picked from the Multiplayer list.
 		/// @return The NetLobby::Reach, or -1 for Off.

@@ -111,8 +111,8 @@ void ScenarioActivityConfigGUI::SetEnabled(bool enable, const Activity* selected
 	m_LANPeerLeft = false;
 	m_LANCouldStart = false;
 	m_LANWasReady = false;
-	// A game is only hosted for as long as this is showing, and has to be asked for each time.
-	if (NetLobby::IsHosting()) {
+	// A hosted game stays while its host picks another activity or map on the planet screen, see ScenarioGUI::Update. It ends if the one picked can't be hosted, or if it was already starting.
+	if (NetLobby::IsHosting() && (enable ? !CanBeHosted(*selectedActivity) : NetLobby::IsStarting())) {
 		NetLobby::Leave();
 	}
 	// The online entries are there when there is a server to put games on.
@@ -151,6 +151,11 @@ void ScenarioActivityConfigGUI::SetEnabled(bool enable, const Activity* selected
 			m_StartingGoldSlider->SetValue(startingGoldOverride);
 			m_StartingGoldAdjustedManually = true;
 			UpdateStartingGoldSliderAndLabel();
+		}
+		// The game still hosted goes on with what was picked, without hosting it anew, which would drop the player who joined.
+		if (NetLobby::IsHosting()) {
+			m_MultiplayerComboBox->SetSelectedIndex(static_cast<int>(NetLobby::GetHostedReach()) + 1);
+			PlaceHostedPlayers();
 		}
 	}
 }
@@ -434,13 +439,18 @@ bool ScenarioActivityConfigGUI::StartHostingGame(NetLobby::Reach reach) {
 		m_MultiplayerComboBox->SetSelectedIndex(0);
 		return false;
 	}
-	// Player two is whoever joins, and players three and four have no part in a LAN game.
-	m_LANHadPeer = false;
+	PlaceHostedPlayers();
+	return true;
+}
+
+void ScenarioActivityConfigGUI::PlaceHostedPlayers() {
+	// Player two is whoever joins, and starts out on no team as in UpdateAsHost. Players three and four have no part in a LAN game.
+	m_LANHadPeer = NetLobby::HasPeer();
 	m_LANPeerLeft = false;
-	PlaceInColumn(Players::PlayerTwo, -1);
+	m_LANPeerName = NetLobby::GetPeerName();
+	PlaceInColumn(Players::PlayerTwo, m_LANHadPeer ? static_cast<int>(TeamRows::DisabledTeam) : -1);
 	PlaceInColumn(Players::PlayerThree, TeamRows::DisabledTeam);
 	PlaceInColumn(Players::PlayerFour, TeamRows::DisabledTeam);
-	return true;
 }
 
 void ScenarioActivityConfigGUI::RestoreHostedGame(const NetLobby::Setup& setup, NetLobby::Reach reach) {
@@ -476,7 +486,7 @@ void ScenarioActivityConfigGUI::UpdateLANLook() {
 		}
 	}
 	// shortcut: a LAN game has one CPU team at most, so Activities that are for watching several of them can't be hosted. Send all the CPU teams to let them.
-	bool canHost = !joined && m_SelectedActivity->GetMaxPlayerSupport() >= 2 && !m_SelectedActivity->GetHumansCanSpectate();
+	bool canHost = !joined && CanBeHosted(*m_SelectedActivity);
 	m_MultiplayerLabel->SetVisible(canHost);
 	m_MultiplayerComboBox->SetVisible(canHost);
 	m_PlayerNameLabel->SetVisible(askingForName);
@@ -587,7 +597,9 @@ bool ScenarioActivityConfigGUI::UpdateAsJoiner(int mouseX, int mouseY) {
 	const std::string& hostName = NetLobby::GetPeerName();
 	std::string status;
 	bool canBeReady = false;
-	if (std::string disagreement = NetLobby::GetDisagreement(); !disagreement.empty()) {
+	if (setup.Picking) {
+		status = hostName + " is picking an activity and map.";
+	} else if (std::string disagreement = NetLobby::GetDisagreement(); !disagreement.empty()) {
 		status = "You can't play this game: " + disagreement;
 	} else if (ownTeam == Activity::Teams::NoTeam) {
 		status = "Pick a team: click a cell in your column (P2).";

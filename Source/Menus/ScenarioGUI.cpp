@@ -448,6 +448,11 @@ ScenarioGUI::ScenarioMenuUpdateResult ScenarioGUI::Update() {
 		m_RootBox->SetVisible(true);
 		m_ActivityConfigBoxRootBox->SetVisible(false);
 
+		// The host of a game comes back here to pick another activity or map, and the game stays hosted meanwhile, for the player who joined to stay in it.
+		if (NetLobby::IsHosting()) {
+			NetLobby::SetPicking(true);
+			NetLobby::Update();
+		}
 		UpdateHoveredSitePointLabel(mousePosX, mousePosY);
 		HandleInputEvents(mousePosX, mousePosY);
 

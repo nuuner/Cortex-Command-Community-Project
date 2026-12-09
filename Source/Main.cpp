@@ -481,7 +481,7 @@ static void RunUIScript() {
 			          << '\t' << setup.ScenePreset << '\t' << setup.PlayerTeams[0] << '\t' << setup.PlayerTeams[1] << '\t' << NetLobby::IsReady()
 			          << '\t' << NetLobby::GetOwnControlsName() << '\t' << NetLockstep::IsActive() << '\t' << overlay << '\t' << NetLockstep::GetLastGameEnding() << '\t'
 			          << g_UInputMan.GetControlScheme(NetLockstep::IsActive() ? NetLockstep::GetLocalPlayer() : 0)->GetKeyMapping(InputElements::INPUT_FIRE) << '\t'
-			          << NetLobby::IsOnline() << '\t' << NetLobby::IsRelayed() << '\t' << NetLobby::GetHostedCode() << '\t' << NetLobby::GetServerStatus() << '\t' << chat << std::endl;
+			          << NetLobby::IsOnline() << '\t' << NetLobby::IsRelayed() << '\t' << NetLobby::GetHostedCode() << '\t' << NetLobby::GetServerStatus() << '\t' << chat << '\t' << setup.Picking << std::endl;
 		} else if (command == "shot") {
 			std::string name;
 			script >> name;

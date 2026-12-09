@@ -45,6 +45,7 @@ namespace RTE {
 			int CPUTeam = -1;
 			std::string TeamTechs[4];
 			int TeamAISkills[4] = {};
+			bool Picking = false; //!< Whether the host is on the planet screen picking another activity or map.
 
 			bool operator==(const Setup&) const = default;
 
@@ -82,6 +83,9 @@ namespace RTE {
 
 		/// Sets how the hosted game is set up, for the other player to see.
 		static void SetHostedSetup(const Setup& setup);
+
+		/// Sets whether the host is on the planet screen picking another activity or map, for the other player to see. Does nothing unless hosting a game that isn't starting.
+		static void SetPicking(bool picking);
 
 		/// Joins a game that is being hosted. An online game is joined by its code, see JoinByCode.
 		/// @return Whether that could be tried. It takes hearing from the host for it to have worked, see HasPeer.
