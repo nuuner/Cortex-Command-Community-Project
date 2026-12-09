@@ -704,11 +704,6 @@ void RunGameLoop() {
 			g_PerformanceMan.StopPerformanceMeasurement(PerformanceMan::SimTotal);
 			g_UInputMan.EndFrame();
 			g_TimerMan.NoteSimUpdateWork(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - simUpdateStart).count() - NetLockstep::GetLastUpdateWaitSeconds() * 1000.0);
-			// A lockstep game puts the same numbers in its timing line; this is the single player baseline to hold them against.
-			static const bool logSpeed = std::getenv("CCCP_NET_LOG") != nullptr;
-			if (logSpeed && !NetLockstep::IsPlaying() && g_TimerMan.GetSimUpdateCount() % 60 == 0) {
-				std::cerr << g_TimerMan.TakeSpeedStats() << std::endl;
-			}
 
 			if (s_SimUpdatesToQuitAfter >= 0 && g_TimerMan.GetSimUpdateCount() >= s_SimUpdatesToQuitAfter) {
 				System::SetQuit();
