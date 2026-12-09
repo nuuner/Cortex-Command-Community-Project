@@ -353,8 +353,8 @@ def verify(run, role, long_agreement=False, online=None, force_resync=None, chat
     connection = "Lockstep: playing through the server's relay." if online == "relay" else "Lockstep: playing directly."
     for line in ("The game as set up in the lobby:", "What both machines agreed on:", "Lockstep: the game ended at update", "Lockstep: ran ", connection):
         assert sent_log.count(line) == 3, (role, line, sent_log[-3500:])
-    # Nobody's address goes into what players send in.
-    address = re.search(r".*\b\d{1,3}(\.\d{1,3}){3}\b.*", sent_log + console)
+    # Nobody's address goes into what players send in, only the lobby server's that the stats go to.
+    address = re.search(r".*\b\d{1,3}(\.\d{1,3}){3}\b.*", re.sub(r".*Lockstep: the stats server is \S+, found in .*", "", sent_log + console))
     assert not address, (role, address[0])
     if chat:
         # Both machines apply both lines, the cleaned one that the host typed and the one that went out in the paused game.

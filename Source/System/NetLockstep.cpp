@@ -56,6 +56,7 @@
 #include <random>
 #include <set>
 #include <sstream>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -266,11 +267,15 @@ namespace {
 	struct StatsLookup {
 		std::mutex Mutex;
 		std::optional<sockaddr_in> Address; //!< Set once the look-up has found it.
+		bool Done = false; //!< Whether the look-up is over, found or not.
+		double Seconds = 0.0; //!< How long the look-up took.
 	};
 	/// What the reports to the lobby server about the match go by, besides what the game keeps for itself. All of it is for the whole match so far, so that the last report tells all of it.
 	struct MatchReport {
 		std::shared_ptr<StatsLookup> Lookup; //!< Where the reports go, or nothing when they are off.
 		int Sent = 0; //!< How many reports there have been, which the next one is numbered after.
+		bool LookupIsLogged = false; //!< Whether the log says yet where the server was found, or that it wasn't.
+		bool SendFailureIsLogged = false; //!< Whether the log says yet that a report couldn't be sent.
 		Clock::time_point NextAt; //!< When the next report is due, besides the one at the end.
 		const char* End = nullptr; //!< How the match ended, once EndGame said. One that ends without, as when the program is closed, was left.
 		long long Updates = 0; //!< How many simulation updates have begun, counted on through rebuilds, which count s_SimUpdate over.
@@ -1822,9 +1827,23 @@ void NetLockstep::SendReport(bool isFinal) {
 	++s_Report.Sent;
 	s_Report.NextAt = Clock::now() + std::chrono::seconds(60);
 	std::optional<sockaddr_in> address;
+	bool isLookedUp = false;
+	double lookupSeconds = 0.0;
 	{
 		std::lock_guard<std::mutex> lock(s_Report.Lookup->Mutex);
 		address = s_Report.Lookup->Address;
+		isLookedUp = s_Report.Lookup->Done;
+		lookupSeconds = s_Report.Lookup->Seconds;
+	}
+	// Once a match, so that the log of a match whose reports never reached the server shows whether the game had its address.
+	if (isLookedUp && !std::exchange(s_Report.LookupIsLogged, true)) {
+		if (address) {
+			char ip[INET_ADDRSTRLEN] = {};
+			inet_ntop(AF_INET, &address->sin_addr, ip, sizeof(ip));
+			s_Log << std::format("Lockstep: the stats server is {}:{}, found in {:.1f} s.", std::string_view(ip), ntohs(address->sin_port), lookupSeconds) << std::endl;
+		} else {
+			s_Log << "Lockstep: the stats server " << NetLobby::GetServerAddressText() << " could not be found." << std::endl;
+		}
 	}
 	if (!address) {
 		return;
@@ -1855,12 +1874,18 @@ void NetLockstep::SendReport(bool isFinal) {
 	                                 s_WaitCountingStart ? std::llround(SecondsSince(*s_WaitCountingStart)) : 0LL, s_Report.Updates, GetTypicalMS(s_Report.PingsByMS), std::llround(s_Report.WorstPingMS), s_InputDelay, s_Report.LargestDelay,
 	                                 s_StalledUpdateCount, std::llround(s_WaitedMS), GetTypicalMS(s_Report.FramesByMS), std::llround(s_Report.WorstFrameMS), s_Report.Desyncs, s_Report.Repairs, s_Report.RepairBytes, lostCount, sentCount,
 	                                 !isFinal ? "running" : s_Report.End ? s_Report.End : "left");
-	// Sent once and forgotten, from a socket of its own: nothing waits for the server, and nothing that goes wrong is of any matter to the game.
+	// Sent once and forgotten, from a socket of its own: nothing waits for the server, and nothing that goes wrong is of any matter to the game beyond a line in its log.
 	int reportSocket = NetSocket::OpenUDP();
-	if (reportSocket >= 0) {
-		sendto(reportSocket, report.data(), report.size(), 0, reinterpret_cast<const sockaddr*>(&*address), sizeof(sockaddr_in));
-		NetSocket::Close(reportSocket);
+	bool isSent = reportSocket >= 0 && sendto(reportSocket, report.data(), report.size(), 0, reinterpret_cast<const sockaddr*>(&*address), sizeof(sockaddr_in)) >= 0;
+	if (!isSent && !std::exchange(s_Report.SendFailureIsLogged, true)) {
+#ifdef _WIN32
+		int error = WSAGetLastError();
+#else
+		int error = errno;
+#endif
+		s_Log << "Lockstep: a stats report could not be sent: " << std::system_category().message(error) << "." << std::endl;
 	}
+	NetSocket::Close(reportSocket);
 }
 
 void NetLockstep::SetPeerName(const std::string& name) {
@@ -2065,18 +2090,22 @@ void NetLockstep::PrepareGameStart() {
 		s_Report.Lookup = std::make_shared<StatsLookup>();
 		// The server's own port, when the setting leaves it out.
 		std::string serverPort = portStart == std::string::npos ? "27650" : serverAddress.substr(portStart + 1);
-		std::thread([lookup = s_Report.Lookup, serverHost, serverPort] {
+		std::thread([lookup = s_Report.Lookup, serverHost, serverPort, startedAt = Clock::now()] {
 			addrinfo hints{};
 			hints.ai_family = AF_INET;
 			hints.ai_socktype = SOCK_DGRAM;
 			addrinfo* found = nullptr;
+			std::optional<sockaddr_in> address;
 			if (getaddrinfo(serverHost.c_str(), serverPort.c_str(), &hints, &found) == 0 && found && found->ai_addrlen >= sizeof(sockaddr_in)) {
-				std::lock_guard<std::mutex> lock(lookup->Mutex);
-				lookup->Address = *reinterpret_cast<const sockaddr_in*>(found->ai_addr);
+				address = *reinterpret_cast<const sockaddr_in*>(found->ai_addr);
 			}
 			if (found) {
 				freeaddrinfo(found);
 			}
+			std::lock_guard<std::mutex> lock(lookup->Mutex);
+			lookup->Address = address;
+			lookup->Done = true;
+			lookup->Seconds = SecondsSince(startedAt);
 		}).detach();
 	}
 	s_Log << (s_Report.Lookup ? "Lockstep: the match's stats are on." : "Lockstep: the match's stats are off.") << std::endl;
