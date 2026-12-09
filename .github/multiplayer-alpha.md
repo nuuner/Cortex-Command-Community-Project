@@ -68,6 +68,7 @@ The Controls button switches between mouse and keyboard, keyboard only and gamep
 
 - Esc pauses the game for both players. Ending a paused match asks you to confirm.
 - When a match ends, both players go back to the lobby, where you can start a rematch.
+- To play another activity or map, the host presses Esc in the lobby and picks one on the planet. The other player waits in the game. Disband Lobby or Back to Main Menu ends the game for both.
 
 ## Problems
 
