@@ -56,6 +56,10 @@ namespace RTE {
 			/// @return Whether it was all there.
 			bool FromText(const std::string& text);
 
+			/// Checks that a setup round-trips through text, and that one from alpha 18, without Picking, still reads.
+			/// @return Whether it all held.
+			static bool Check();
+
 			/// Gets whether both players are on a team, which the host may still be getting to.
 			bool HasPlayersOnTeams() const;
 

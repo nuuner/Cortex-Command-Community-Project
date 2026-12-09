@@ -34,7 +34,7 @@ void SpeedStats::Restart(double nowMS) {
 std::string SpeedStats::Take(double nowMS, double deltaTimeMS, double catchUpCostMS) {
 	double realMS = nowMS - m_StartMS;
 	auto average = [](double total, int count) { return count > 0 ? total / count : 0.0; };
-	std::string text = std::format("Speed: {} updates in {:.0f} ms ({:.0f}% of real time), sim work {:.1f} ms average and {:.1f} ms at most, {} frames, drawing {:.1f} ms and showing {:.1f} ms a frame, catch-up goes by {:.1f} ms an update.",
+	std::string text = std::format("Speed: {} updates in {:.0f} ms ({:.0f}% of real time), sim work {:.1f} ms average and {:.1f} ms at most, {} drawn frames, drawing {:.1f} ms and showing {:.1f} ms a frame, catch-up goes by {:.1f} ms an update.",
 	                               m_Updates, realMS, realMS > 0.0 ? m_Updates * deltaTimeMS / realMS * 100.0 : 0.0, average(m_WorkMS, m_Updates), m_MostWorkMS, m_Frames, average(m_DrawMS, m_Frames), average(m_ShowMS, m_Frames), catchUpCostMS);
 	Restart(nowMS);
 	return text;
@@ -57,7 +57,7 @@ bool SpeedStats::Check() {
 		stats.NoteSimUpdate(i == 0 ? 9.0 : 4.0);
 		stats.NoteFrame(3.0, 10.0);
 	}
-	expect("full speed", stats.Take(1000.0, deltaTimeMS, catchUpCostMS), "Speed: 60 updates in 1000 ms (100% of real time), sim work 4.1 ms average and 9.0 ms at most, 60 frames, drawing 3.0 ms and showing 10.0 ms a frame, catch-up goes by 20.0 ms an update.");
+	expect("full speed", stats.Take(1000.0, deltaTimeMS, catchUpCostMS), "Speed: 60 updates in 1000 ms (100% of real time), sim work 4.1 ms average and 9.0 ms at most, 60 drawn frames, drawing 3.0 ms and showing 10.0 ms a frame, catch-up goes by 20.0 ms an update.");
 	expect("take restarts", stats.Take(1000.0, deltaTimeMS, catchUpCostMS), "Speed: 0 updates");
 
 	stats.Restart(0.0);
@@ -66,7 +66,7 @@ bool SpeedStats::Check() {
 	}
 	std::string slow = stats.Take(1000.0, deltaTimeMS, catchUpCostMS);
 	expect("slow motion", slow, "(50% of real time)");
-	expect("no frames", slow, "0 frames, drawing 0.0 ms and showing 0.0 ms a frame");
+	expect("no frames", slow, "0 drawn frames, drawing 0.0 ms and showing 0.0 ms a frame");
 
 	stats.Restart(0.0);
 	expect("empty", stats.Take(0.0, deltaTimeMS, catchUpCostMS), "0 updates in 0 ms (0% of real time), sim work 0.0 ms average and 0.0 ms at most");

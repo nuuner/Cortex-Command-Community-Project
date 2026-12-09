@@ -429,11 +429,44 @@ bool NetLobby::Setup::FromText(const std::string& text) {
 	for (int& teamAISkill: TeamAISkills) {
 		numbers >> teamAISkill;
 	}
-	numbers >> Picking;
+	// Alpha 18 doesn't send Picking. Judge the rest before it, so that its absence doesn't hide the version mismatch.
+	bool complete = !numbers.fail();
+	if (!(numbers >> Picking)) {
+		Picking = false;
+	}
 	for (int team = 0; team < 4; ++team) {
 		TeamTechs[team] = lines[4 + team];
 	}
-	return !numbers.fail() && !ActivityPreset.empty() && !ScenePreset.empty();
+	return complete && !ActivityPreset.empty() && !ScenePreset.empty();
+}
+
+bool NetLobby::Setup::Check() {
+	Setup setup;
+	setup.ActivityClass = "GATownDefense";
+	setup.ActivityPreset = "Activity";
+	setup.ScenePreset = "Scene";
+	setup.Picking = true;
+	setup.TeamTechs[1] = "Ronin";
+	bool allPassed = true;
+	auto expect = [&allPassed](const char* name, bool passed) {
+		if (!passed) {
+			std::cerr << "Lobby setup case " << name << " failed." << std::endl;
+			allPassed = false;
+		}
+	};
+	Setup read;
+	expect("round trip", read.FromText(setup.ToText()) && read == setup);
+
+	// What alpha 18 sends: the same without the Picking token, which is the last on the numbers line.
+	std::string text = setup.ToText();
+	size_t numbersEnd = text.find('\n', text.find('\n', text.find('\n') + 1) + 1);
+	numbersEnd = text.find('\n', numbersEnd + 1);
+	expect("token found", text.substr(numbersEnd - 2, 2) == " 1");
+	text.erase(numbersEnd - 2, 2);
+	Setup old;
+	old.Picking = true;
+	expect("without Picking", old.FromText(text) && !old.Picking);
+	return allPassed;
 }
 
 bool NetLobby::Setup::HasPlayersOnTeams() const {

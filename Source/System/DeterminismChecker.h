@@ -130,7 +130,7 @@ namespace RTE {
 		};
 
 		static constexpr int c_SceneCheckInterval = 60; //!< How many sim updates to go between checking the layers of the Scene.
-		static constexpr size_t c_HistoryUpdates = 180; //!< How many of the latest sim updates' checkpoints the history keeps: 3 seconds, more than a slow ping and the longest input delay take to tell the machines apart.
+		static constexpr size_t c_HistoryUpdates = 180; //!< How many of the latest sim updates' checkpoints the history keeps: 3 seconds, more than a slow ping, the longest input delay and the up to 59 updates of fog hash lag take to tell the machines apart.
 
 		static Mode s_Mode; //!< Whether checkpoints are being recorded, verified or neither.
 		static bool s_Diverged; //!< Whether a checkpoint that didn't match the trace being verified against was found.

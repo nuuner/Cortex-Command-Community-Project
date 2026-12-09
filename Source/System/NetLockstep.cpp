@@ -100,7 +100,7 @@ namespace {
 	constexpr double c_ChatShownSeconds = 10.0; //!< How long a chat line is shown for after it has applied, unless the chat box is open.
 	constexpr const char* c_NoPeerName = "the other player"; //!< What the other machine's player is called when no name was set.
 	constexpr int c_PlayerCount = 2; //!< How many machines, and so players, there are.
-	constexpr long long c_HashInterval = 1; //!< How many simulation updates there are between the state hashes that get compared. Every one, so that a desync names the update it started at, not one up to a second later.
+	constexpr long long c_HashInterval = 1; //!< How many simulation updates there are between the state hashes that get compared. Every one, so that a desync outside the fog names the update it started at; one only in the fog is found up to c_FogHashSlices - 1 updates late.
 	constexpr int c_FogHashSlices = 60; //!< How many slices of rows the fog is hashed in, one slice an update, so that all of it is compared once a second. All of it every update took about 7 ms on the biggest modded scenes, which slowed the game down.
 	constexpr size_t c_ResentHashCount = 3; //!< How many of the latest state hashes each message repeats.
 	constexpr long long c_StallNoticeInterval = 30; //!< The fewest simulation updates there are between this machine's notices to the other one that it waited for its input.
@@ -1369,6 +1369,7 @@ void NetLockstep::BeginSimUpdate() {
 
 	// The checkpoints from here on are made during this update, after its hash.
 	DeterminismChecker::StartHistoryUpdate(s_SimUpdate);
+	static_assert(c_HashInterval == 1, "The fog slice is picked by s_SimUpdate % c_FogHashSlices, which skips slices if hashes aren't made every update.");
 	if (s_SimUpdate % c_HashInterval == 0) {
 		// The fog is compared a slice an update, the same slice on both machines, so a difference in it is found within a second instead of at once.
 		uint64_t stateHash = GetStateHash(&s_StateHashParts[s_SimUpdate], static_cast<int>(s_SimUpdate % c_FogHashSlices));
