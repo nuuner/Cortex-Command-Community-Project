@@ -101,6 +101,7 @@ namespace {
 	constexpr const char* c_NoPeerName = "the other player"; //!< What the other machine's player is called when no name was set.
 	constexpr int c_PlayerCount = 2; //!< How many machines, and so players, there are.
 	constexpr long long c_HashInterval = 1; //!< How many simulation updates there are between the state hashes that get compared. Every one, so that a desync names the update it started at, not one up to a second later.
+	constexpr int c_FogHashSlices = 60; //!< How many slices of rows the fog is hashed in, one slice an update, so that all of it is compared once a second. All of it every update took about 7 ms on the biggest modded scenes, which slowed the game down.
 	constexpr size_t c_ResentHashCount = 3; //!< How many of the latest state hashes each message repeats.
 	constexpr long long c_StallNoticeInterval = 30; //!< The fewest simulation updates there are between this machine's notices to the other one that it waited for its input.
 	constexpr long long c_StartSettleUpdates = 60; //!< How many simulation updates at the start of a game the waits aren't told to the other machine for, since the machines are still falling into step then.
@@ -388,7 +389,8 @@ namespace {
 
 	/// Gets the hash of the simulation state that the machines compare.
 	/// @param parts Where to put what the hash is made from, and more of the state that a desync's log line tells, if anywhere.
-	uint64_t GetStateHash(StateHashParts* parts = nullptr) {
+	/// @param fogSlice Which of the c_FogHashSlices slices of the fog's rows to hash, or -1 for all of it.
+	uint64_t GetStateHash(StateHashParts* parts = nullptr, int fogSlice = -1) {
 		StateHasher hasher;
 		g_MovableMan.HashState(hasher);
 		// The objects can stay the same for a good while after the random numbers have stopped matching, so those are compared too.
@@ -412,10 +414,11 @@ namespace {
 		}
 		hasher.Add(nextRandomNumber);
 		// The fog decides where the AI of the players' actors goes. Without Fog of War there is none, and the hash is as it was.
-		// shortcut: all of the fog is hashed every update, a byte at a time, about 1 ms on the biggest stock scene with two teams' fog on an M1-class Mac. Hash it a word at a time if that shows.
 		for (int team = Activity::TeamOne; team < Activity::MaxTeamCount; ++team) {
 			if (const BITMAP* fog = GetFogBitmap(team)) {
-				for (int y = 0; y < fog->h; ++y) {
+				int firstRow = fogSlice < 0 ? 0 : fog->h * fogSlice / c_FogHashSlices;
+				int endRow = fogSlice < 0 ? fog->h : fog->h * (fogSlice + 1) / c_FogHashSlices;
+				for (int y = firstRow; y < endRow; ++y) {
 					hasher.AddBytes(fog->line[y], static_cast<size_t>(fog->w));
 				}
 			}
@@ -1367,7 +1370,8 @@ void NetLockstep::BeginSimUpdate() {
 	// The checkpoints from here on are made during this update, after its hash.
 	DeterminismChecker::StartHistoryUpdate(s_SimUpdate);
 	if (s_SimUpdate % c_HashInterval == 0) {
-		uint64_t stateHash = GetStateHash(&s_StateHashParts[s_SimUpdate]);
+		// The fog is compared a slice an update, the same slice on both machines, so a difference in it is found within a second instead of at once.
+		uint64_t stateHash = GetStateHash(&s_StateHashParts[s_SimUpdate], static_cast<int>(s_SimUpdate % c_FogHashSlices));
 		s_StateHashes[s_LocalPlayer][s_SimUpdate] = stateHash;
 		s_LatestStateHashes.emplace_back(s_SimUpdate, stateHash);
 		if (s_LatestStateHashes.size() > c_ResentHashCount) {

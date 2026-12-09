@@ -10,7 +10,7 @@ KEYS = ("v match seq final ver os player link activity scene played_s updates pi
 
 
 def line(ip, **kw):
-    d = dict(v=1, match="a", seq=1, final=1, ver=17, os="mac", player=1, link="direct", activity="Duel",
+    d = dict(v=1, match="a", seq=1, final=1, ver=18, os="mac", player=1, link="direct", activity="Duel",
              scene="Highlands Bunkers", played_s=100, updates=10, ping_typ=20, ping_worst=50, delay_now=2,
              delay_max=3, waits=0, wait_ms=1000, frame_typ_ms=11, frame_worst_ms=90, desyncs=0, repairs=0,
              repair_bytes=0, lost=0, sent=5, end="left")
