@@ -203,10 +203,11 @@ void HandleEarlyMainArgs(int argCount, char** argValue) {
 			bool instantInputPassed = InstantInput::Check();
 			bool inputDelayPassed = InputDelayRule::Check();
 			bool historyPassed = DeterminismChecker::CheckHistory();
+			bool speedStatsPassed = SpeedStats::Check();
 			// The managers aren't made yet at this point, and the live input check needs the input one.
 			UInputMan::Construct();
 			bool liveInputPassed = UInputMan::CheckLiveInput();
-			std::exit(turnsPassed && pendingInputPassed && instantInputPassed && inputDelayPassed && historyPassed && liveInputPassed ? 0 : 1);
+			std::exit(turnsPassed && pendingInputPassed && instantInputPassed && inputDelayPassed && historyPassed && speedStatsPassed && liveInputPassed ? 0 : 1);
 		} else if (currentArg == "-check-security") {
 			SecurityCheck::Request();
 		} else if (!lastArg && currentArg == "-fuzz") {
@@ -744,9 +745,12 @@ void RunGameLoop() {
 		drawStartTime = updateEndAndDrawStartTime;
 
 		if (!System::IsInHeadlessMode()) {
+			auto frameDrawStart = std::chrono::steady_clock::now();
 			g_FrameMan.Draw();
 			g_WindowMan.DrawPostProcessBuffer();
+			auto frameShowStart = std::chrono::steady_clock::now();
 			g_WindowMan.UploadFrame();
+			g_TimerMan.GetSpeedStats().NoteFrame(std::chrono::duration<double, std::milli>(frameShowStart - frameDrawStart).count(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - frameShowStart).count());
 		} else if (System::IsInRealTimeMode() && !g_TimerMan.TimeForSimUpdate()) {
 			// Without a window to wait on, a run that keeps to real time spins until the next update. Sleeping instead lets macOS wake it late, which makes for waits that a player's machine wouldn't have.
 			std::this_thread::yield();

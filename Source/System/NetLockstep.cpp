@@ -1443,7 +1443,7 @@ void NetLockstep::BeginSimUpdate() {
 		totalWaitMS += waitMS;
 		lastUpdateStart = waitStart;
 		if (s_SimUpdate % 60 == 0) {
-			s_DetailLog << std::format("Lockstep timing: update {}, delay {} (allowance {}), worst ping {:.0f} ms, typical ping {:.0f} ms, margin {:.0f} ms, longest gap between updates {:.0f} ms, {} frames, waited {:.0f} ms in all and {:.0f} ms at most.", s_SimUpdate, s_InputDelay, s_StallAllowance, s_PingSamplesMS.empty() ? 0.0 : *std::max_element(s_PingSamplesMS.begin(), s_PingSamplesMS.end()), InputDelayRule::GetTypicalPingMS(s_PingSamplesMS), InputDelayRule::GetMarginMS(s_PingSamplesMS, g_TimerMan.GetDeltaTimeMS()), longestIntervalMS, s_FramesSinceTiming, totalWaitMS, longestWaitMS) << std::endl;
+			s_DetailLog << std::format("Lockstep timing: update {}, delay {} (allowance {}), worst ping {:.0f} ms, typical ping {:.0f} ms, margin {:.0f} ms, longest gap between updates {:.0f} ms, {} frames, waited {:.0f} ms in all and {:.0f} ms at most. {}", s_SimUpdate, s_InputDelay, s_StallAllowance, s_PingSamplesMS.empty() ? 0.0 : *std::max_element(s_PingSamplesMS.begin(), s_PingSamplesMS.end()), InputDelayRule::GetTypicalPingMS(s_PingSamplesMS), InputDelayRule::GetMarginMS(s_PingSamplesMS, g_TimerMan.GetDeltaTimeMS()), longestIntervalMS, s_FramesSinceTiming, totalWaitMS, longestWaitMS, g_TimerMan.TakeSpeedStats()) << std::endl;
 			longestIntervalMS = longestWaitMS = totalWaitMS = 0.0;
 			s_FramesSinceTiming = 0;
 		}
