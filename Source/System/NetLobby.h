@@ -237,6 +237,10 @@ namespace RTE {
 		/// @return The first difference as a sentence to show to the player, or nothing if a game between the two can stay in sync.
 		static std::string DescribeDisagreement(const std::string& ownText, const std::string& peerText, const std::string& peerName);
 
+		/// Checks that a mod's files hash goes by its INI, Lua and images only, ignoring line endings, and that a difference in it names the mod.
+		/// @return Whether every case passed.
+		static bool CheckModFilesAgreement();
+
 		/// Gets why this machine and the other one can't play together, if they can't.
 		/// @return The reason as a sentence to show to the player, or nothing if they can, or if the other machine isn't there.
 		static std::string GetDisagreement();

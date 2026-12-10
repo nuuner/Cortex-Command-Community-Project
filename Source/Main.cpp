@@ -205,10 +205,12 @@ void HandleEarlyMainArgs(int argCount, char** argValue) {
 			bool historyPassed = DeterminismChecker::CheckHistory();
 			bool speedStatsPassed = SpeedStats::Check();
 			bool lobbySetupPassed = NetLobby::Setup::Check();
+			bool modFilesPassed = NetLobby::CheckModFilesAgreement();
+			bool alarmOrderPassed = MovableMan::CheckAlarmEventOrder();
 			// The managers aren't made yet at this point, and the live input check needs the input one.
 			UInputMan::Construct();
 			bool liveInputPassed = UInputMan::CheckLiveInput();
-			std::exit(turnsPassed && pendingInputPassed && instantInputPassed && inputDelayPassed && historyPassed && speedStatsPassed && lobbySetupPassed && liveInputPassed ? 0 : 1);
+			std::exit(turnsPassed && pendingInputPassed && instantInputPassed && inputDelayPassed && historyPassed && speedStatsPassed && lobbySetupPassed && modFilesPassed && alarmOrderPassed && liveInputPassed ? 0 : 1);
 		} else if (currentArg == "-check-security") {
 			SecurityCheck::Request();
 		} else if (!lastArg && currentArg == "-fuzz") {

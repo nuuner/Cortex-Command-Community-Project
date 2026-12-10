@@ -79,6 +79,10 @@ namespace RTE {
 		/// @return The random number generator used for this lua state.
 		const RandomGenerator& GetRandomGenerator() const { return m_RandomGenerator; }
 
+		/// Gets the random number generator that this state uses while it runs AI. Read-only, for checking whether two runs match.
+		/// @return The AI random number generator.
+		const RandomGenerator& GetAIRandomGenerator() const { return m_AIRandomGenerator; }
+
 		/// Starts the random number generators of this lua state over from a seed. Machines in lockstep do this to get their random numbers matching again.
 		/// @param seed The seed.
 		void SeedRandomGenerators(uint64_t seed) {

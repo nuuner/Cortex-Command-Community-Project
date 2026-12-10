@@ -782,6 +782,43 @@ void MovableMan::HashActors(StateHasher& actors) const {
 	}
 }
 
+void MovableMan::HashControls(StateHasher& controls) const {
+	for (const std::deque<Actor*>* actorList: {&m_Actors, &m_AddedActors}) {
+		for (const Actor* actor: *actorList) {
+			// Only read here; a const overload would make &Actor::GetController ambiguous for the Lua bindings.
+			const Controller* controller = const_cast<Actor*>(actor)->GetController();
+			for (int state = 0; state < ControlState::CONTROLSTATECOUNT; ++state) {
+				controls.Add(controller->IsState(static_cast<ControlState>(state)));
+			}
+			controls.Add(controller->GetAnalogMove());
+			controls.Add(controller->GetAnalogAim());
+			controls.Add(actor->GetAimAngle(false));
+		}
+	}
+}
+
+void MovableMan::OrderAlarmEvents(std::vector<AlarmEvent*>& alarmEvents) {
+	std::stable_sort(alarmEvents.begin(), alarmEvents.end(), [](const AlarmEvent* a, const AlarmEvent* b) {
+		return std::tie(a->m_Team, a->m_Range, a->m_ScenePos.m_X, a->m_ScenePos.m_Y) < std::tie(b->m_Team, b->m_Range, b->m_ScenePos.m_X, b->m_ScenePos.m_Y);
+	});
+}
+
+bool MovableMan::CheckAlarmEventOrder() {
+	std::array<AlarmEvent, 3> events;
+	events[0].m_Team = Activity::TeamTwo;
+	events[1].m_ScenePos = Vector(10, 5);
+	events[2].m_ScenePos = Vector(10, 4);
+	std::vector<AlarmEvent*> forward{&events[0], &events[1], &events[2]};
+	std::vector<AlarmEvent*> backward{&events[2], &events[1], &events[0]};
+	OrderAlarmEvents(forward);
+	OrderAlarmEvents(backward);
+	if (forward != backward) {
+		std::cerr << "Alarm events come out in a different order depending on the order they went in." << std::endl;
+		return false;
+	}
+	return true;
+}
+
 void MovableMan::DumpState(std::ostream& output) const {
 	for (const std::deque<Actor*>* actors: {&m_Actors, &m_AddedActors}) {
 		for (const Actor* actor: *actors) {
@@ -1806,6 +1843,8 @@ void MovableMan::Update() {
 		m_AlarmEvents.push_back(*aeItr);
 	}
 	m_AddedAlarmEvents.clear();
+	// Threaded scripts register these in the order their threads get there, and the AI goes by the first one it hears.
+	OrderAlarmEvents(m_AlarmEvents);
 
 	// Travel MOs
 	Travel();

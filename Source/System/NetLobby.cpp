@@ -17,10 +17,15 @@
 #include "SettingsMan.h"
 #include "TimerMan.h"
 #include "WindowMan.h"
+#include "DeterminismChecker.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -50,6 +55,67 @@ std::string NetLobby::s_Error;
 
 namespace {
 	using Clock = std::chrono::steady_clock;
+
+	std::shared_future<std::map<std::string, uint64_t>> s_ModFileHashes; //!< A hash of each mod's files by its file name, made in the background the first time the lobby is used. Mods don't change while the game runs.
+
+	/// Hashes the files of a mod that decide how its things play out: INI, Lua and images, but not sounds or documents, which may differ. Line endings don't count, so a Windows checkout with CRLF still matches.
+	/// @param folder The mod's folder.
+	/// @return The hash.
+	uint64_t HashModFiles(const std::filesystem::path& folder) {
+		std::vector<std::pair<std::string, bool>> files; // Relative path with forward slashes, and whether it's text.
+		std::error_code error;
+		for (auto entry = std::filesystem::recursive_directory_iterator(folder, error); !error && entry != std::filesystem::recursive_directory_iterator(); entry.increment(error)) {
+			// Hidden files and the __MACOSX folder that a zip made on a Mac brings along aren't the mod's own.
+			std::string name = entry->path().filename().string();
+			if (name.starts_with('.') || name == "__MACOSX") {
+				entry.disable_recursion_pending();
+				continue;
+			}
+			std::string extension = entry->path().extension().string();
+			std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			bool isText = extension == ".ini" || extension == ".lua";
+			if ((isText || extension == ".png" || extension == ".bmp") && entry->is_regular_file(error)) {
+				files.emplace_back(entry->path().lexically_relative(folder).generic_string(), isText);
+			}
+		}
+		std::sort(files.begin(), files.end());
+		StateHasher hasher;
+		std::vector<char> buffer(1 << 16);
+		for (const auto& [path, isText]: files) {
+			hasher.AddBytes(path.c_str(), path.size() + 1);
+			std::ifstream stream(folder / path, std::ios::binary);
+			while (stream.read(buffer.data(), static_cast<std::streamsize>(buffer.size())) || stream.gcount() > 0) {
+				size_t size = static_cast<size_t>(stream.gcount());
+				if (isText) {
+					size = static_cast<size_t>(std::remove(buffer.begin(), buffer.begin() + size, '\r') - buffer.begin());
+				}
+				hasher.AddBytes(buffer.data(), size);
+			}
+		}
+		return hasher.GetHash();
+	}
+
+	/// Starts hashing the files of every mod that is loaded, in the background, unless that has started already.
+	void StartHashingModFiles() {
+		if (s_ModFileHashes.valid()) {
+			return;
+		}
+		// The folders are found here, since PresetMan isn't to be used from another thread.
+		std::vector<std::pair<std::string, std::string>> mods;
+		for (int module = 0; module < g_PresetMan.GetTotalModuleCount(); ++module) {
+			const DataModule* dataModule = g_PresetMan.GetDataModule(module);
+			if (dataModule && !dataModule->IsUserdata()) {
+				mods.emplace_back(dataModule->GetFileName(), g_PresetMan.GetFullModulePath(dataModule->GetFileName()));
+			}
+		}
+		s_ModFileHashes = std::async(std::launch::async, [mods = std::move(mods)] {
+			std::map<std::string, uint64_t> hashes;
+			for (const auto& [fileName, folder]: mods) {
+				hashes[fileName] = HashModFiles(folder);
+			}
+			return hashes;
+		}).share();
+	}
 
 	const char* const s_TestLobbyPort = std::getenv("CCCP_LAN_TEST_PORT");
 	const uint16_t c_AnnouncePort = s_TestLobbyPort ? static_cast<uint16_t>(std::atoi(s_TestLobbyPort)) : 47530; //!< The port that hosted games are announced on.
@@ -479,6 +545,7 @@ void NetLobby::StartBrowsing() {
 	if (s_State != State::Idle) {
 		return;
 	}
+	StartHashingModFiles();
 	s_Games.clear();
 	s_GamesLastHeardFrom.clear();
 	s_AnnounceSocket = NetSocket::OpenUDP();
@@ -507,6 +574,7 @@ void NetLobby::StartBrowsing() {
 
 bool NetLobby::StartHosting(Reach reach) {
 	Leave();
+	StartHashingModFiles();
 	s_AnnounceSocket = NetSocket::OpenUDP();
 	NetSocket::Enable(s_AnnounceSocket, SO_BROADCAST);
 
@@ -1185,12 +1253,15 @@ std::string NetLobby::GetAgreementText() {
 	for (const std::string& scriptName: globalScripts) {
 		text << "global script " << scriptName << "\ton\n";
 	}
-	// shortcut: a mod is told by its name and version number alone, so two machines with different files under the same name and version pass. Compare a hash of each mod's files if that bites.
+	// A mod's files go in too, since two copies of a mod with the same name and version can differ (a Mappack particle did, in alpha 19).
+	StartHashingModFiles();
+	const std::map<std::string, uint64_t>& modFileHashes = s_ModFileHashes.get();
 	std::string moduleOrder;
 	for (int module = 0; module < g_PresetMan.GetTotalModuleCount(); ++module) {
 		const DataModule* dataModule = g_PresetMan.GetDataModule(module);
 		if (dataModule && !dataModule->IsUserdata()) {
-			text << "mod " << dataModule->GetFileName() << "\tversion " << dataModule->GetVersionNumber() << "\n";
+			auto hash = modFileHashes.find(dataModule->GetFileName());
+			text << "mod " << dataModule->GetFileName() << "\tversion " << dataModule->GetVersionNumber() << ", files " << std::format("{:016x}", hash == modFileHashes.end() ? 0 : hash->second) << "\n";
 			moduleOrder += dataModule->GetFileName() + " ";
 		}
 	}
@@ -1201,6 +1272,33 @@ std::string NetLobby::GetAgreementText() {
 		text << "test pad\t" << std::string(static_cast<size_t>(std::clamp(std::atoi(pad), 0, 8000)), 'x') << "\n";
 	}
 	return text.str();
+}
+
+bool NetLobby::CheckModFilesAgreement() {
+	bool allPassed = true;
+	auto expect = [&allPassed](const char* name, bool passed) {
+		if (!passed) {
+			std::cerr << "Mod files case " << name << " failed." << std::endl;
+			allPassed = false;
+		}
+	};
+	std::filesystem::path folder = std::filesystem::temp_directory_path() / std::format("cccp-mod-hash-check-{}", std::random_device()());
+	std::filesystem::create_directories(folder / "Effects");
+	auto write = [&folder](const char* file, const char* text) { std::ofstream(folder / file, std::ios::binary) << text; };
+	write("Index.ini", "DataModule\n\tModuleName = Check\n");
+	write("Effects/Blast.wav", "sound");
+	uint64_t original = HashModFiles(folder);
+	write("Effects/Blast.wav", "other sound");
+	expect("sound left out", HashModFiles(folder) == original);
+	write("Index.ini", "DataModule\r\n\tModuleName = Check\r\n");
+	expect("line endings left out", HashModFiles(folder) == original);
+	write("Index.ini", "DataModule\n\tModuleName = Changed\n");
+	expect("INI counted", HashModFiles(folder) != original);
+	std::filesystem::remove_all(folder);
+
+	std::string disagreement = DescribeDisagreement("mod Mappack.rte\tversion 1, files 0000000000000001\n", "mod Mappack.rte\tversion 1, files 0000000000000002\n", "Renkar");
+	expect("names the mod", disagreement == "You and Renkar have a different mod Mappack.rte.");
+	return allPassed;
 }
 
 std::string NetLobby::DescribeDisagreement(const std::string& ownText, const std::string& peerText, const std::string& peerName) {

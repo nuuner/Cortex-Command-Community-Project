@@ -275,6 +275,18 @@ namespace RTE {
 		/// @param actors The StateHasher to add the Actors to.
 		void HashActors(StateHasher& actors) const;
 
+		/// Adds what each Actor is told to do to a hash: its controller's states and analog values, and its aim. None of it is in HashState, so an AI that decides differently shows here first.
+		/// @param controls The StateHasher to add it to.
+		void HashControls(StateHasher& controls) const;
+
+		/// Puts AlarmEvents in an order that goes by what they are, not by which thread registered them first.
+		/// @param alarmEvents The AlarmEvents to order.
+		static void OrderAlarmEvents(std::vector<AlarmEvent*>& alarmEvents);
+
+		/// Checks that OrderAlarmEvents gives the same order whatever order the events came in.
+		/// @return Whether it does.
+		static bool CheckAlarmEventOrder();
+
 		/// Writes out what HashState goes by for each MO, a line each, and all that is known about each Actor. For finding what it is that two runs of the simulation have differently.
 		/// @param output Where to write it to.
 		void DumpState(std::ostream& output) const;
