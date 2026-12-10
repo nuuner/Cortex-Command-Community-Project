@@ -684,7 +684,8 @@ namespace RTE {
 		std::string m_SentCartLine; //!< The last cart the local buy menu sent, or took from the simulation's.
 
 		/// Sends the local buy menu's cart if it changed, unless an item is being dragged. A cart whose line would be too long is put back to the last one sent.
-		void SendLocalCart();
+		/// @param evenWhileDragging Whether to send it during a drag too, as before Buy or Close, which go by the cart sent last.
+		void SendLocalCart(bool evenWhileDragging = false);
 
 		/// Clears all the member variables of this Activity, effectively
 		/// resetting the members of this abstraction level only.

@@ -1132,10 +1132,12 @@ void GameActivity::UpdateLocalBuyMenu() {
 	SendLocalCart();
 	// The local menu takes no more input once it's done with, so that nothing it does lands after the simulation's buys or closes.
 	if (wasOpen && m_LocalBuyGUI->PurchaseMade()) {
+		SendLocalCart(true);
 		NetLockstep::SendBuyMenuLine("Buy");
 		m_LocalBuyGUI->SetEnabled(false);
 		m_LocalBuyLineSent = true;
 	} else if (wasOpen && !m_LocalBuyGUI->IsEnabled()) {
+		SendLocalCart(true);
 		NetLockstep::SendBuyMenuLine("Close");
 		m_LocalBuyLineSent = true;
 	}
@@ -1148,7 +1150,7 @@ bool GameActivity::UseLocalBuyMenuPauseKey() {
 	if (m_LocalBuyGUI->IsEnabled()) {
 		m_LocalBuyGUI->Back();
 		if (!m_LocalBuyGUI->IsEnabled()) {
-			SendLocalCart();
+			SendLocalCart(true);
 			NetLockstep::SendBuyMenuLine("Close");
 			m_LocalBuyLineSent = true;
 		}
@@ -1158,8 +1160,8 @@ bool GameActivity::UseLocalBuyMenuPauseKey() {
 	return m_LocalBuyLineSent && m_pBuyGUI[NetLockstep::GetLocalPlayer()]->IsEnabled();
 }
 
-void GameActivity::SendLocalCart() {
-	if (m_LocalBuyGUI->IsDragging()) {
+void GameActivity::SendLocalCart(bool evenWhileDragging) {
+	if (m_LocalBuyGUI->IsDragging() && !evenWhileDragging) {
 		return;
 	}
 	std::string cartLine = m_LocalBuyGUI->GetCartLine();

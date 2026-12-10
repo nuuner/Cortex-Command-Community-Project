@@ -1,3 +1,4 @@
+#include "NetLockstep.h"
 #include "BuyMenuGUI.h"
 
 #include "CameraMan.h"
@@ -369,7 +370,9 @@ bool BuyMenuGUI::SmartNavigationEnabled() const {
 }
 
 void BuyMenuGUI::PlayMenuSound(SoundContainer* sound) const {
-	if (m_LockstepRole != LockstepRole::Agreed) {
+	// The agreed menu only refuses a purchase that the local one let through, when the gold ran out during the input delay, and the player hears nothing else of it.
+	bool refusedOnArrival = sound == g_GUISound.UserErrorSound() && m_pController->GetPlayer() == NetLockstep::GetLocalPlayer();
+	if (m_LockstepRole != LockstepRole::Agreed || refusedOnArrival) {
 		sound->Play(m_pController->GetPlayer());
 	}
 }
