@@ -1,12 +1,21 @@
 A test build of two-player games over a LAN or the internet for the Cortex Command Community Project. Duel and Brain vs Brain are the Activities tested so far. Expect bugs.
 
+## New in alpha 20
+
+- Brain vs Brain: Fog of War no longer covers your own bunker when it sits across the edge of a wrapping map, as on Highlands Bunkers.
+- Fewer desyncs in games with AI: the AI hears alarms in the same order on both computers.
+- The lobby checks that you both have the same copy of each mod, not only the same version, and names the mod that differs.
+- Buy menu: buying right after you reorder the cart buys it in the new order.
+- Buy menu: you hear the error sound when a purchase fails because your gold ran out just before it arrived.
+
+Alpha 20 only plays against alpha 20.
+
 ## New in alpha 19
 
 - The other player stays in your game while you go back to the planet to pick another activity or map. The planet screen shows the game you're hosting and a Disband Lobby button.
 - Games on big maps run faster. The desync check of Fog of War took too long on them.
 - After a desync the game also sends the multiplayer server the state of the game at that moment and which mods and global scripts are on. No names or chat.
 
-Alpha 19 only plays against alpha 19.
 
 ## New in alpha 18
 
@@ -73,7 +82,7 @@ The Controls button switches between mouse and keyboard, keyboard only and gamep
 ## Problems
 
 - **The game isn't in the list:** check that you're both on the same network. On Windows, allow Cortex Command when the firewall asks, or later under Windows Security > Firewall & network protection > Allow an app through firewall. On macOS, allow incoming connections if asked.
-- **The lobby says you differ in something:** change that setting on one side so both match.
+- **The lobby says you differ in something:** change that setting on one side so both match. If it names a mod, copy that mod's folder from one player to the other.
 - **Lag on a Mac over Wi-Fi:** the AirDrop and Handoff link interrupts Wi-Fi about twice a second. Turn it off with `sudo ifconfig awdl0 down` until Wi-Fi restarts, or use a network cable.
 - **Reporting a bug:** send it to whoever shared this page, with these files from the game folder. Both players should send theirs, even if only one had the problem.
   - `LogMultiplayerHost.txt` if you hosted, or `LogMultiplayerJoiner.txt` if you joined. It keeps your last few hours of games, so it still has the one that went wrong after you restart.
