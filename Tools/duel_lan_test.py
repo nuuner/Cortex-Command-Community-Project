@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise three lobby-launched Duels in the same two processes on a local display.
+"""Exercise four lobby-launched Duels in the same two processes on a local display. The host restarts the third, which starts the fourth by itself.
 
 Run from the worktree with python3 Tools/duel_lan_test.py --exe build/CortexCommand.
 Pass --output PATH to keep isolated settings, console logs and screenshots.
@@ -35,6 +35,8 @@ from pathlib import Path
 from compare_lockstep_logs import compare
 from lockstep_test import MACOS_ARGS
 from telemetry_report import is_desync, rebuild_desyncs
+
+MATCHES = 4  # Ended by the host, won, restarted by the host, and lost when the host freezes the joiner.
 
 HOST = """wait 5500
 shot main
@@ -102,6 +104,14 @@ waitfile READY3
 wait 700
 click 483 426
 wait 5000
+key 41
+wait 600
+key 66
+wait 400
+lanstate restartprompt
+key 40
+wait 20000
+lanstate restarted
 touch LAST
 waitfile FROZEN
 wait 2200
@@ -367,7 +377,7 @@ def verify(run, role, long_agreement=False, online=None, force_resync=None, chat
     checks = lan_checks(run)
     # Loading sends nothing by itself, and home routers can forget a connection that goes quiet. CCCP_NET_TEST_LOAD_DELAY_S makes the first load long.
     silences = [int(ms) for ms in re.findall(r"sent nothing for (\d+) ms at most", log)]
-    assert len(silences) == 3 and max(silences) < 2000, (role, "longest silences while starting, ms", silences)
+    assert len(silences) == MATCHES and max(silences) < 2000, (role, "longest silences while starting, ms", silences)
 
     def check(label, **expected):
         for field, value in expected.items():
@@ -379,9 +389,9 @@ def verify(run, role, long_agreement=False, online=None, force_resync=None, chat
         # Unpadded lobby messages may be split too, so it is the longest one that has to be the long agreement.
         sizes = [int(n) for n in re.findall(r"Lobby: a message of (\d+) bytes went out in \d+ pieces\.", console)]
         assert sizes and max(sizes) > 3000, (role, sizes, console[-3500:])
-    assert console.count("PRINT: Fresh Duel with opposing soldiers and custom controls") == 3, console[-3500:]
+    assert console.count("PRINT: Fresh Duel with opposing soldiers and custom controls") == MATCHES, console[-3500:]
     hashes = re.findall(r"ran (\d+) updates, (\d+) state hashes matched", log)
-    assert len(hashes) == 3 and all(int(count) > 0 for _, count in hashes), hashes
+    assert len(hashes) == MATCHES and all(int(count) > 0 for _, count in hashes), hashes
     corrections = re.findall(r"set to the host's (\d+) times, and the machines were rebuilt from the host's game (\d+) times\.", log)
     if force_desync:
         # The joiner's forced difference is found, and the one correction that follows mends it for the rest of the match.
@@ -392,13 +402,13 @@ def verify(run, role, long_agreement=False, online=None, force_resync=None, chat
             assert copied and int(copied[0]) > 0, (role, "tiles copied", copied)
     # A forced rebuild or desync happens in the first match only.
     first = ("1" if force_desync else "0", "1" if force_resync else "0")
-    assert "DESYNCED" not in log and corrections == [first, ("0", "0"), ("0", "0")], corrections
-    assert log.count("starting a game from the menus") == 3
+    assert "DESYNCED" not in log and corrections == [first] + [("0", "0")] * (MATCHES - 1), corrections
+    assert log.count("starting a game from the menus") == MATCHES
     # What players send in when something goes wrong: every game of the session, with how it was set up and how it ended.
     sent_log = (run / ("LogMultiplayerHost.txt" if role == "host" else "LogMultiplayerJoiner.txt")).read_text(encoding="utf-8", errors="replace")
     connection = "Lockstep: playing through the server's relay." if online == "relay" else "Lockstep: playing directly."
     for line in ("The game as set up in the lobby:", "What both machines agreed on:", "Lockstep: the game ended at update", "Lockstep: ran ", connection):
-        assert sent_log.count(line) == 3, (role, line, sent_log[-3500:])
+        assert sent_log.count(line) == MATCHES, (role, line, sent_log[-3500:])
     # Nobody's address goes into what players send in, only the lobby server's that the stats go to.
     address = re.search(r".*\b\d{1,3}(\.\d{1,3}){3}\b.*", re.sub(r".*Lockstep: the stats server is \S+, found in .*", "", sent_log + console))
     assert not address, (role, address[0])
@@ -433,6 +443,9 @@ def verify(run, role, long_agreement=False, online=None, force_resync=None, chat
         assert "End this match for both players?" in checks["confirm"]["overlay"]
         assert "PAUSED" in checks["canceled"]["overlay"]
         assert "Leave this match?" in checks["leaveprompt"]["overlay"]
+        assert "Restart this match for both players?" in checks["restartprompt"]["overlay"]
+        # The joiner came back, was put on its team and got ready, and the game started, all without a click.
+        check("restarted", active="1", hosting="0")
         assert "Waiting for Testjoin" in checks["waiting"]["overlay"]
         check("disconnected", hosting="1", peer="0", ending="Lost the connection to Testjoin.")
     else:
@@ -461,7 +474,7 @@ def verify(run, role, long_agreement=False, online=None, force_resync=None, chat
         check("hosting", code=code)
         check("returned", code=code)
         check("won", code=code)
-    print(f"{role} passed three matches with {hashes} (updates, matched hashes)")
+    print(f"{role} passed {MATCHES} matches with {hashes} (updates, matched hashes)")
 
 
 def stored_lines(stats_dir):
@@ -469,7 +482,7 @@ def stored_lines(stats_dir):
 
 
 def check_stats(stats_dir):
-    """Both players' last reports of each of the three matches got stored, under one match id per match, with how the match ended and that it was played."""
+    """Both players' last reports of each of the matches got stored, under one match id per match, with how the match ended and that it was played."""
     reports = []
     for line in stored_lines(stats_dir):
         if not is_desync(line):
@@ -477,9 +490,9 @@ def check_stats(stats_dir):
             reports.append(dict(pair.split("=", 1) for pair in pairs))
     finals = [report for report in reports if report["final"] == "1"]
     matches = list(dict.fromkeys(report["match"] for report in finals))
-    assert len(matches) == 3, ("final reports", finals)
-    # The host ends the first match for both, the second is won, and in the third the host loses the joiner it froze, which finds the host gone or silent once it wakes.
-    ends = (("left", "left"), ("finished", "finished"), ("lost", "lost left"))
+    assert len(matches) == MATCHES, ("final reports", finals)
+    # The host ends the first match for both, the second is won, the third restarted, and in the fourth the host loses the joiner it froze, which finds the host gone or silent once it wakes.
+    ends = (("left", "left"), ("finished", "finished"), ("left", "left"), ("lost", "lost left"))
     for match, match_ends in zip(matches, ends):
         lines = [report for report in finals if report["match"] == match]
         assert sorted(report["player"] for report in lines) == ["1", "2"], ("final reports of a match", lines)
@@ -513,7 +526,7 @@ def check_evidence(output):
         assert not any(line.startswith("Lockstep chat:") for line in text.splitlines()), "chat was sent"
     whole = compare(*((output / role / name).read_text(encoding="utf-8", errors="replace") for role, name in (("host", "LogMultiplayerHost.txt"), ("join", "LogMultiplayerJoiner.txt"))))
     starts = [index for index, line in enumerate(whole) if line.startswith("Game ")]
-    assert len(starts) == 3 and whole[0].startswith("Game 1 of 3"), whole
+    assert len(starts) == MATCHES and whole[0].startswith(f"Game 1 of {MATCHES}"), whole
     evidence = compare(*texts)
     assert evidence[0].startswith("Game 1 of 1") and evidence[1:] == whole[1:starts[1]], ("evidence", evidence, "full logs", whole[:starts[1]])
     print(f"evidence: {len(lines)} pieces stored, " + ", ".join(f"player {p} {len(v['text'])} bytes in {v['parts']} parts" for p, v in players.items()) + "; " + evidence[1].strip())
@@ -661,7 +674,7 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None, serv
             no_stats = [] if stats else ["-net-no-stats"]
             with (run / "process.log").open("w") as log:
                 processes.append(subprocess.Popen([exe, *MACOS_ARGS, *no_stats, *resync, *desync], cwd=run, env=env, stdout=log, stderr=subprocess.STDOUT))
-        deadline = time.monotonic() + 200
+        deadline = time.monotonic() + 240
 
         def wait_for(flag):
             while not (output / (flag + ".flag")).exists():

@@ -225,7 +225,8 @@ namespace RTE {
 		/// Ends the game for a reason that the player is told: by going back to the menus if it was set up there, and by quitting otherwise.
 		/// @param reason The reason.
 		/// @param end How the match ended, for the report to the lobby server: finished (played out), left (a player ended it or left), lost (the connection) or desync (the machines couldn't be got matching again).
-		static void EndGame(const std::string& reason, const char* end = "finished");
+		/// @param restart Whether the lobby starts the same game again by itself once both players are back in it.
+		static void EndGame(const std::string& reason, const char* end = "finished", bool restart = false);
 
 		/// Sets what the other machine's player is called, for telling this machine's player about them.
 		static void SetPeerName(const std::string& name);

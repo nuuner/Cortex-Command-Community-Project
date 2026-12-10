@@ -14,7 +14,7 @@ namespace RTE {
 	class NetLobby {
 
 	public:
-		static constexpr int c_SimVersion = 19; //!< Goes up with every change to the game that makes its simulation play out differently, or that an older build couldn't start a game with, since builds of the same game version can't be told apart otherwise.
+		static constexpr int c_SimVersion = 20; //!< Goes up with every change to the game that makes its simulation play out differently, or that an older build couldn't start a game with, since builds of the same game version can't be told apart otherwise.
 
 		/// Who can join a hosted game: machines on the network, anyone through the lobby server's list, or only those who have its code.
 		enum class Reach { LAN, Online, OnlinePrivate };
@@ -131,7 +131,14 @@ namespace RTE {
 		static int GetPeerDevice();
 
 		/// Lets the lobby know that the game it started has ended, for both players to get back to it: the host opens it again as it was, and the player who joined looks for it.
-		static void GameEnded();
+		/// @param restart Whether the game is to start again by itself once both are back, see IsRestarting.
+		static void GameEnded(bool restart = false);
+
+		/// Gets whether the game that just ended was restarted and the player from it is back in its lobby: the host then puts them on their team again, they get ready, and the host starts the game, all by themselves.
+		static bool IsRestarting();
+
+		/// Stops the restart, on the machine that joined once it got ready, so that its player can still cancel being ready.
+		static void EndRestart();
 
 		/// Takes the setup of the lobby to open again, on the machine that hosted the game that just ended.
 		/// @param setup Gets set to how the lobby was set up when the game started.

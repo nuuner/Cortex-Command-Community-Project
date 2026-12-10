@@ -183,6 +183,7 @@ namespace {
 	std::function<void()> s_WaitCallback; //!< What keeps the window alive and drawn while this machine waits for the other one.
 	std::string s_WaitText; //!< What the player is shown about the wait that is going on, if one is.
 	bool s_ConfirmEnd = false;
+	bool s_EndIsRestart = false; //!< Whether the ending being confirmed restarts the game for both players rather than ending it.
 	bool s_ChatOpen = false; //!< Whether this machine's player is typing a chat line, which keeps their key presses from the simulation.
 	std::string s_ChatText; //!< What this machine's player has typed so far.
 	std::set<SDL_Scancode> s_HeldKeys; //!< The keys of this machine that the simulation has been told are down.
@@ -1166,12 +1167,13 @@ bool NetLockstep::CaptureLocalInput(const SDL_Event& inputEvent) {
 			// Nothing gets pressed in a paused game, other than what ends it for both players. What was held gets let go of still, so that it isn't stuck down when the game carries on.
 			if ((s_Paused || !s_WaitText.empty()) && inputEvent.type == SDL_EVENT_KEY_DOWN) {
 				if (!inputEvent.key.repeat && (s_ResumeAtUpdate == 0 || !s_WaitText.empty())) {
-					if (inputEvent.key.scancode == SDL_SCANCODE_F10) {
+					if (inputEvent.key.scancode == SDL_SCANCODE_F10 || (inputEvent.key.scancode == SDL_SCANCODE_F9 && s_WaitText.empty())) {
 						s_ConfirmEnd = true;
+						s_EndIsRestart = inputEvent.key.scancode == SDL_SCANCODE_F9;
 					} else if (s_ConfirmEnd && inputEvent.key.scancode == SDL_SCANCODE_RETURN) {
 						s_ConfirmEnd = false;
 						if (s_WaitText.empty()) {
-							s_PendingLines.emplace_back("X");
+							s_PendingLines.emplace_back(s_EndIsRestart ? "R" : "X");
 						} else {
 							s_LeaveIsWanted = true;
 						}
@@ -1467,6 +1469,7 @@ void NetLockstep::BeginSimUpdate() {
 	// How much input of each kind each player's machine sent, for the log, to see where a dead mouse or keyboard goes missing.
 	static int appliedCounts[c_PlayerCount][3] = {};
 	int endedBy = -1;
+	bool restart = false;
 	s_ApplyingInput = true;
 	for (int player = 0; player < c_PlayerCount; ++player) {
 		std::map<long long, std::vector<std::string>>& playerLines = s_InputLines[player];
@@ -1485,8 +1488,11 @@ void NetLockstep::BeginSimUpdate() {
 						s_Log << "Lockstep: resumed at update " << s_SimUpdate << ", to carry on at update " << s_ResumeAtUpdate << "." << std::endl;
 					}
 					continue;
-				} else if (line == "X") {
-					endedBy = s_Paused ? player : endedBy;
+				} else if (line == "X" || line == "R") {
+					if (s_Paused) {
+						endedBy = player;
+						restart = line == "R";
+					}
 					continue;
 				} else if (line.starts_with("Say\t")) {
 					if (std::exchange(saidThisUpdate, true)) {
@@ -1539,7 +1545,7 @@ void NetLockstep::BeginSimUpdate() {
 		s_ResumeAtUpdate = 0;
 	}
 	if (endedBy >= 0) {
-		EndGame((endedBy == s_LocalPlayer ? std::string("You") : StartOfSentence(s_PeerName)) + " ended the game.", "left");
+		EndGame((endedBy == s_LocalPlayer ? std::string("You") : StartOfSentence(s_PeerName)) + (restart ? " restarted the game." : " ended the game."), "left", restart);
 		return;
 	}
 	if (s_SimUpdate % 60 == 0) {
@@ -1918,16 +1924,16 @@ std::string NetLockstep::GetOverlayText() {
 	} else if (s_ResumeAtUpdate > 0) {
 		return std::format("Resuming in {}", 1 + static_cast<long long>(static_cast<float>(s_ResumeAtUpdate - s_SimUpdate) * g_TimerMan.GetDeltaTimeSecs()));
 	} else if (s_ConfirmEnd) {
-		return "End this match for both players?\n[Enter] End match        [Esc] Cancel";
+		return s_EndIsRestart ? "Restart this match for both players?\n[Enter] Restart        [Esc] Cancel" : "End this match for both players?\n[Enter] End match        [Esc] Cancel";
 	} else if (s_PausedBy == s_LocalPlayer) {
-		return "PAUSED\n[Esc] Resume        [F10] End the game for both players";
+		return "PAUSED\n[Esc] Resume        [F9] Restart        [F10] End the game for both players";
 	}
 	std::string pausedBy = s_PeerName;
 	std::transform(pausedBy.begin(), pausedBy.end(), pausedBy.begin(), [](unsigned char letter) { return static_cast<char>(std::toupper(letter)); });
-	return "PAUSED BY " + pausedBy + "\n[Esc] Resume        [F10] End the game for both players";
+	return "PAUSED BY " + pausedBy + "\n[Esc] Resume        [F9] Restart        [F10] End the game for both players";
 }
 
-void NetLockstep::EndGame(const std::string& reason, const char* end) {
+void NetLockstep::EndGame(const std::string& reason, const char* end, bool restart) {
 	// The correction of a desync ends with the game, and the reason can name the other player.
 	CloseEvidenceCapture();
 	s_Log << "Lockstep: the game ended at update " << s_SimUpdate << ": " << reason << std::endl;
@@ -1941,8 +1947,8 @@ void NetLockstep::EndGame(const std::string& reason, const char* end) {
 	}
 	Stop();
 	s_LastGameEnding = reason;
-	// The lobby is where both players go back to, to be told why and to play again.
-	NetLobby::GameEnded();
+	// The lobby is where both players go back to, to be told why and to play again, at once on a restart.
+	NetLobby::GameEnded(restart);
 	g_ConsoleMan.PrintString("SYSTEM: " + reason);
 	// The game can't be carried on with from here, so it is ended rather than left for the menus to offer resuming.
 	g_ActivityMan.EndActivity();
@@ -2358,7 +2364,7 @@ void NetLockstep::HandleMessage(const std::string& text) {
 				s_LastStallAllowanceChange = s_SimUpdate;
 				s_StallNoticesReceived.clear();
 			}
-		} else if (updateIsNear && std::string_view("kmbwjZXCBS").find(content[0]) != std::string_view::npos && messageInput.size() < 200 && messageInput[simUpdate].size() < 1000) {
+		} else if (updateIsNear && std::string_view("kmbwjZXRCBS").find(content[0]) != std::string_view::npos && messageInput.size() < 200 && messageInput[simUpdate].size() < 1000) {
 			messageInput[simUpdate].emplace_back(std::move(content));
 		}
 	}

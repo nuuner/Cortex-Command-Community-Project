@@ -87,8 +87,10 @@ namespace RTE {
 		bool m_LANHadPeer {}; //!< Whether the other machine was there on the last update, when hosting.
 		bool m_LANCouldStart {}; //!< Whether the game could be started on the last update, when hosting.
 		bool m_LANWasReady {}; //!< Whether this machine's player was ready on the last update, when joined.
+		bool m_LANPeerWasReady {}; //!< Whether the player who joined was ready on the last update, when hosting.
 		bool m_LANPeerLeft {}; //!< Whether the player who joined has left since.
 		std::string m_LANPeerName; //!< What the player who last joined is called.
+		int m_ReturnJoinerTeam { Activity::Teams::NoTeam }; //!< The team of the player who joined the game that the lobby was opened again after, to put them back on if it restarts.
 		Timer m_LANPeerLeftTimer; //!< How long ago they left.
 		std::array<int, 2> m_LANShownDevices { -1, -1 }; //!< The input devices that the icons of the two players are showing.
 		NetLobby::Setup m_AppliedSetup; //!< The host's setup that the screen was last filled in with, when joined.

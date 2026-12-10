@@ -181,6 +181,7 @@ namespace {
 	bool s_HostReturnIsPending = false; //!< Whether the lobby is to be opened again after the game.
 	bool s_JoinerReturnIsPending = false; //!< Whether this machine is to go back to where games are joined after the game.
 	Clock::time_point s_RejoinUntil; //!< Until when the lobby of the game that just ended is looked for.
+	Clock::time_point s_RestartUntil; //!< Until when the game that just ended is started again by itself once both players are back in its lobby.
 	std::optional<InputScheme> s_LobbyControls;
 	int s_PeerDevice = -1; //!< The input device that the other machine's player plays with.
 	std::string s_ReadySetup; //!< The setup that this machine's player said to be ready for, as text.
@@ -799,7 +800,9 @@ int NetLobby::GetPeerDevice() {
 	return s_HasPeer ? s_PeerDevice : -1;
 }
 
-void NetLobby::GameEnded() {
+void NetLobby::GameEnded(bool restart) {
+	// Long enough for the host to open the lobby again and the joiner to find it, and short enough that a lobby joined later doesn't start by itself.
+	s_RestartUntil = restart ? Clock::now() + std::chrono::seconds(60) : Clock::time_point{};
 	if (s_LastGameWasHosted) {
 		s_HostReturnIsPending = true;
 	} else {
@@ -813,6 +816,14 @@ bool NetLobby::TakeHostReturn(Setup& setup, Reach& reach) {
 	setup = s_LobbySetup;
 	reach = s_LastGameReach;
 	return std::exchange(s_HostReturnIsPending, false);
+}
+
+bool NetLobby::IsRestarting() {
+	return Clock::now() < s_RestartUntil && s_HasPeer && s_PeerName == s_LastHostName;
+}
+
+void NetLobby::EndRestart() {
+	s_RestartUntil = {};
 }
 
 bool NetLobby::TakeJoinerReturn() {
@@ -1516,6 +1527,7 @@ bool NetLobby::LaunchGame() {
 	s_LastGameReach = s_HostedReach;
 	s_HostReturnIsPending = false;
 	s_JoinerReturnIsPending = false;
+	s_RestartUntil = {};
 	// The connection is NetLockstep's now, and isn't to be closed or said goodbye over.
 	s_GameSocket = -1;
 	s_HasPeer = false;

@@ -446,6 +446,7 @@ bool ScenarioActivityConfigGUI::StartHostingGame(NetLobby::Reach reach) {
 void ScenarioActivityConfigGUI::PlaceHostedPlayers() {
 	// Player two is whoever joins, and starts out on no team as in UpdateAsHost. Players three and four have no part in a LAN game.
 	m_LANHadPeer = NetLobby::HasPeer();
+	m_LANPeerWasReady = false;
 	m_LANPeerLeft = false;
 	m_LANPeerName = NetLobby::GetPeerName();
 	// A team the joiner asked for while the host was picking was for the old setup; the joiner places themselves again.
@@ -457,6 +458,7 @@ void ScenarioActivityConfigGUI::PlaceHostedPlayers() {
 
 void ScenarioActivityConfigGUI::RestoreHostedGame(const NetLobby::Setup& setup, NetLobby::Reach reach) {
 	ApplySetup(setup);
+	m_ReturnJoinerTeam = setup.PlayerTeams[1];
 	StartHostingGame(reach);
 }
 
@@ -513,8 +515,8 @@ bool ScenarioActivityConfigGUI::UpdateAsHost(std::string& status, bool& canStart
 	if (hasPeer != m_LANHadPeer) {
 		m_LANHadPeer = hasPeer;
 		m_LANPeerLeft = !hasPeer;
-		// The player who joins starts out on no team, and one who leaves doesn't leave their place on a team to the next.
-		PlaceInColumn(Players::PlayerTwo, hasPeer ? static_cast<int>(TeamRows::DisabledTeam) : -1);
+		// The player who joins starts out on no team, unless they are back for a restart, and one who leaves doesn't leave their place on a team to the next.
+		PlaceInColumn(Players::PlayerTwo, hasPeer ? (NetLobby::IsRestarting() ? m_ReturnJoinerTeam : static_cast<int>(TeamRows::DisabledTeam)) : -1);
 		if (hasPeer) {
 			m_LANPeerName = NetLobby::GetPeerName();
 			g_GUISound.EnterMenuSound()->Play();
@@ -544,6 +546,15 @@ bool ScenarioActivityConfigGUI::UpdateAsHost(std::string& status, bool& canStart
 		g_GUISound.ConfirmSound()->Play();
 	}
 	m_LANCouldStart = canStart;
+	// A restart only starts the game as it was. Once the joiner stops being ready, or the setup changes, the host starts it as ever.
+	bool peerReady = NetLobby::IsPeerReady();
+	if (m_LANPeerWasReady && !peerReady) {
+		NetLobby::EndRestart();
+	}
+	m_LANPeerWasReady = peerReady;
+	if (canStart && NetLobby::IsRestarting()) {
+		StartGame();
+	}
 	// How the game before this one ended is what there is to say first, to the players who come back from it, then what there is to say about the lobby server.
 	const std::string& lastGameEnding = NetLockstep::GetLastGameEnding();
 	const std::string& code = NetLobby::GetHostedCode();
@@ -621,6 +632,9 @@ bool ScenarioActivityConfigGUI::UpdateAsJoiner(int mouseX, int mouseY) {
 	}
 	if (!canBeReady && NetLobby::IsReady()) {
 		NetLobby::SetReady(false);
+	} else if (canBeReady && NetLobby::IsRestarting()) {
+		NetLobby::SetReady(true);
+		NetLobby::EndRestart();
 	}
 	if (m_LANWasReady && !NetLobby::IsReady() && !NetLobby::GetChangeSinceReady().empty()) {
 		g_GUISound.UserErrorSound()->Play();
