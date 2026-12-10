@@ -279,6 +279,15 @@ namespace RTE {
 		/// @param controls The StateHasher to add it to.
 		void HashControls(StateHasher& controls) const;
 
+		/// Makes the alarm events registered during the last update the ones that the AI hears now, deleting those it heard before. They're put in an order that goes by what they are, since threaded scripts register them in whatever order their threads get there.
+		/// @param addedAlarmEvents The events registered during the last update. Left empty.
+		/// @param alarmEvents The events the AI heard until now, which become the added ones.
+		static void TakeAddedAlarmEvents(std::vector<AlarmEvent*>& addedAlarmEvents, std::vector<AlarmEvent*>& alarmEvents);
+
+		/// Checks that TakeAddedAlarmEvents gives the same events in the same order whatever order they were registered in.
+		/// @return Whether it does.
+		static bool CheckTakeAddedAlarmEvents();
+
 		/// Writes out what HashState goes by for each MO, a line each, and all that is known about each Actor. For finding what it is that two runs of the simulation have differently.
 		/// @param output Where to write it to.
 		void DumpState(std::ostream& output) const;

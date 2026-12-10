@@ -705,13 +705,6 @@ namespace {
 
 	constexpr uint8_t c_FirstNonActorSyncList = 2; //!< The first of the lists that hold other things than Actors.
 
-	/// Puts AlarmEvents in an order that goes by what they are, not by which thread registered them first.
-	void OrderAlarmEvents(std::vector<AlarmEvent*>& alarmEvents) {
-		std::sort(alarmEvents.begin(), alarmEvents.end(), [](const AlarmEvent* a, const AlarmEvent* b) {
-			return std::tie(a->m_Team, a->m_Range, a->m_ScenePos.m_X, a->m_ScenePos.m_Y) < std::tie(b->m_Team, b->m_Range, b->m_ScenePos.m_X, b->m_ScenePos.m_Y);
-		});
-	}
-
 	void HashMovableObject(StateHasher& hasher, const MovableObject* movableObject) {
 		hasher.Add(movableObject->GetUniqueID());
 		hasher.Add(movableObject->GetPos());
@@ -802,6 +795,46 @@ void MovableMan::HashControls(StateHasher& controls) const {
 			controls.Add(actor->GetAimAngle(false));
 		}
 	}
+}
+
+void MovableMan::TakeAddedAlarmEvents(std::vector<AlarmEvent*>& addedAlarmEvents, std::vector<AlarmEvent*>& alarmEvents) {
+	for (AlarmEvent* alarmEvent: alarmEvents) {
+		delete alarmEvent;
+	}
+	alarmEvents = std::move(addedAlarmEvents);
+	addedAlarmEvents.clear();
+	// Threaded scripts register these in the order their threads get there, and the AI goes by the first one it hears.
+	std::sort(alarmEvents.begin(), alarmEvents.end(), [](const AlarmEvent* a, const AlarmEvent* b) {
+		return std::tie(a->m_Team, a->m_Range, a->m_ScenePos.m_X, a->m_ScenePos.m_Y) < std::tie(b->m_Team, b->m_Range, b->m_ScenePos.m_X, b->m_ScenePos.m_Y);
+	});
+}
+
+bool MovableMan::CheckTakeAddedAlarmEvents() {
+	auto take = [](std::initializer_list<int> order) {
+		std::array<AlarmEvent, 3> events;
+		events[0].m_Team = Activity::TeamTwo;
+		events[1].m_ScenePos = Vector(10, 5);
+		events[2].m_ScenePos = Vector(10, 4);
+		std::vector<AlarmEvent*> added;
+		for (int index: order) {
+			added.push_back(new AlarmEvent(events[index]));
+		}
+		std::vector<AlarmEvent*> current{new AlarmEvent()};
+		TakeAddedAlarmEvents(added, current);
+		std::vector<std::tuple<int, float, float>> taken;
+		for (AlarmEvent* alarmEvent: current) {
+			taken.emplace_back(alarmEvent->m_Team, alarmEvent->m_ScenePos.m_X, alarmEvent->m_ScenePos.m_Y);
+			delete alarmEvent;
+		}
+		return std::pair{taken, added.empty()};
+	};
+	auto [forward, forwardEmptied] = take({0, 1, 2});
+	auto [backward, backwardEmptied] = take({2, 1, 0});
+	bool passed = forward == backward && forward.size() == 3 && forwardEmptied && backwardEmptied;
+	if (!passed) {
+		std::cerr << "Alarm events are taken in an order that depends on which thread registered them first." << std::endl;
+	}
+	return passed;
 }
 
 void MovableMan::DumpState(std::ostream& output) const {
@@ -1819,17 +1852,7 @@ void MovableMan::Update() {
 		m_SortTeamRoster[team] = false;
 	}
 
-	// Move all last frame's alarm events into the proper buffer, and clear out the new one to fill up with this frame's
-	for (AlarmEvent* alarmEvent: m_AlarmEvents) {
-		delete alarmEvent;
-	}
-	m_AlarmEvents.clear();
-	for (std::vector<AlarmEvent*>::iterator aeItr = m_AddedAlarmEvents.begin(); aeItr != m_AddedAlarmEvents.end(); ++aeItr) {
-		m_AlarmEvents.push_back(*aeItr);
-	}
-	m_AddedAlarmEvents.clear();
-	// Threaded scripts register these in the order their threads get there, and the AI goes by the first one it hears.
-	OrderAlarmEvents(m_AlarmEvents);
+	TakeAddedAlarmEvents(m_AddedAlarmEvents, m_AlarmEvents);
 
 	// Travel MOs
 	Travel();
