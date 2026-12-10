@@ -18,6 +18,7 @@
 #include "TimerMan.h"
 #include "WindowMan.h"
 #include "DeterminismChecker.h"
+#include "Reader.h"
 
 #include <algorithm>
 #include <chrono>
@@ -56,34 +57,55 @@ std::string NetLobby::s_Error;
 namespace {
 	using Clock = std::chrono::steady_clock;
 
+	const std::string c_CheckingModFilesLine = "checking mod files"; //!< The agreement line that says this machine's mods aren't hashed yet. Doesn't start with "mod ", which the match report takes for a mod.
 	std::shared_future<std::map<std::string, uint64_t>> s_ModFileHashes; //!< A hash of each mod's files by its file name, made in the background the first time the lobby is used. Mods don't change while the game runs.
 
-	/// Hashes the files of a mod that decide how its things play out: INI, Lua and images, but not sounds or documents, which may differ. Line endings don't count, so a Windows checkout with CRLF still matches.
-	/// @param folder The mod's folder.
+	/// Gets a path as UTF-8 with forward slashes. On Windows, string() converts to the ANSI code page and throws on names that it can't hold.
+	std::string Utf8Path(const std::filesystem::path& path) {
+		std::u8string text = path.generic_u8string();
+		return std::string(text.begin(), text.end());
+	}
+
+	/// Hashes the files of a mod that decide how its things play out: the INI that the game loaded from it, and its Lua and images. Not sounds or documents, which may differ, nor INI that the mod didn't load, like settings that its scripts write. Line endings don't count, so a Windows checkout with CRLF still matches.
+	/// @param folder The mod's folder, from the working directory.
+	/// @param filesRead The files that the game read, from the working directory with forward slashes, as Reader::GetModuleFilesRead gives them. Those outside the folder are left out.
 	/// @return The hash.
-	uint64_t HashModFiles(const std::filesystem::path& folder) {
-		std::vector<std::pair<std::string, bool>> files; // Relative path with forward slashes, and whether it's text.
+	uint64_t HashModFiles(const std::string& folder, const std::set<std::string>& filesRead) {
+		struct File {
+			std::string Name; //!< Path in the mod, which goes into the hash.
+			std::filesystem::path Path;
+			bool IsText;
+			bool operator<(const File& other) const { return Name < other.Name; }
+		};
+		std::vector<File> files;
+		const std::string prefix = folder + "/";
+		for (const std::string& fileRead: filesRead) {
+			// The path is as an INI wrote it, so the mod's folder name can be in another case.
+			if (fileRead.size() > prefix.size() && StringsEqualCaseInsensitive(std::string_view(fileRead).substr(0, prefix.size()), prefix)) {
+				files.push_back({fileRead.substr(prefix.size()), std::filesystem::path(fileRead), true});
+			}
+		}
 		std::error_code error;
 		for (auto entry = std::filesystem::recursive_directory_iterator(folder, error); !error && entry != std::filesystem::recursive_directory_iterator(); entry.increment(error)) {
 			// Hidden files and the __MACOSX folder that a zip made on a Mac brings along aren't the mod's own.
-			std::string name = entry->path().filename().string();
+			std::string name = Utf8Path(entry->path().filename());
 			if (name.starts_with('.') || name == "__MACOSX") {
 				entry.disable_recursion_pending();
 				continue;
 			}
-			std::string extension = entry->path().extension().string();
-			bool isText = StringsEqualCaseInsensitive(extension, ".ini") || StringsEqualCaseInsensitive(extension, ".lua");
-			if ((isText || StringsEqualCaseInsensitive(extension, ".png") || StringsEqualCaseInsensitive(extension, ".bmp")) && entry->is_regular_file(error)) {
-				files.emplace_back(entry->path().lexically_relative(folder).generic_string(), isText);
+			std::string extension = Utf8Path(entry->path().extension());
+			bool isLua = StringsEqualCaseInsensitive(extension, ".lua");
+			if ((isLua || StringsEqualCaseInsensitive(extension, ".png") || StringsEqualCaseInsensitive(extension, ".bmp")) && entry->is_regular_file(error)) {
+				files.push_back({Utf8Path(entry->path().lexically_relative(folder)), entry->path(), isLua});
 			}
 		}
 		std::sort(files.begin(), files.end());
 		StateHasher hasher;
-		for (const auto& [path, isText]: files) {
-			hasher.AddBytes(path.c_str(), path.size() + 1);
-			std::ifstream stream(folder / path, std::ios::binary);
+		for (const File& file: files) {
+			hasher.AddBytes(file.Name.c_str(), file.Name.size() + 1);
+			std::ifstream stream(file.Path, std::ios::binary);
 			std::string content{std::istreambuf_iterator<char>(stream), {}};
-			if (isText) {
+			if (file.IsText) {
 				std::erase(content, '\r');
 			}
 			hasher.AddBytes(content.data(), content.size());
@@ -105,10 +127,15 @@ namespace {
 			}
 		}
 		// Not on the background thread pool: starting any Activity waits for that pool's tasks, and would wait for this.
-		s_ModFileHashes = std::async(std::launch::async, [mods = std::move(mods)] {
+		s_ModFileHashes = std::async(std::launch::async, [mods = std::move(mods), filesRead = Reader::GetModuleFilesRead()] {
 			std::map<std::string, uint64_t> hashes;
 			for (const auto& [fileName, folder]: mods) {
-				hashes[fileName] = HashModFiles(folder);
+				try {
+					hashes[fileName] = HashModFiles(folder, filesRead);
+				} catch (const std::exception&) {
+					// A mod that can't be read counts as one the other machine doesn't have the same of, rather than ending the game.
+					hashes[fileName] = 0;
+				}
 			}
 			return hashes;
 		}).share();
@@ -1250,16 +1277,22 @@ std::string NetLobby::GetAgreementText() {
 	for (const std::string& scriptName: globalScripts) {
 		text << "global script " << scriptName << "\ton\n";
 	}
-	// A mod's files go in too, since two copies of a mod with the same name and version can differ (a Mappack particle did, in alpha 19).
+	// A mod's files go in too, since two copies of a mod with the same name and version can differ (a Mappack particle did, in alpha 19). Until they're hashed, that is said instead, rather than holding up the lobby.
 	StartHashingModFiles();
-	const std::map<std::string, uint64_t>& modFileHashes = s_ModFileHashes.get();
+	bool modFilesHashed = s_ModFileHashes.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+	if (!modFilesHashed) {
+		text << c_CheckingModFilesLine << "\tyes\n";
+	}
 	std::string moduleOrder;
 	for (int module = 0; module < g_PresetMan.GetTotalModuleCount(); ++module) {
 		const DataModule* dataModule = g_PresetMan.GetDataModule(module);
 		if (dataModule && !dataModule->IsUserdata()) {
-			text << "mod " << dataModule->GetFileName() << "\tversion " << dataModule->GetVersionNumber() << "\n";
-			// Its own line, so that a different version is still told as one.
-			text << "copy of " << dataModule->GetFileName() << "\t" << std::format("{:016x}", modFileHashes.at(dataModule->GetFileName())) << "\n";
+			text << "mod " << dataModule->GetFileName() << "\tversion " << dataModule->GetVersionNumber();
+			// Six hex digits tell copies apart well enough and keep a long mod list inside the lobby message.
+			if (modFilesHashed) {
+				text << ", copy " << std::format("{:06x}", s_ModFileHashes.get().at(dataModule->GetFileName()) & 0xFFFFFF);
+			}
+			text << "\n";
 			moduleOrder += dataModule->GetFileName() + " ";
 		}
 	}
@@ -1285,17 +1318,21 @@ bool NetLobby::CheckModFilesAgreement() {
 	auto write = [&folder](const char* file, const char* text) { std::ofstream(folder / file, std::ios::binary) << text; };
 	write("Index.ini", "DataModule\n\tModuleName = Check\n");
 	write("Effects/Blast.wav", "sound");
-	uint64_t original = HashModFiles(folder);
+	std::set<std::string> filesRead{Utf8Path(folder / "Index.ini")};
+	uint64_t original = HashModFiles(Utf8Path(folder), filesRead);
 	write("Effects/Blast.wav", "other sound");
-	expect("sound left out", HashModFiles(folder) == original);
+	expect("sound left out", HashModFiles(Utf8Path(folder), filesRead) == original);
+	write("Settings.ini", "Volume = 3\n");
+	expect("INI that wasn't loaded left out", HashModFiles(Utf8Path(folder), filesRead) == original);
 	write("Index.ini", "DataModule\r\n\tModuleName = Check\r\n");
-	expect("line endings left out", HashModFiles(folder) == original);
+	expect("line endings left out", HashModFiles(Utf8Path(folder), filesRead) == original);
 	write("Index.ini", "DataModule\n\tModuleName = Changed\n");
-	expect("INI counted", HashModFiles(folder) != original);
+	expect("loaded INI counted", HashModFiles(Utf8Path(folder), filesRead) != original);
 	std::filesystem::remove_all(folder);
 
-	std::string disagreement = DescribeDisagreement("mod Mappack.rte\tversion 1\ncopy of Mappack.rte\t0000000000000001\n", "mod Mappack.rte\tversion 1\ncopy of Mappack.rte\t0000000000000002\n", "Renkar");
-	expect("names the mod", disagreement == "You and Renkar have a different copy of Mappack.rte: yours is 0000000000000001, theirs is 0000000000000002.");
+	std::string ownText = "mod Mappack.rte\tversion 1, copy 00a1b2\n";
+	expect("names the mod", DescribeDisagreement(ownText, "mod Mappack.rte\tversion 1, copy 00c3d4\n", "Renkar") == "You and Renkar have a different mod Mappack.rte: yours is version 1, copy 00a1b2, theirs is version 1, copy 00c3d4.");
+	expect("waits for the other's hashes", DescribeDisagreement(ownText, c_CheckingModFilesLine + "\tyes\nmod Mappack.rte\tversion 1\n", "Renkar") == "Renkar is still checking their mods' files.");
 	return allPassed;
 }
 
@@ -1316,6 +1353,12 @@ std::string NetLobby::DescribeDisagreement(const std::string& ownText, const std
 	std::map<std::string, std::string> peerValues = readValues(peerText);
 	if (peerValues.empty()) {
 		return peerName + " has a version of the game that can't play with yours.";
+	}
+	if (ownValues.contains(c_CheckingModFilesLine)) {
+		return "Checking your mods' files.";
+	}
+	if (peerValues.contains(c_CheckingModFilesLine)) {
+		return peerName + " is still checking their mods' files.";
 	}
 	// The other machine is not to be trusted with how much text it gets shown.
 	auto shown = [](const std::string& text) { return text.substr(0, 48); };

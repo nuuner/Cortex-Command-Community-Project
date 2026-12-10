@@ -7,8 +7,24 @@
 
 #include <cmath>
 #include <fstream>
+#include <mutex>
 
 using namespace RTE;
+
+namespace {
+	std::mutex s_ModuleFilesReadMutex;
+	std::set<std::string> s_ModuleFilesRead; //!< Every module file a Reader opened, for the lobby to hash what the game loaded.
+
+	void NoteModuleFileRead(const std::string& filePath) {
+		std::lock_guard<std::mutex> lock(s_ModuleFilesReadMutex);
+		s_ModuleFilesRead.insert(filePath);
+	}
+} // namespace
+
+std::set<std::string> Reader::GetModuleFilesRead() {
+	std::lock_guard<std::mutex> lock(s_ModuleFilesReadMutex);
+	return s_ModuleFilesRead;
+}
 
 void Reader::Clear() {
 	m_Stream = nullptr;
@@ -59,7 +75,11 @@ int Reader::Create(const std::string& fileName, bool overwrites, const ProgressC
 		m_DataModuleID = g_PresetMan.GetModuleID(m_DataModuleName);
 	}
 	
-	return Create(std::make_unique<std::ifstream>(m_FilePath), fileName, overwrites, progressCallback, failOK);
+	int result = Create(std::make_unique<std::ifstream>(m_FilePath), fileName, overwrites, progressCallback, failOK);
+	if (result == 0 && !m_NonModulePath) {
+		NoteModuleFileRead(m_FilePath);
+	}
+	return result;
 }
 
 int Reader::Create(std::unique_ptr<std::istream>&& stream, const std::string& fileName, bool overwrites, const ProgressCallback& progressCallback, bool failOK) {
@@ -418,6 +438,8 @@ bool Reader::StartIncludeFile() {
 		DiscardEmptySpace();
 		return false;
 	}
+
+	NoteModuleFileRead(m_FilePath);
 
 	// Line counting starts with 1, not 0
 	m_CurrentLine = 1;

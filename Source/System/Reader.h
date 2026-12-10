@@ -3,6 +3,7 @@
 #include <functional>
 #include <string>
 #include <memory>
+#include <set>
 #include <stack>
 #include <istream>
 #include <string_view>
@@ -15,6 +16,10 @@ namespace RTE {
 	class Reader {
 
 	public:
+		/// Gets every module file that a Reader has opened so far: the INI that the game actually loaded, as opposed to whatever else is in a mod's folder.
+		/// @return The paths, from the working directory with forward slashes.
+		static std::set<std::string> GetModuleFilesRead();
+
 #pragma region Creation
 		/// Constructor method used to instantiate a Reader object in system memory. Create() should be called before using the object.
 		Reader() { Clear(); }
