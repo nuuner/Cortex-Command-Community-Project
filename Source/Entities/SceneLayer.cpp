@@ -305,6 +305,13 @@ void SceneLayerImpl<TRACK_DRAWINGS, STATIC_TEXTURE>::FillRectWrapped(int left, i
 	if (!m_MainBitmap) {
 		return;
 	}
+	// Lua can pass a negative width or height. rectfill swaps the corners itself, but the skip test below needs them in order.
+	if (left > right) {
+		std::swap(left, right);
+	}
+	if (top > bottom) {
+		std::swap(top, bottom);
+	}
 	const int width = m_MainBitmap->w;
 	const int height = m_MainBitmap->h;
 

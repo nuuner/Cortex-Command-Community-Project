@@ -140,6 +140,14 @@ namespace RTE {
 		/// @return Whether this SceneLayer wraps on the Y axis or not.
 		bool WrapsY() const { return m_WrapY; }
 
+		/// Sets whether the layer wraps around each axis.
+		/// @param wrapX Whether this SceneLayer wraps on the X axis.
+		/// @param wrapY Whether this SceneLayer wraps on the Y axis.
+		void SetWraps(bool wrapX, bool wrapY) {
+			m_WrapX = wrapX;
+			m_WrapY = wrapY;
+		}
+
 		/// Gets a specific pixel from the bitmap of this SceneLayer.
 		/// @param pixelX The X coordinate of the pixel to get.
 		/// @param pixelY The Y coordinate of the pixel to get.

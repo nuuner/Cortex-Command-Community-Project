@@ -491,6 +491,8 @@ int Scene::LoadData(bool placeObjects, bool initPathfinding, bool placeUnits) {
 				g_ConsoleMan.PrintString("ERROR: Loading unseen layer " + m_apUnseenLayer[team]->GetPresetName() + "\'s data failed!");
 				return -1;
 			}
+			// A preset's own WrapX/WrapY default to true, which would make the fog boxes wrap on a scene that doesn't.
+			m_apUnseenLayer[team]->SetWraps(WrapsX(), WrapsY());
 		}
 	}
 
