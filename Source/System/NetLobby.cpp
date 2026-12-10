@@ -72,25 +72,21 @@ namespace {
 				continue;
 			}
 			std::string extension = entry->path().extension().string();
-			std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-			bool isText = extension == ".ini" || extension == ".lua";
-			if ((isText || extension == ".png" || extension == ".bmp") && entry->is_regular_file(error)) {
+			bool isText = StringsEqualCaseInsensitive(extension, ".ini") || StringsEqualCaseInsensitive(extension, ".lua");
+			if ((isText || StringsEqualCaseInsensitive(extension, ".png") || StringsEqualCaseInsensitive(extension, ".bmp")) && entry->is_regular_file(error)) {
 				files.emplace_back(entry->path().lexically_relative(folder).generic_string(), isText);
 			}
 		}
 		std::sort(files.begin(), files.end());
 		StateHasher hasher;
-		std::vector<char> buffer(1 << 16);
 		for (const auto& [path, isText]: files) {
 			hasher.AddBytes(path.c_str(), path.size() + 1);
 			std::ifstream stream(folder / path, std::ios::binary);
-			while (stream.read(buffer.data(), static_cast<std::streamsize>(buffer.size())) || stream.gcount() > 0) {
-				size_t size = static_cast<size_t>(stream.gcount());
-				if (isText) {
-					size = static_cast<size_t>(std::remove(buffer.begin(), buffer.begin() + size, '\r') - buffer.begin());
-				}
-				hasher.AddBytes(buffer.data(), size);
+			std::string content{std::istreambuf_iterator<char>(stream), {}};
+			if (isText) {
+				std::erase(content, '\r');
 			}
+			hasher.AddBytes(content.data(), content.size());
 		}
 		return hasher.GetHash();
 	}
@@ -108,6 +104,7 @@ namespace {
 				mods.emplace_back(dataModule->GetFileName(), g_PresetMan.GetFullModulePath(dataModule->GetFileName()));
 			}
 		}
+		// Not on the background thread pool: starting any Activity waits for that pool's tasks, and would wait for this.
 		s_ModFileHashes = std::async(std::launch::async, [mods = std::move(mods)] {
 			std::map<std::string, uint64_t> hashes;
 			for (const auto& [fileName, folder]: mods) {
@@ -1260,8 +1257,9 @@ std::string NetLobby::GetAgreementText() {
 	for (int module = 0; module < g_PresetMan.GetTotalModuleCount(); ++module) {
 		const DataModule* dataModule = g_PresetMan.GetDataModule(module);
 		if (dataModule && !dataModule->IsUserdata()) {
-			auto hash = modFileHashes.find(dataModule->GetFileName());
-			text << "mod " << dataModule->GetFileName() << "\tversion " << dataModule->GetVersionNumber() << ", files " << std::format("{:016x}", hash == modFileHashes.end() ? 0 : hash->second) << "\n";
+			text << "mod " << dataModule->GetFileName() << "\tversion " << dataModule->GetVersionNumber() << "\n";
+			// Its own line, so that a different version is still told as one.
+			text << "copy of " << dataModule->GetFileName() << "\t" << std::format("{:016x}", modFileHashes.at(dataModule->GetFileName())) << "\n";
 			moduleOrder += dataModule->GetFileName() + " ";
 		}
 	}
@@ -1296,8 +1294,8 @@ bool NetLobby::CheckModFilesAgreement() {
 	expect("INI counted", HashModFiles(folder) != original);
 	std::filesystem::remove_all(folder);
 
-	std::string disagreement = DescribeDisagreement("mod Mappack.rte\tversion 1, files 0000000000000001\n", "mod Mappack.rte\tversion 1, files 0000000000000002\n", "Renkar");
-	expect("names the mod", disagreement == "You and Renkar have a different mod Mappack.rte.");
+	std::string disagreement = DescribeDisagreement("mod Mappack.rte\tversion 1\ncopy of Mappack.rte\t0000000000000001\n", "mod Mappack.rte\tversion 1\ncopy of Mappack.rte\t0000000000000002\n", "Renkar");
+	expect("names the mod", disagreement == "You and Renkar have a different copy of Mappack.rte: yours is 0000000000000001, theirs is 0000000000000002.");
 	return allPassed;
 }
 

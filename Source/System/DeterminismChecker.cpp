@@ -140,11 +140,13 @@ void DeterminismChecker::CheckpointSimState(std::string_view label, bool checkSc
 	for (size_t i = 0; i < luaStates.size(); ++i) {
 		Checkpoint(std::format("{} - Lua state {} RNG", label, i), luaStates[i].GetRandomGenerator().PeekNext());
 	}
-	// What the AI decides isn't in the actors' hash, so an AI that decides differently would show only later, as the sim RNG.
-	Checkpoint(std::format("{} - Master Lua state AI RNG", label), g_LuaMan.GetMasterScriptState().GetAIRandomGenerator().PeekNext());
-	for (size_t i = 0; i < luaStates.size(); ++i) {
-		Checkpoint(std::format("{} - Lua state {} AI RNG", label, i), luaStates[i].GetAIRandomGenerator().PeekNext());
+	// What the AI decides isn't in the actors' hash, so an AI that decides differently would show only later, as the sim RNG. One checkpoint for all the states' AI RNGs, since this runs several times every update in lockstep.
+	StateHasher aiRandomHasher;
+	aiRandomHasher.Add(g_LuaMan.GetMasterScriptState().GetAIRandomGenerator().PeekNext());
+	for (const LuaStateWrapper& luaState: luaStates) {
+		aiRandomHasher.Add(luaState.GetAIRandomGenerator().PeekNext());
 	}
+	Checkpoint(std::format("{} - AI RNG", label), aiRandomHasher.GetHash());
 	StateHasher controlsHasher;
 	g_MovableMan.HashControls(controlsHasher);
 	Checkpoint(std::format("{} - Controls", label), controlsHasher.GetHash());

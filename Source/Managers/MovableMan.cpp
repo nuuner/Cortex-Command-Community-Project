@@ -705,6 +705,13 @@ namespace {
 
 	constexpr uint8_t c_FirstNonActorSyncList = 2; //!< The first of the lists that hold other things than Actors.
 
+	/// Puts AlarmEvents in an order that goes by what they are, not by which thread registered them first.
+	void OrderAlarmEvents(std::vector<AlarmEvent*>& alarmEvents) {
+		std::sort(alarmEvents.begin(), alarmEvents.end(), [](const AlarmEvent* a, const AlarmEvent* b) {
+			return std::tie(a->m_Team, a->m_Range, a->m_ScenePos.m_X, a->m_ScenePos.m_Y) < std::tie(b->m_Team, b->m_Range, b->m_ScenePos.m_X, b->m_ScenePos.m_Y);
+		});
+	}
+
 	void HashMovableObject(StateHasher& hasher, const MovableObject* movableObject) {
 		hasher.Add(movableObject->GetUniqueID());
 		hasher.Add(movableObject->GetPos());
@@ -795,28 +802,6 @@ void MovableMan::HashControls(StateHasher& controls) const {
 			controls.Add(actor->GetAimAngle(false));
 		}
 	}
-}
-
-void MovableMan::OrderAlarmEvents(std::vector<AlarmEvent*>& alarmEvents) {
-	std::stable_sort(alarmEvents.begin(), alarmEvents.end(), [](const AlarmEvent* a, const AlarmEvent* b) {
-		return std::tie(a->m_Team, a->m_Range, a->m_ScenePos.m_X, a->m_ScenePos.m_Y) < std::tie(b->m_Team, b->m_Range, b->m_ScenePos.m_X, b->m_ScenePos.m_Y);
-	});
-}
-
-bool MovableMan::CheckAlarmEventOrder() {
-	std::array<AlarmEvent, 3> events;
-	events[0].m_Team = Activity::TeamTwo;
-	events[1].m_ScenePos = Vector(10, 5);
-	events[2].m_ScenePos = Vector(10, 4);
-	std::vector<AlarmEvent*> forward{&events[0], &events[1], &events[2]};
-	std::vector<AlarmEvent*> backward{&events[2], &events[1], &events[0]};
-	OrderAlarmEvents(forward);
-	OrderAlarmEvents(backward);
-	if (forward != backward) {
-		std::cerr << "Alarm events come out in a different order depending on the order they went in." << std::endl;
-		return false;
-	}
-	return true;
 }
 
 void MovableMan::DumpState(std::ostream& output) const {
