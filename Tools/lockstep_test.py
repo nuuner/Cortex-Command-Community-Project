@@ -213,6 +213,13 @@ def main():
             if "was too long to send" in last_game:
                 print(f"The {name} had a message that was too long to send.")
                 failed = True
+            # The player who waits is told why. A host 20 ms slower per update falls behind, and only the joiner waits; a lag spike is never the other PC's fault.
+            if options.real_time and options.host_slow and options.host_slow >= 20 and name == "joiner" and ("PC can't keep up" not in last_game or "connection unstable" in last_game):
+                print(f"The joiner wasn't told that the slow host's PC can't keep up: {re.findall(r'Lockstep lag:.*', last_game)}")
+                failed = True
+            if options.real_time and options.spike and not options.host_slow and "PC can't keep up" in last_game:
+                print(f"The {name} blamed the other PC for a lag spike: {re.findall(r'Lockstep lag:.*', last_game)}")
+                failed = True
             # The game keeps every datagram within what a connection is sure to carry.
             if "Lockstep: ran " in last_game:
                 sizes = re.findall(r"Lockstep: largest datagram sent (\d+) bytes, (\d+) messages split\.", last_game)

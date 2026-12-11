@@ -20,6 +20,7 @@ void GUISound::Clear() {
 	m_ConfirmSound.Reset();
 	m_UserErrorSound.Reset();
 	m_TestSound.Reset();
+	m_ChatMessageSound.Reset();
 	m_PieMenuEnterSound.Reset();
 	m_PieMenuExitSound.Reset();
 	m_HoverChangeSound.Reset();
@@ -67,6 +68,8 @@ void GUISound::Initialize() {
 	m_PieMenuEnterSound.Create("Base.rte/Sounds/GUIs/PieMenuEnter.flac", true, false, SoundContainer::BusRouting::UI);
 
 	m_PieMenuExitSound.Create("Base.rte/Sounds/GUIs/PieMenuExit.flac", true, false, SoundContainer::BusRouting::UI);
+
+	m_ChatMessageSound.Create("Base.rte/Sounds/GUIs/ChatMessage.flac", true, false, SoundContainer::BusRouting::UI);
 
 	//		m_HoverChangeSound.Create("Base.rte/Sounds/GUIs/SelectionChange.flac", true, false, SoundContainer::BusRouting::UI);
 	m_HoverChangeSound = m_SelectionChangeSound;

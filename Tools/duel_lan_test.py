@@ -110,7 +110,9 @@ key 66
 wait 400
 lanstate restartprompt
 key 40
-wait 20000
+wait 800
+shot ending
+wait 19000
 lanstate restarted
 touch LAST
 waitfile FROZEN
@@ -444,6 +446,8 @@ def verify(run, role, long_agreement=False, online=None, force_resync=None, chat
         assert "PAUSED" in checks["canceled"]["overlay"]
         assert "Leave this match?" in checks["leaveprompt"]["overlay"]
         assert "Restart this match for both players?" in checks["restartprompt"]["overlay"]
+        # The ending is said over the stopped game before the lobby.
+        check("ending", active="1", overlay="You restarted the game.")
         # The joiner came back, was put on its team and got ready, and the game started, all without a click.
         check("restarted", active="1", hosting="0")
         assert "Waiting for Testjoin" in checks["waiting"]["overlay"]

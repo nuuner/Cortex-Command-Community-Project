@@ -16,6 +16,7 @@
 #include "DeterminismChecker.h"
 #include "Fuzzing.h"
 #include "GameVersion.h"
+#include "GUISound.h"
 #include "ConsoleMan.h"
 #include "InputRecorder.h"
 #include "InputScheme.h"
@@ -183,6 +184,11 @@ namespace {
 	std::function<void()> s_WaitCallback; //!< What keeps the window alive and drawn while this machine waits for the other one.
 	std::string s_WaitText; //!< What the player is shown about the wait that is going on, if one is.
 	bool s_ConfirmEnd = false;
+	std::string s_EndingText; //!< What ended the game, shown over it for a moment before the lobby.
+	std::string s_LagReason; //!< Why this machine's player noticed waiting lately, for the status line, or nothing.
+	Clock::time_point s_LagWindowStart; //!< When the few seconds that s_LagReason is worked out from began.
+	double s_LagWindowWaitedMS = 0.0; //!< How long this machine waited for the other one's input in them.
+	int s_LagWindowConnectionSigns = 0; //!< How many times in them the other machine said that it waited, or a ping came back too late for the input delay.
 	bool s_EndIsRestart = false; //!< Whether the ending being confirmed restarts the game for both players rather than ending it.
 	bool s_ChatOpen = false; //!< Whether this machine's player is typing a chat line, which keeps their key presses from the simulation.
 	std::string s_ChatText; //!< What this machine's player has typed so far.
@@ -1053,7 +1059,7 @@ void NetLockstep::Connect() {
 }
 
 std::string NetLockstep::GetStatusText() {
-	const char* routeText = s_Relayed ? ", relay" : ", peer-to-peer";
+	std::string routeText = (s_Relayed ? ", relay" : ", peer-to-peer") + (s_LagReason.empty() ? "" : ", " + s_LagReason);
 	if (s_PingSamplesMS.empty()) {
 		return std::format("Input delay {:.0f} ms{}", static_cast<double>(s_InputDelay) * g_TimerMan.GetDeltaTimeMS(), routeText);
 	}
@@ -1167,7 +1173,7 @@ bool NetLockstep::CaptureLocalInput(const SDL_Event& inputEvent) {
 			// Nothing gets pressed in a paused game, other than what ends it for both players. What was held gets let go of still, so that it isn't stuck down when the game carries on.
 			if ((s_Paused || !s_WaitText.empty()) && inputEvent.type == SDL_EVENT_KEY_DOWN) {
 				if (!inputEvent.key.repeat && (s_ResumeAtUpdate == 0 || !s_WaitText.empty())) {
-					if (inputEvent.key.scancode == SDL_SCANCODE_F10 || (inputEvent.key.scancode == SDL_SCANCODE_F9 && s_WaitText.empty())) {
+					if (inputEvent.key.scancode == SDL_SCANCODE_F10 || (inputEvent.key.scancode == SDL_SCANCODE_F9 && s_WaitText.empty() && s_StartedFromMenus)) {
 						s_ConfirmEnd = true;
 						s_EndIsRestart = inputEvent.key.scancode == SDL_SCANCODE_F9;
 					} else if (s_ConfirmEnd && inputEvent.key.scancode == SDL_SCANCODE_RETURN) {
@@ -1465,6 +1471,21 @@ void NetLockstep::BeginSimUpdate() {
 			SendToPeer(std::format("{} g\n", s_SimUpdate));
 		}
 	}
+	// Waiting that players notice gets its cause in the status line. A bad connection makes both machines wait, or a ping late for the delay, and a slow machine makes the other one wait a little every update, with the ping steady.
+	// A slow machine that hitches makes a late ping too, and gets called a bad connection.
+	if (s_SimUpdate > c_StartSettleUpdates) {
+		s_LagWindowWaitedMS += s_LastUpdateWaitS * 1000.0;
+	}
+	if (double windowMS = std::chrono::duration<double, std::milli>(Clock::now() - s_LagWindowStart).count(); windowMS > 5000.0) {
+		std::string reason = s_LagWindowWaitedMS < 0.1 * windowMS ? "" : (s_LagWindowConnectionSigns > 0 ? "connection unstable" : s_PeerName + "'s PC can't keep up");
+		if (reason != s_LagReason) {
+			s_DetailLog << std::format("Lockstep lag: at update {}, waited {:.0f} ms of {:.0f} ms, with {} waits of the other machine and late pings: {}.", s_SimUpdate, s_LagWindowWaitedMS, windowMS, s_LagWindowConnectionSigns, reason.empty() ? "no reason shown" : reason) << std::endl;
+			s_LagReason = reason;
+		}
+		s_LagWindowStart = Clock::now();
+		s_LagWindowWaitedMS = 0.0;
+		s_LagWindowConnectionSigns = 0;
+	}
 
 	// How much input of each kind each player's machine sent, for the log, to see where a dead mouse or keyboard goes missing.
 	static int appliedCounts[c_PlayerCount][3] = {};
@@ -1502,6 +1523,9 @@ void NetLockstep::BeginSimUpdate() {
 					// The other machine's text can't be trusted to be clean.
 					std::string text = CleanChatText(std::string_view(line).substr(4));
 					s_ChatLines.push_back({player, text, Clock::now()});
+					if (player != s_LocalPlayer) {
+						g_GUISound.ChatMessageSound()->Play();
+					}
 					if (s_ChatLines.size() > c_ChatShownLines) {
 						s_ChatLines.erase(s_ChatLines.begin());
 					}
@@ -1915,7 +1939,9 @@ bool NetLockstep::IsPaused() {
 }
 
 std::string NetLockstep::GetOverlayText() {
-	if (!s_Active) {
+	if (!s_EndingText.empty()) {
+		return s_EndingText;
+	} else if (!s_Active) {
 		return "";
 	} else if (!s_WaitText.empty()) {
 		return s_ConfirmEnd ? "Leave this match?\n[Enter] Leave        [Esc] Keep waiting" : s_WaitText;
@@ -1925,12 +1951,15 @@ std::string NetLockstep::GetOverlayText() {
 		return std::format("Resuming in {}", 1 + static_cast<long long>(static_cast<float>(s_ResumeAtUpdate - s_SimUpdate) * g_TimerMan.GetDeltaTimeSecs()));
 	} else if (s_ConfirmEnd) {
 		return s_EndIsRestart ? "Restart this match for both players?\n[Enter] Restart        [Esc] Cancel" : "End this match for both players?\n[Enter] End match        [Esc] Cancel";
-	} else if (s_PausedBy == s_LocalPlayer) {
-		return "PAUSED\n[Esc] Resume        [F9] Restart        [F10] End the game for both players";
+	}
+	// A game started from the command line can't go back to a lobby to start again.
+	std::string keys = std::string("\n[Esc] Resume        ") + (s_StartedFromMenus ? "[F9] Restart        " : "") + "[F10] End the game for both players";
+	if (s_PausedBy == s_LocalPlayer) {
+		return "PAUSED" + keys;
 	}
 	std::string pausedBy = s_PeerName;
 	std::transform(pausedBy.begin(), pausedBy.end(), pausedBy.begin(), [](unsigned char letter) { return static_cast<char>(std::toupper(letter)); });
-	return "PAUSED BY " + pausedBy + "\n[Esc] Resume        [F9] Restart        [F10] End the game for both players";
+	return "PAUSED BY " + pausedBy + keys;
 }
 
 void NetLockstep::EndGame(const std::string& reason, const char* end, bool restart) {
@@ -1944,6 +1973,16 @@ void NetLockstep::EndGame(const std::string& reason, const char* end, bool resta
 	if (!s_StartedFromMenus) {
 		System::SetQuit();
 		return;
+	}
+	// A win has its own screen in the game. A player leaving or the connection going is said over the game for a moment, where the players were looking, and the lobby says it again. This goes before stopping, while this player's own view is what gets drawn.
+	// Not after a desync, which can leave a game half rebuilt or an object half read that drawing could trip over.
+	if ((std::string_view(end) == "left" || std::string_view(end) == "lost") && s_WaitCallback) {
+		s_EndingText = reason;
+		for (Clock::time_point until = Clock::now() + std::chrono::seconds(2); Clock::now() < until && !System::IsSetToQuit();) {
+			s_WaitCallback();
+			std::this_thread::sleep_for(std::chrono::milliseconds(16));
+		}
+		s_EndingText.clear();
 	}
 	Stop();
 	s_LastGameEnding = reason;
@@ -2040,6 +2079,10 @@ void NetLockstep::PrepareGameStart() {
 		s_SendWasRefused = false;
 		s_Paused = false;
 		s_ConfirmEnd = false;
+		s_LagReason.clear();
+		s_LagWindowStart = Clock::now();
+		s_LagWindowWaitedMS = 0.0;
+		s_LagWindowConnectionSigns = 0;
 		ResetChat();
 		s_ResumeAtUpdate = 0;
 		s_WaitText.clear();
@@ -2348,12 +2391,17 @@ void NetLockstep::HandleMessage(const std::string& text) {
 			if (pingMS >= 0.0 && pingMS < 1000.0) {
 				CountMS(s_Report.PingsByMS, pingMS);
 				s_Report.WorstPingMS = std::max(s_Report.WorstPingMS, pingMS);
+				// Input takes half the time there and back, and the delay is how long it may take.
+				if (pingMS * 0.5 > static_cast<double>(s_InputDelay) * g_TimerMan.GetDeltaTimeMS()) {
+					++s_LagWindowConnectionSigns;
+				}
 				s_PingSamplesMS.push_back(pingMS);
 				if (s_PingSamplesMS.size() > InputDelayRule::c_PingSampleCount) {
 					s_PingSamplesMS.pop_front();
 				}
 			}
 		} else if (content == "g") {
+			++s_LagWindowConnectionSigns;
 			// A machine that takes long over a frame makes the other one wait once, which shows less than holding all input back for longer to avoid it. So the delay only grows when the waits keep coming, which is the connection's doing.
 			s_StallNoticesReceived.push_back(s_SimUpdate);
 			while (s_SimUpdate - s_StallNoticesReceived.front() > c_RepeatedStallWindow) {

@@ -77,6 +77,9 @@ namespace RTE {
 		/// @return SoundContainer for closing pie menu.
 		SoundContainer* PieMenuExitSound() { return &m_PieMenuExitSound; }
 
+		/// Gets the sound of a chat line from the other player in a LAN game. Its file is its own, for players to replace.
+		SoundContainer* ChatMessageSound() { return &m_ChatMessageSound; }
+
 		/// Gets SoundContainer for when PieMenu hover arrow appears or changes slice.
 		/// @return SoundContainer for when PieMenu hover arrow appears or changes slice.
 		SoundContainer* HoverChangeSound() { return &m_HoverChangeSound; }
@@ -153,6 +156,7 @@ namespace RTE {
 
 		SoundContainer m_PieMenuEnterSound; //! SoundContainer for opening pie menu.
 		SoundContainer m_PieMenuExitSound; //! SoundContainer for closing pie menu.
+		SoundContainer m_ChatMessageSound; //! SoundContainer for a chat line from the other player.
 
 		SoundContainer m_HoverChangeSound; //! SoundContainer for when PieMenu hover arrow appears or changes slice.
 		SoundContainer m_HoverDisabledSound; //! SoundContainer for when PieMenu hover arrow appears or changes to a disabled slice.

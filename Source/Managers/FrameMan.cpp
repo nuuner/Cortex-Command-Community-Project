@@ -910,6 +910,17 @@ void FrameMan::Draw() {
 		if (NetLockstep::IsActive()) {
 			GetSmallFont()->DrawAligned(&playerGUIBitmap, 4, drawScreenGUI->h - 12, NetLockstep::GetStatusText(), GUIFont::Left);
 			std::vector<std::string> chatLines = NetLockstep::GetChatLines();
+			// A see-through box behind the lines keeps them readable over the scene. It goes on the GPU, under the GUI layer that the text is in.
+			if (!chatLines.empty()) {
+				int width = 0;
+				for (const std::string& line: chatLines) {
+					width = std::max(width, GetSmallFont()->CalculateWidth(line));
+				}
+				int height = static_cast<int>(chatLines.size()) * GetSmallFont()->GetFontHeight();
+				rlZDepth(c_GuiDepth);
+				DrawRectangle(1, drawScreenGUI->h - 13 - height, width + 6, height + 2, {static_cast<unsigned char>(g_BlackColor), 0, 0, 140});
+				rlZDepth(c_DefaultDrawDepth);
+			}
 			for (size_t i = 0; i < chatLines.size(); ++i) {
 				int lineY = drawScreenGUI->h - 12 - static_cast<int>(chatLines.size() - i) * GetSmallFont()->GetFontHeight();
 				GetSmallFont()->DrawAligned(&playerGUIBitmap, 4, lineY, chatLines[i], GUIFont::Left);
