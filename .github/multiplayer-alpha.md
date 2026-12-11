@@ -1,14 +1,13 @@
 A test build of two-player games over a LAN or the internet for the Cortex Command Community Project. Tested with Duel and Brain vs Brain. Expect bugs.
 
-## New in alpha 20
+## New in alpha 21
 
-- Brain vs Brain: Fog of War no longer covers your own bunker on wrapping maps like Highlands Bunkers.
-- Fewer desyncs in games with AI.
-- The lobby checks that you both have the same copy of each mod and names the one that differs.
-- Buy menu: buying right after reordering the cart keeps the new order.
-- Buy menu: you hear the error sound when a purchase fails because your gold ran out.
+- Restart a match for both players: press Esc, then F9, then Enter. You both go back to the lobby and the match starts again by itself.
+- Chat lines have a dark background, and a message from the other player plays a sound. To change the sound, replace `Data/Base.rte/Sounds/GUIs/ChatMessage.flac`.
+- When the game waits for the other player, the line at the bottom left says why: "connection unstable" or "NAME's PC can't keep up".
+- When a player leaves or the connection drops, the game shows why for 2 seconds before going back to the lobby.
 
-Alpha 20 only plays against alpha 20.
+Alpha 21 only plays against alpha 21.
 
 ## Install
 
@@ -44,7 +43,7 @@ Each of you plays with your own Player 1 controls. The Controls button switches 
 
 ## During a game
 
-- Esc pauses for both players.
+- Esc pauses for both players. While paused, F9 restarts the match and F10 ends it, for both.
 - After a match, both go back to the lobby for a rematch.
 - To change activity or map, the host presses Esc in the lobby and picks one on the planet. Disband Lobby ends the game for both.
 
@@ -57,6 +56,7 @@ Each of you plays with your own Player 1 controls. The Controls button switches 
 
 ## Earlier alphas
 
+- Alpha 20: Fog of War no longer covers your own bunker on wrapping maps, fewer desyncs with AI, the lobby names a mod whose copy differs, and buy menu fixes.
 - Alpha 19: the other player waits in your game while you pick another activity or map, big maps run faster, and desyncs send the game's state to the server.
 - Alpha 18: Cyrillic chat, your own build area always visible in Brain vs Brain, and match numbers and your IP sent to the server.
 - Alpha 16: chat during a match (Enter).
