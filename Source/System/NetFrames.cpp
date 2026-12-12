@@ -1,5 +1,6 @@
 #include "NetFrames.h"
 
+#include "DeterminismChecker.h"
 #include "NetFragments.h"
 
 #include <limits>
@@ -24,6 +25,10 @@ namespace {
 
 	bool Occupied(Mask active, int slot) {
 		return slot >= 0 && slot < 4 && (active & (1 << slot));
+	}
+
+	bool ValidTiming(const Contribution& input) {
+		return input.delay == 0 ? input.slowSlot == -1 : input.delay >= 1 && input.delay <= 30 && input.slowSlot >= -1 && input.slowSlot < 4;
 	}
 
 	bool Fits(const Lines& lines) {
@@ -88,30 +93,80 @@ namespace {
 
 NetFrames::NetFrames(Mask active, Tick first): m_Active(ValidMasks(active, 0) ? active : 0), m_Next(first) {}
 
+// C carries tick, delay, slow slot plus one, and length-prefixed lines.
+// NetLinks supplies the bound slot and scopes the record to the current epoch.
+std::string NetFrames::Encode(const Contribution& input) {
+	if (!ValidTick(input.tick) || !ValidTiming(input) || !Fits(input.lines)) {
+		return {};
+	}
+	std::string record = "C";
+	Append<uint64_t>(record, input.tick);
+	Append<uint8_t>(record, input.delay);
+	Append<uint8_t>(record, input.slowSlot + 1);
+	AppendLines(record, input.lines);
+	return record;
+}
+
+bool NetFrames::Accept(const NetLinks::Packet& packet) {
+	std::string_view record = packet.payload;
+	uint8_t kind, delay, slow;
+	uint64_t tick;
+	Lines lines;
+	if (!Read(record, kind) || kind != 'C' || !Read(record, tick) || tick >= std::numeric_limits<Tick>::max() ||
+	    !Read(record, delay) || !Read(record, slow) || !ReadLines(record, lines)) {
+		return false;
+	}
+	return Submit(packet.slot, {static_cast<Tick>(tick), std::move(lines), delay, slow - 1});
+}
+
+bool NetFrames::Submit(int slot, Contribution input) {
+	if (!ValidTiming(input) || (slot == 0) != (input.delay != 0)) {
+		return false;
+	}
+	return Queue(slot, std::move(input));
+}
+
 bool NetFrames::Submit(int slot, Tick tick, Lines lines) {
-	if (!Occupied(m_Active, slot) || m_Next < 0 || !ValidTick(tick) || tick < m_Next || tick - m_Next >= c_Window || !Fits(lines)) {
+	return tick >= m_Next && Queue(slot, {tick, std::move(lines)});
+}
+
+bool NetFrames::Queue(int slot, Contribution input) {
+	const Tick tick = input.tick;
+	if (slot < 0 || slot >= 4 || m_Next < 0 || !ValidTick(tick) || !Fits(input.lines)) {
+		return false;
+	}
+	if (tick < m_Next) {
+		if (const auto* frame = Applied(tick)) {
+			return Occupied(frame->active, slot) && frame->inputs[slot] == input.lines &&
+			       (slot != 0 || (frame->delay == input.delay && frame->slowSlot == input.slowSlot));
+		}
+		return m_Next - tick > c_Window;
+	}
+	if (!Occupied(m_Active, slot) || tick - m_Next >= c_Window) {
 		return false;
 	}
 	auto& pending = m_Pending[tick][slot];
 	if (pending) {
-		return *pending == lines;
+		return *pending == input;
 	}
-	pending = std::move(lines);
+	pending = std::move(input);
 	return true;
 }
 
-void NetFrames::ResetPending() {
+void NetFrames::ResetPending(uint32_t epoch) {
+	m_Epoch = epoch;
 	m_Pending.clear();
 	m_Decision.reset();
 	m_Received = 0;
 }
 
-void NetFrames::Remove(int slot) {
+void NetFrames::Remove(int slot, std::string_view reason) {
 	if (slot == 0 || !Occupied(m_Active, slot)) {
 		return;
 	}
 	m_Active = static_cast<Mask>(m_Active & ~(1 << slot));
 	m_Removed |= 1 << slot;
+	m_Reasons[slot] = reason.substr(0, 80);
 	for (auto& [tick, inputs]: m_Pending) {
 		inputs[slot].reset();
 	}
@@ -127,16 +182,48 @@ std::optional<Frame> NetFrames::Commit() {
 			return std::nullopt;
 		}
 	}
-	Frame frame{m_Next, m_Active, m_Removed, {}};
+	const auto& host = *next->second[0];
+	Frame frame{m_Next, m_Active, m_Removed, {}, host.delay, host.slowSlot, m_Epoch, std::exchange(m_Reasons, {})};
 	for (int slot = 0; slot < 4; ++slot) {
 		if (auto& input = next->second[slot]) {
-			frame.inputs[slot] = std::move(*input);
+			frame.inputs[slot] = std::move(input->lines);
 		}
 	}
 	m_Pending.erase(next);
 	m_Removed = 0;
 	++m_Next;
+	m_Applied.push_back(frame);
+	if (m_Applied.size() > c_Window) {
+		m_Applied.pop_front();
+	}
 	return frame;
+}
+
+const Frame* NetFrames::Applied(Tick tick) const {
+	if (m_Applied.empty() || tick < m_Applied.front().tick || tick > m_Applied.back().tick) {
+		return nullptr;
+	}
+	return &m_Applied[tick - m_Applied.front().tick];
+}
+
+uint64_t NetFrames::Digest(const Frame& frame) {
+	std::string record;
+	Append(record, frame.epoch);
+	Append<uint64_t>(record, frame.tick);
+	Append(record, frame.active);
+	Append(record, frame.removed);
+	for (const auto& reason: frame.reasons) {
+		Append<uint16_t>(record, reason.size());
+		record += reason;
+	}
+	Append<uint8_t>(record, frame.delay);
+	Append<uint8_t>(record, frame.slowSlot + 1);
+	for (const auto& lines: frame.inputs) {
+		AppendLines(record, lines);
+	}
+	StateHasher hash;
+	hash.Add(record);
+	return hash.GetHash();
 }
 
 std::string NetFrames::EncodeInput(Tick tick, const Lines& lines) {

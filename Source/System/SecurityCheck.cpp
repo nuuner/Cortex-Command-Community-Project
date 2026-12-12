@@ -615,7 +615,7 @@ static bool CheckFrames() {
 	expect("empty", q.Submit(1, 31, {}));
 	auto f = q.Commit();
 	expect("once", f && f->tick == 31 && f->inputs[3] == burst[3] && !q.Commit());
-	expect("immutable", !q.Submit(1, 31, burst[1]));
+	expect("immutable", !q.Submit(1, 31, burst[1]) && !q.Submit(3, 31, burst[3]));
 	if (!allPassed) {
 		return false;
 	}
@@ -723,6 +723,89 @@ static bool CheckFrames() {
 	expect("guest input", host.SubmitInput({3, input}, &accepted) && accepted == 31 && host.SubmitInput({2, NetFrames::EncodeInput(31, {})}) && host.Submit(0, 31, {}));
 	auto bound = host.Commit();
 	expect("link identity", bound && bound->inputs[3] == burst[3] && bound->inputs[2].empty());
+	return allPassed;
+}
+
+static bool CheckMeshFrames() {
+	bool allPassed = true;
+	auto expect = [&allPassed](std::string_view name, bool passed) {
+		if (!passed) {
+			std::cerr << "Security check failed: mesh frames " << name << std::endl;
+			allPassed = false;
+		}
+	};
+	NetFrames q(13, 31);
+	auto send = [&q](int slot, const Contribution& input) {
+		return q.Accept({slot, NetFrames::Encode(input)});
+	};
+	const Contribution host{31, {"move"}, 5, 3};
+	const Contribution chat{31, {"chat hello", "jump"}};
+	expect("timing owner", !send(3, host) && !send(0, chat) && !send(1, chat));
+	expect("timing bounds", NetFrames::Encode(Contribution{31, {}, 31, 3}).empty() && NetFrames::Encode(Contribution{31, {}, 1, 4}).empty());
+	expect("future window", send(0, {150, {}, 30}) && !send(0, {151, {}, 1}));
+	expect("local validation", !q.Submit(3, host) && !q.Submit(0, chat) && !q.Submit(2, {31, Lines(1001)}));
+	expect("host", q.Submit(0, host) && send(0, host));
+	expect("duplicate", send(3, chat) && send(3, chat));
+	expect("conflicts", !send(3, {31, {"chat different"}}) && !send(0, {31, {"move"}, 6, 3}));
+	expect("incomplete", !q.Commit());
+	const auto empty = NetFrames::Encode(Contribution{31, {}});
+	expect("malformed", !q.Accept({2, empty + "x"}) && !q.Accept({2, empty.substr(0, empty.size() - 1)}));
+	const auto header = empty.substr(0, empty.size() - 2);
+	expect("oversized", !q.Accept({2, header + "\x03\xe9" + std::string(2002, '\0')}) &&
+	                    !q.Accept({2, header + std::string("\0\1\x1b\x59", 4) + std::string(7001, 'a')}));
+	expect("local bounds", NetFrames::Encode(Contribution{31, Lines(1001)}).empty() && NetFrames::Encode(Contribution{31, {std::string(7001, 'a')}}).empty());
+	expect("explicit empty", !q.Commit() && send(2, {31, {}}) && !q.Applied(31));
+	auto frame = q.Commit();
+	expect("ordered", frame && frame->tick == 31 && frame->active == 13 && frame->delay == 5 && frame->slowSlot == 3 &&
+	                  frame->inputs[0] == host.lines && frame->inputs[2].empty() && frame->inputs[3] == chat.lines);
+	expect("once", q.Applied(31) && !q.Commit());
+	if (!allPassed) {
+		return false;
+	}
+	const Frame original = *q.Applied(31);
+	auto changed = original;
+	changed.inputs[3][0] = "chat goodbye";
+	expect("chat digest", NetFrames::Digest(changed) != NetFrames::Digest(original));
+	changed.inputs[3] = {"chat hellojump"};
+	expect("line boundaries", NetFrames::Digest(changed) != NetFrames::Digest(original));
+	changed = original;
+	++changed.delay;
+	expect("timing digest", NetFrames::Digest(changed) != NetFrames::Digest(original));
+	changed = original;
+	changed.slowSlot = 2;
+	expect("slow slot digest", NetFrames::Digest(changed) != NetFrames::Digest(original));
+	changed = original;
+	changed.active = 15;
+	expect("active digest", NetFrames::Digest(changed) != NetFrames::Digest(original));
+	changed = original;
+	++changed.tick;
+	expect("tick digest", NetFrames::Digest(changed) != NetFrames::Digest(original));
+	expect("retained conflict", send(3, chat) && !send(3, {31, {}}) && !send(0, {31, {"move"}, 5, 2}));
+
+	q.Remove(3, "left");
+	q.Remove(2, "timeout");
+	q.ResetPending(7);
+	expect("rebuild", send(0, {32, {}, 1}));
+	auto departure = q.Commit();
+	expect("boundary", departure && departure->epoch == 7 && departure->removed == 12 && departure->reasons[2] == "timeout" && departure->reasons[3] == "left");
+	if (!allPassed) {
+		return false;
+	}
+	changed = *departure;
+	++changed.epoch;
+	expect("epoch digest", NetFrames::Digest(changed) != NetFrames::Digest(*departure));
+	changed = *departure;
+	changed.reasons[2] = "left";
+	expect("reason digest", NetFrames::Digest(changed) != NetFrames::Digest(*departure));
+	changed = *departure;
+	changed.removed = 4;
+	expect("removed digest", NetFrames::Digest(changed) != NetFrames::Digest(*departure));
+	for (Tick tick = 33; tick <= 150; ++tick) {
+		expect("history", send(0, {tick, {}, 1}) && q.Commit());
+	}
+	expect("retained edge", q.Applied(31) && send(3, chat) && !send(3, {31, {}}) && q.Applied(150) && q.Applied(150)->reasons[2].empty());
+	expect("eviction", send(0, {151, {}, 1}) && q.Commit() && !q.Applied(31) && q.Applied(32));
+	expect("obsolete", send(0, {31, {}, 1}) && q.Next() == 152 && !q.Commit());
 	return allPassed;
 }
 
@@ -1564,11 +1647,12 @@ bool SecurityCheck::Run() {
 	bool rosterPassed = CheckRoster();
 	bool linksPassed = CheckLinks();
 	bool framesPassed = CheckFrames();
+	bool meshFramesPassed = CheckMeshFrames();
 	bool waitsPassed = CheckMatchWaits();
 	bool recoveryPassed = CheckRecovery();
 	bool lockDownPassed = CheckLockDown();
 	bool settingsNamesPassed = CheckSettingsNames(); // Last, since it changes the settings in memory.
-	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && fragmentsPassed && lobbyServerPassed && inputLinesPassed && literalParserPassed && networkRulesPassed && permissionsPassed && rosterPassed && linksPassed && framesPassed && waitsPassed && recoveryPassed && lockDownPassed && settingsNamesPassed;
+	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && fragmentsPassed && lobbyServerPassed && inputLinesPassed && literalParserPassed && networkRulesPassed && permissionsPassed && rosterPassed && linksPassed && framesPassed && meshFramesPassed && waitsPassed && recoveryPassed && lockDownPassed && settingsNamesPassed;
 	if (allPassed) {
 		std::cerr << "Security check passed." << std::endl;
 	}

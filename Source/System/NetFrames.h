@@ -4,6 +4,7 @@
 #include "NetRules.h"
 
 #include <array>
+#include <deque>
 #include <map>
 #include <optional>
 #include <string>
@@ -14,25 +15,47 @@ namespace RTE {
 
 	using Lines = std::vector<std::string>;
 
+	struct Contribution {
+		Tick tick;
+		Lines lines;
+		Tick delay = 0;
+		int slowSlot = -1;
+
+		bool operator==(const Contribution&) const = default;
+	};
+
 	struct Frame {
 		Tick tick;
 		Mask active, removed;
 		std::array<Lines, 4> inputs;
+		Tick delay = 0;
+		int slowSlot = -1;
+		uint32_t epoch = 0;
+		std::array<std::string, 4> reasons{};
 	};
 
-	/// The host orders submissions with Commit. Guests use only Receive.
+	/// Assemble slot inputs independently of simulation consumption.
 	class NetFrames {
 	public:
 		NetFrames(Mask active, Tick first);
 		Tick Next() const { return m_Next; }
 
-		/// Empty lines complete a slot too. Only identical repeats are accepted before commit.
-		bool Submit(int slot, Tick tick, Lines lines);
-		void Remove(int slot);
+		/// Submit local input or accept its wire equivalent from the packet's bound slot.
+		bool Submit(int slot, Contribution input);
+		bool Accept(const NetLinks::Packet& packet);
+		static std::string Encode(const Contribution& input);
+
+		void Remove(int slot, std::string_view reason = {});
 		/// At a drained boundary retain membership changes, discard old-epoch input.
-		void ResetPending();
+		void ResetPending(uint32_t epoch = 0);
 		Mask Removed() const { return m_Removed; }
+		/// Consume the next complete tick. Applied frames remain available for 120 ticks.
 		std::optional<Frame> Commit();
+		const Frame* Applied(Tick tick) const;
+		static uint64_t Digest(const Frame& frame);
+
+		/// Legacy host decision path. Timing is supplied separately.
+		bool Submit(int slot, Tick tick, Lines lines);
 
 		/// Guest to host. The link supplies the slot. Simulation code checks event permissions.
 		static std::string EncodeInput(Tick tick, const Lines& lines);
@@ -48,7 +71,12 @@ namespace RTE {
 		Tick m_Next;
 
 		Mask m_Removed = 0;
-		std::map<Tick, std::array<std::optional<Lines>, 4>> m_Pending;
+		uint32_t m_Epoch = 0;
+		std::array<std::string, 4> m_Reasons;
+		std::map<Tick, std::array<std::optional<Contribution>, 4>> m_Pending;
+		std::deque<Frame> m_Applied;
+
+		bool Queue(int slot, Contribution input);
 
 		// NetLinks delivers records in order, so only one frame can be in assembly.
 		std::optional<Frame> m_Decision;
