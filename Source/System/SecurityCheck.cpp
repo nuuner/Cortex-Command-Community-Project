@@ -1000,6 +1000,24 @@ static bool CheckMeshRoutes() {
 	       !probes.ProbeDue(Route::Host, start + 1249ms) && probes.ProbeDue(Route::Host, start + 1250ms));
 	expect("probe timeout", probes.ProbeDue(Route::Direct, start + 250ms) && probes.ProbeDue(Route::Direct, start + 750ms) &&
 	       probes.ProbeDue(Route::Direct, start + 1250ms) && probes.Choose(start + 1250ms, false) == Route::Host);
+
+	// Flush more often than the initial timeout while every host echo takes
+	// 600 ms. There are no input acknowledgements to bootstrap this route.
+	NetRoutes slow;
+	slow.viaHost = true;
+	slow.Sample(Route::Direct, 50, false, start);
+	expect("fast initial path", slow.Choose(start, false) == Route::Direct);
+	std::array<uint64_t, 19> pending{};
+	int measured = 0;
+	for (size_t step = 0; step < pending.size(); ++step) {
+		const auto now = start + step * 100ms;
+		pending[step] = slow.ProbeDue(Route::Host, now);
+		if (step >= 6 && pending[step - 6] && slow.Echo(Route::Host, pending[step - 6], now)) {
+			++measured;
+		}
+	}
+	expect("slow standby measured", measured >= 2 && slow.Backup(start + 1800ms, true) == Route::Host);
+	expect("slow standby failover", slow.Choose(start + 1800ms, true) == Route::Host && slow.RTTMS() == 600);
 	return allPassed;
 }
 

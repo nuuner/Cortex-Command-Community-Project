@@ -190,7 +190,13 @@ uint64_t NetRoutes::ProbeDue(Route path, Time now) {
 	}
 	auto& sample = m_Paths[static_cast<size_t>(path)];
 	if (sample.pending) {
-		const auto timeout = std::chrono::milliseconds(static_cast<int>(std::clamp(2 * sample.rtt, 500.0, 3000.0)));
+		// Once a path has no usable RTT, allow slow echoes to establish one.
+		// Keep the fast failure deadline while the current estimate is fresh.
+		double minimumMS = 500;
+		if (sample.losses && !sample.Fresh(now)) {
+			minimumMS = sample.losses == 1 ? 1000 : 3000;
+		}
+		const auto timeout = std::chrono::milliseconds(static_cast<int>(std::clamp(2 * sample.rtt, minimumMS, 3000.0)));
 		if (now - sample.sent < timeout) {
 			return 0;
 		}
