@@ -374,6 +374,7 @@ namespace {
 	Clock::time_point s_LastJoin;
 	Clock::time_point s_JoinTime; //!< When joining it started.
 	Clock::time_point s_SessionTime; //!< When the notice came.
+	bool s_RelayRequested = false; //!< Once requested the relay may already be active, even before its notice arrives.
 	std::optional<Clock::time_point> s_RelayedTime; //!< When the relay opened, on the machine that joined.
 
 	bool IsSameAddress(const sockaddr_in& one, const sockaddr_in& other) {
@@ -884,6 +885,7 @@ void NetLobby::Leave() {
 	s_Revoked.clear();
 	s_JoinCode.clear();
 	s_Session.reset();
+	s_RelayRequested = false;
 	s_RelayedTime.reset();
 	s_State = State::Idle;
 	s_Games.clear();
@@ -1138,7 +1140,7 @@ void NetLobby::HandleHostSide(const std::string& received, const sockaddr_in& se
 	if (IsOnline()) {
 		if (intro == s_Introductions.end() || Clock::now() - intro->Time > c_IntroductionTime ||
 		    (relayed ? !intro->Relayed || header != NetLobbyServer::RelayHeader(token, intro->Peer.Key) :
-		               s_ForceRelay || (!IsSameAddress(sender, intro->Peer.Public) && !IsSameAddress(sender, intro->Peer.LAN)))) {
+		               s_ForceRelay || intro->RelayIsAsked || intro->Relayed || (!IsSameAddress(sender, intro->Peer.Public) && !IsSameAddress(sender, intro->Peer.LAN)))) {
 			return;
 		}
 	} else if (lines[3] != "-") {
@@ -1423,8 +1425,25 @@ void NetLobby::HandleServerMessage(std::string_view datagram, const sockaddr_in&
 	} else if (s_State == State::Hosting && s_HostedReach != Reach::LAN) {
 		auto introduction = std::find_if(s_Introductions.begin(), s_Introductions.end(), [&reply](const Introduction& introduced) { return introduced.Peer.Token == reply.Token; });
 		if (reply.What == Kind::Hosted) {
-			if (!s_FirstRevision || reply.Revision < s_FirstRevision || reply.Revision > s_HostRevision || reply.Revision <= s_Acknowledged ||
-			    (s_HostSecret != "-" && (s_HostSecret != reply.Secret || s_HostedCode != reply.Code))) {
+			if (!s_FirstRevision || reply.Revision < s_FirstRevision || reply.Revision > s_HostRevision || reply.Revision <= s_Acknowledged) {
+				return;
+			}
+			if (s_HostSecret != "-" && s_HostSecret != reply.Secret) {
+				// After eviction or a service restart an empty refresh creates a new
+				// game. Verify its secret on a fresh revision before showing the code.
+				// Never transfer players or pending introductions between games.
+				if (s_Roster.occupied == 1 && !s_Starting && reply.Revision == s_HostRevision) {
+					s_HostSecret = reply.Secret;
+					s_HostedCode.clear();
+					s_Introductions.clear();
+					s_Released.clear();
+					s_Acknowledged = 0;
+					s_FirstRevision = s_HostRevision + 1;
+					s_LastHostRequest.clear();
+				}
+				return;
+			}
+			if (!s_HostedCode.empty() && s_HostedCode != reply.Code) {
 				return;
 			}
 			s_HostSecret = reply.Secret;
@@ -1466,7 +1485,7 @@ void NetLobby::HandleServerMessage(std::string_view datagram, const sockaddr_in&
 			LeaveBecause("This host uses a different multiplayer version.");
 		} else if (reply.What == Kind::Full && answersJoin) {
 			LeaveBecause(s_PeerName + "'s game is full.");
-		} else if (reply.What == Kind::Relayed && s_Session && reply.Token == s_Session->Token && !s_Links && !s_RelayedTime) {
+		} else if (reply.What == Kind::Relayed && s_RelayRequested && s_Session && reply.Token == s_Session->Token && !s_Links && !s_RelayedTime) {
 			s_RelayedTime = now;
 			s_LastSend = {};
 			g_ConsoleMan.PrintString("Lobby: the game server relays what the two machines send each other.");
@@ -1497,7 +1516,7 @@ void NetLobby::UpdateHosting() {
 			continue;
 		}
 		if (probe && !intro.Relayed) {
-			if (!s_ForceRelay && now - intro.Time < c_PunchTime) {
+			if (!s_ForceRelay && !intro.RelayIsAsked && now - intro.Time < c_PunchTime) {
 				for (const sockaddr_in& address: {peer.Public, peer.LAN}) {
 					if (MaySendTo(address)) {
 						SendOnGameSocket("L punch", &address);
@@ -1633,7 +1652,7 @@ void NetLobby::Update() {
 				if (!IsSameAddress(sender, s_PeerAddress)) {
 					continue;
 				}
-			} else if (s_ForceRelay || IsFromServer(sender) || !s_Session ||
+			} else if (s_RelayRequested || s_ForceRelay || IsFromServer(sender) || !s_Session ||
 			           (!IsSameAddress(sender, s_Session->Public) && !IsSameAddress(sender, s_Session->LAN))) {
 				continue;
 			}
@@ -1682,15 +1701,18 @@ void NetLobby::Update() {
 				LeaveBecause("Can't connect to " + s_PeerName + ".");
 			} else if (now - s_LastSend > c_PunchInterval) {
 				s_LastSend = now;
-				std::string text = joinText();
-				for (const sockaddr_in& address: {s_Session->Public, s_Session->LAN}) {
-					if (!s_ForceRelay && MaySendTo(address)) {
-						SendOnGameSocket(text, &address);
-					}
-				}
-				// Some routers let nothing through that their own machine didn't ask for first, and with one of those at each end the server passes everything on.
-				if (s_ForceRelay || now - s_SessionTime > c_PunchTime) {
+				if (s_RelayRequested || s_ForceRelay || now - s_SessionTime > c_PunchTime) {
+					// A delayed direct answer would strand an idle relay. Its expiry
+					// would then remove this guest's confirmed session on the server.
+					s_RelayRequested = true;
 					SendToServer(s_GameSocket, NetLobbyServer::Relay(s_Session->Key), false);
+				} else {
+					const std::string text = joinText();
+					for (const sockaddr_in& address: {s_Session->Public, s_Session->LAN}) {
+						if (MaySendTo(address)) {
+							SendOnGameSocket(text, &address);
+						}
+					}
 				}
 			}
 			return;

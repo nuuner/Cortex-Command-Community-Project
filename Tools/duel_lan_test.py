@@ -583,7 +583,7 @@ def check_evidence(output):
     print(f"evidence: {len(lines)} pieces stored, " + ", ".join(f"player {p} {len(v['text'])} bytes in {v['parts']} parts" for p, v in players.items()) + "; " + evidence[1].strip())
 
 
-def start_lobby_server(output, stats_dir=None):
+def start_lobby_server(output, stats_dir=None, bind="127.0.0.1:0"):
     """Builds and starts the lobby server on a free local port, storing match stats in stats_dir if given; returns the process and its address."""
     server_dir = Path("Tools/lobby_server")
     subprocess.run(["cargo", "build", "--release"], cwd=server_dir, check=True)
@@ -591,7 +591,7 @@ def start_lobby_server(output, stats_dir=None):
     log_path = output / "lobby_server.log"
     env = dict(os.environ, STATS_DIR=str(stats_dir)) if stats_dir else None
     with log_path.open("w") as log:
-        server = subprocess.Popen([server_dir / "target/release/lobby_server", "--bind", "127.0.0.1:0"], stdout=log, stderr=subprocess.STDOUT, env=env)
+        server = subprocess.Popen([server_dir / "target/release/lobby_server", "--bind", bind], stdout=log, stderr=subprocess.STDOUT, env=env)
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline and server.poll() is None:
         first = log_path.read_text().partition("\n")
@@ -605,10 +605,10 @@ def start_lobby_server(output, stats_dir=None):
     raise RuntimeError("The lobby server didn't start: " + log_path.read_text())
 
 
-def start_delay_proxy(server_address, delay, stop, drop_once=None):
+def start_delay_proxy(server_address, delay, stop, drop_once=None, race=None):
     """Puts the lobby server `delay` seconds further away each way, until `stop` is set; returns the thread and the address to use instead.
     Each client gets an upstream socket of its own on its own IP, so the server tells clients apart, introduces and relays them as it would without the proxy.
-    What reaches an upstream socket from anywhere but the server is dropped, as by a router that lets nothing in unasked: the games reach each other at their LAN addresses."""
+    By default, drop direct traffic on upstream sockets. In the relay race test, forward the first guest's direct hellos but delay the answer until both peers ask for relay."""
     host, port = server_address.rsplit(":", 1)
     server = (host, int(port))
     front = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -618,6 +618,8 @@ def start_delay_proxy(server_address, delay, stop, drop_once=None):
     upstreams = {}
 
     def run():
+        held_reply = None
+        delayed_request = None
         due, order = [], itertools.count()  # A heap of (when, order, socket, datagram, to).
         while not stop.is_set():
             for key, _ in selector.select(min(0.1, max(0.0, due[0][0] - time.monotonic())) if due else 0.1):
@@ -628,12 +630,39 @@ def start_delay_proxy(server_address, delay, stop, drop_once=None):
                             upstreams[sender] = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                             upstreams[sender].bind((sender[0], 0))
                             selector.register(upstreams[sender], selectors.EVENT_READ, sender)
+                        if race is not None and data.startswith(b"CCO2 relay\n") and held_reply:
+                            if sender == held_reply[0] and delayed_request in (None, data):
+                                # The host now agrees to fallback. Give its earlier
+                                # reply time to arrive before either relayed notice.
+                                if "released" not in race:
+                                    delayed_request = data
+                                    source, payload, guest = held_reply
+                                    upstreams[source].sendto(payload, guest)
+                                    race.add("released")
+                                heapq.heappush(due, (time.monotonic() + 0.4, next(order), upstreams[sender], data, server))
+                                continue
+                            if sender == held_reply[2]:
+                                race.add("requested")
                         heapq.heappush(due, (time.monotonic() + delay, next(order), upstreams[sender], data, server))
                     elif sender == server:
                         if drop_once and data.startswith(tuple(drop_once)):
                             drop_once.remove(next(prefix for prefix in drop_once if data.startswith(prefix)))
                             continue
+                        if race is not None and data.startswith(b"CCO2 peer\njoiner\n"):
+                            # Both candidate addresses must pass through the proxy.
+                            fields = data.split(b"\n")
+                            fields[6] = fields[5]
+                            data = b"\n".join(fields)
                         heapq.heappush(due, (time.monotonic() + delay, next(order), front, data, key.data))
+                    elif race is not None and sender in upstreams:
+                        if data.startswith(b"L hello\n"):
+                            if "released" in race:
+                                race.add("late probe")
+                            upstreams[sender].sendto(data, key.data)
+                        elif data.startswith(b"L reply\n"):
+                            held_reply = (sender, data, key.data)
+                        elif "released" in race and sender == held_reply[2] and key.data == held_reply[0]:
+                            race.add("accepted late reply")
             while due and due[0][0] <= time.monotonic():
                 _, _, sock, data, to = heapq.heappop(due)
                 with contextlib.suppress(OSError):
@@ -986,9 +1015,11 @@ def group_script(slot, count, controls, online):
     browse = "wait 800" if online == "code" else "waitopengame"
     join = JOIN_CODE if online == "code" else JOIN
     if slot == 1:
+        restart = "waitfile RESTARTED\nwait 4500\nshot renewed\ntouch FRESH" if online == "list" else ""
         steps = HOST[:HOST.index("shot hosting")].replace("100 263", "100 83").replace("@pick", pick) + f"""
 shot hosting
 touch JOIN2
+{restart}
 waitlan occupied {occupied}
 key 41
 waitlan picking 1
@@ -1143,13 +1174,14 @@ def check_group(exe, output, count=4, chat=False, online=None):
     server = proxy = None
     stop = threading.Event()
     drop_once = set()
+    race = set()
     try:
         if online:
             server, address = start_lobby_server(output)
         if online == "relay":
             # Force independent loss of P1's first peer notice and a relay notice.
             drop_once.update((b"CCO2 peer\nhost\n", b"CCO2 relayed\n"))
-            proxy, address = start_delay_proxy(address, 0, stop, drop_once)
+            proxy, address = start_delay_proxy(address, 0, stop, drop_once, race)
         for slot in slots:
             # Give the host the display while it navigates into the scenario.
             if slot == 2:
@@ -1162,6 +1194,21 @@ def check_group(exe, output, count=4, chat=False, online=None):
                     code = lan_checks(output / "P1")["hosting"]["code"]
                     assert len(code) == 6, "Missing CCO2 invitation before mixed routes can be established"
                     check_listing(address, code, None if online == "code" else 1)
+                    if online == "list":
+                        # A restarted service has lost the host's secret. Verify
+                        # one replacement listing survives multiple refreshes.
+                        server.terminate()
+                        server.wait(timeout=10)
+                        server, address = start_lobby_server(output, bind=address)
+                        (output / "RESTARTED.flag").touch()
+                        while not (output / "FRESH.flag").exists():
+                            if time.monotonic() > deadline or processes[0].poll() is not None:
+                                raise RuntimeError("Host stopped after server restart")
+                            time.sleep(0.05)
+                        new_code = lan_checks(output / "P1")["renewed"]["code"]
+                        assert len(new_code) == 6 and new_code != code, "Host kept the lost registration"
+                        code = new_code
+                        check_listing(address, code, 1)
                     (output / "CODE.flag").write_text(code + "\n")
             run = output / f"P{slot}"
             run.mkdir()
@@ -1175,7 +1222,7 @@ def check_group(exe, output, count=4, chat=False, online=None):
             if online:
                 settings.write_text(settings.read_text().replace("SettingsMan\n", f"SettingsMan\n\tPlayerNetworkName = {GROUP_NAMES[slot - 1]}\n"))
                 env["CCCP_LOBBY_SERVER"] = address
-                env["CCCP_NET_FORCE_RELAY"] = "1" if online == "relay" or (online == "mixed" and slot == 3) else "0"
+                env["CCCP_NET_FORCE_RELAY"] = "1" if (online == "relay" and slot > 2) or (online == "mixed" and slot == 3) else "0"
             if slot == 1:
                 env["CCCP_NET_TEST_START_TIMEOUT_S"] = "4"
             if slot == 2:
@@ -1192,6 +1239,7 @@ def check_group(exe, output, count=4, chat=False, online=None):
         def barrier(flag):
             deadline = time.monotonic() + 100
             while not all((output / f"{flag}{slot}.flag").exists() for slot in slots):
+                assert not race.intersection({"accepted late reply", "late probe"}), race
                 if time.monotonic() >= deadline or any(proc.poll() is not None for proc in processes):
                     raise RuntimeError(f"Game stopped or timed out before {flag} in {output}")
                 time.sleep(0.05)
@@ -1219,6 +1267,7 @@ def check_group(exe, output, count=4, chat=False, online=None):
             assert cancelled["phase"] == "cancelled" and cancelled["ready_mask"] == "0" and cancelled["tick"] == "0", cancelled
             assert cancelled["slot"] == str(slot) and cancelled["teams"] == teams, cancelled
         if proxy:
+            assert race == {"requested", "released"}, race
             assert not drop_once, drop_once
             # The frozen roster still needs an acknowledgement when its public
             # listing was already full. P1 must retry with a fresh revision.
