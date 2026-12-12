@@ -1,13 +1,11 @@
 A test build of two-player games over a LAN or the internet for the Cortex Command Community Project. Tested with Duel and Brain vs Brain. Expect bugs.
 
-## New in alpha 21
+## New in alpha 22
 
-- Restart a match for both players: press Esc, then F9, then Enter. You both go back to the lobby and the match starts again by itself.
-- Chat lines have a dark background, and a message from the other player plays a sound. To change the sound, replace `Data/Base.rte/Sounds/GUIs/ChatMessage.flac`.
-- When the game waits for the other player, the line at the bottom left says why: "connection unstable" or "NAME's PC can't keep up".
-- When a player leaves or the connection drops, the game shows why for 2 seconds before going back to the lobby.
+- Fewer desyncs with mods whose scripts place things above an actor's head, such as The Imporian Armada's syringe.
+- When a desync changed a team's gold, the game repairs it in one go instead of desyncing again a few seconds later.
 
-Alpha 21 only plays against alpha 21.
+Alpha 22 only plays against alpha 22.
 
 ## Install
 
@@ -56,6 +54,7 @@ Each of you plays with your own Player 1 controls. The Controls button switches 
 
 ## Earlier alphas
 
+- Alpha 21: restart a match for both players (Esc, F9, Enter), chat background and sound, the reason the game waits, and the reason a match ended.
 - Alpha 20: Fog of War no longer covers your own bunker on wrapping maps, fewer desyncs with AI, the lobby names a mod whose copy differs, and buy menu fixes.
 - Alpha 19: the other player waits in your game while you pick another activity or map, big maps run faster, and desyncs send the game's state to the server.
 - Alpha 18: Cyrillic chat, your own build area always visible in Brain vs Brain, and match numbers and your IP sent to the server.

@@ -95,6 +95,7 @@ std::string NetLockstep::s_LastGameEnding;
 long long NetLockstep::s_ForcedResyncUpdate = -1;
 long long NetLockstep::s_ForcedDesyncUpdate = -1;
 long long NetLockstep::s_ForcedFogDesyncUpdate = -1;
+long long NetLockstep::s_ForcedGoldDesyncUpdate = -1;
 std::string NetLockstep::s_Attack;
 bool NetLockstep::s_StatsDisabled = false;
 
@@ -406,6 +407,17 @@ namespace {
 				forEachTileOf({fog});
 			}
 		}
+	}
+
+	/// Gets a hash of every team's gold. Gold is the Activity's, so recreating objects doesn't set it, and gold that differs means the Activity itself went its own way.
+	uint64_t GetGoldHash() {
+		StateHasher hasher;
+		if (const Activity* activity = g_ActivityMan.GetActivity()) {
+			for (int team = Activity::TeamOne; team < Activity::MaxTeamCount; ++team) {
+				hasher.Add(activity->GetTeamFunds(team));
+			}
+		}
+		return hasher.GetHash();
 	}
 
 	/// Gets a hash of each tile of the terrain and of the fog.
@@ -748,7 +760,12 @@ namespace {
 	void DumpSyncTexts(const std::vector<int64_t>& uniqueIDs) {
 		// A big desync could differ in thousands of objects, which would swell the log.
 		for (const MovableObject* movableObject: g_MovableMan.FindObjects(uniqueIDs, 10)) {
-			s_DetailLog << "Lockstep text of " << movableObject->GetUniqueID() << ":\n" << g_MovableMan.GetSyncText(movableObject) << "\nLockstep end of text.\n";
+			std::string text = g_MovableMan.GetSyncText(movableObject);
+			// A loose MOPixel's copy is binary, starting with the '!' that GetSyncText marks it with, which would make the log unreadable as text, so it gets a line in its place.
+			if (text.starts_with('!')) {
+				text = std::format("MOPixel\n\tCopyOf = loose MOPixel at {} {}, vel {} {}, age {}", movableObject->GetPos().m_X, movableObject->GetPos().m_Y, movableObject->GetVel().m_X, movableObject->GetVel().m_Y, movableObject->GetAge());
+			}
+			s_DetailLog << "Lockstep text of " << movableObject->GetUniqueID() << ":\n" << text << "\nLockstep end of text.\n";
 		}
 		s_DetailLog.flush();
 	}
@@ -1700,6 +1717,14 @@ void NetLockstep::BeginSimUpdate() {
 					actor->SetHealth(actor->GetHealth() - 1.0F);
 				}
 			}
+		}
+	}
+	if (s_Epoch == 0 && s_SimUpdate == s_ForcedGoldDesyncUpdate) {
+		s_ForcedGoldDesyncUpdate = -1;
+		// Gold isn't in the state hash, so a random number used up is what gets the difference found.
+		RandomNum();
+		if (Activity* activity = g_ActivityMan.GetActivity()) {
+			activity->ChangeTeamFunds(1.0F, Activity::TeamOne);
 		}
 	}
 	if (s_Epoch == 0 && s_SimUpdate == s_ForcedFogDesyncUpdate) {
@@ -3321,6 +3346,7 @@ namespace {
 		for (uint64_t tileHash: tileHashes) {
 			AppendValue(digestBlob, tileHash);
 		}
+		AppendValue(digestBlob, GetGoldHash());
 		tileCount = tileHashes.size();
 		return digestBlob;
 	}
@@ -3672,8 +3698,14 @@ bool NetLockstep::UseReceivedBlob() {
 				readable = readable && TakeValue(blob, hostTileHash);
 				wanted.push_back(hostTileHash != ownTileHash);
 			}
+			uint64_t hostGoldHash = 0;
 			// Fog that only one machine has would put the tiles after it out of step, so both have to have as many.
-			readable = readable && blob.empty();
+			readable = readable && TakeValue(blob, hostGoldHash) && blob.empty();
+			// Recreating objects leaves the Activity as it is, so it would only desync again, as Wave Defense did in alpha 21.
+			if (readable && hostGoldHash != GetGoldHash()) {
+				s_Log << "Lockstep: the gold differs from the host's, which recreating objects doesn't set." << std::endl;
+				readable = false;
+			}
 			wanted.insert(wanted.end(), wantedObjects.begin(), wantedObjects.end());
 		}
 		s_ReceivedBlob.clear();

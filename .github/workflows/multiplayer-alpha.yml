@@ -12,6 +12,7 @@ jobs:
     uses: ./.github/workflows/meson.yml
     with:
       upload_artefacts: true
+      skip_macos_x86: true
 
   build-msbuild:
     name: Windows Build

@@ -15,6 +15,7 @@ Run this from the game's working directory. For example:
     python Tools/lockstep_test.py --players 4 --teams 1 1 2 2 --activity GAScripted "Brain vs Brain" "Fredeleig Bunkers" --drop 2 300 --updates 900
     python Tools/lockstep_test.py --players 2 --force-desync 301 --desync-slots 2
     python Tools/lockstep_test.py --players 4 --activity GAScripted "Skirmish Defense" "Ketanot Hills" --force-desync 301 --desync-slots 2 4 --loss 3
+    python Tools/lockstep_test.py --players 4 --teams 1 2 3 4 --activity GAScripted "Skirmish Defense" "Ketanot Hills" --force-gold-desync 301 --desync-slots 3 --updates 900
     python Tools/lockstep_test.py --players 3 --activity GAScripted "Skirmish Defense" "Ketanot Hills" --fog --force-fog-desync 301 --desync-slots 3
     python Tools/lockstep_test.py --players 3 --activity GAScripted "Skirmish Defense" "Ketanot Hills" --force-desync 301 --fail-correction
     python Tools/lockstep_test.py --players 3 --activity GAScripted "Skirmish Defense" "Ketanot Hills" --force-resync 302 --fail-host-verification
@@ -195,7 +196,7 @@ def check_drop(options, logs, traces, stopped):
     print(f"Departures {removed}, survivors {sorted(survivors)} through update {tick}.")
 
 
-def check_recovery(options, logs, traces, stopped):
+def check_recovery(options, logs, records, stopped):
     """Compare before the injected fault and from the verified boundary through the final full state."""
     expected = set(dict(options.drop))
     if options.drop_during_rebuild:
@@ -211,21 +212,21 @@ def check_recovery(options, logs, traces, stopped):
     result = resumed.findall(logs[0])
     assert len(result) == 1, f"Expected one successful group recovery, got {result}"
     epoch, boundary, digest = result[0]
-    rebuild = bool(options.force_resync or options.fail_correction)
+    rebuild = bool(options.force_resync or options.force_gold_desync or options.fail_correction)
     assert int(epoch) == int(rebuild), f"Unexpected epoch {epoch}"
     if not options.force_resync:
         divergent = {int(p) for p in re.findall(r"Lockstep mismatch: P(\d)", logs[0])}
         assert divergent == set(options.desync_slots), f"Unexpected divergent guests {divergent}"
-    fault = options.force_desync or options.force_fog_desync or options.force_resync
+    fault = options.force_desync or options.force_fog_desync or options.force_gold_desync or options.force_resync
     assert int(boundary) >= fault
 
     def before(trace):
         return [line for line in trace if int(line.split()[0]) < fault]
 
-    prefix = before(traces[0])
+    prefix = before(records[0])
     assert prefix
-    survivors = []
-    for slot, (log, trace) in enumerate(zip(logs, traces), 1):
+    traces = []
+    for slot, (log, trace) in enumerate(zip(logs, records), 1):
         if slot in stopped:
             continue
         assert before(trace) == prefix, f"P{slot} diverged before fault"
@@ -243,7 +244,10 @@ def check_recovery(options, logs, traces, stopped):
                 ticks = [int(t) for _, t, player in received if int(player) == sender and int(t) <= last]
                 expected_ticks = [] if sender in stopped else list(range(int(boundary), last + 1))
                 assert ticks == expected_ticks, f"Wrong replay for P{sender} at P{slot}"
-        if not options.force_resync and slot > 1:
+        if options.force_gold_desync:
+            assert "Lockstep received correction" not in log, "Gold differences must skip object correction"
+            assert ("the gold differs from the host's" in log) == (slot in options.desync_slots)
+        elif not options.force_resync and slot > 1:
             assert ("Lockstep received correction" in log) == (slot in options.desync_slots)
         if options.force_fog_desync and slot in options.desync_slots:
             assert re.search(r"copied [1-9]\d* tiles", log)
@@ -253,9 +257,12 @@ def check_recovery(options, logs, traces, stopped):
         assert len(markers) == 1 and trace[markers[0]].startswith(boundary + " ")
         after = trace[markers[0]:]
         assert any(" Activity updated - " in line and int(line.split()[0]) > int(boundary) for line in after)
-        survivors.append(after)
-    print(f"Verified epoch {epoch} at update {boundary}, hash {digest}, {len(survivors)} survivors.")
-    return survivors
+        traces.append(after)
+    if options.force_gold_desync:
+        assert logs[0].count("Lockstep: rebuilding games from this one") == 1
+        assert all(post and post == traces[0] for post in traces)
+    print(f"Verified epoch {epoch} at update {boundary}, hash {digest}, {len(traces)} survivors.")
+    return traces
 
 
 def stop_process(process):
@@ -288,6 +295,7 @@ def main():
     parser.add_argument("--force-desync", type=int, metavar="UPDATE", help="have the joiner throw its simulation off at this sim update, for the two to find out and recover from")
     parser.add_argument("--desync-slots", nargs="+", type=int, metavar="SLOT", help="guests to disturb (default: P2)")
     parser.add_argument("--force-fog-desync", type=int, metavar="UPDATE", help="change only P2's team's fog on the selected guests")
+    parser.add_argument("--force-gold-desync", type=int, metavar="UPDATE", help="change a team's gold on the selected guests to force a shared rebuild")
     parser.add_argument("--drop-during-rebuild", type=int, metavar="SLOT", help="kill this guest while receiving the host snapshot")
     parser.add_argument("--fail-rebuild", type=int, metavar="SLOT", help="keep one guest from verifying the snapshot through the retry limit")
     parser.add_argument("--malformed-reply", action="store_true", help="send a truncated recovery reply from the --fail-rebuild guest")
@@ -315,7 +323,7 @@ def main():
         options.input_seeds = [slot + 1 for slot in range(options.players)]
     if len(options.teams) != options.players or len(options.input_seeds) != options.players:
         parser.error("give one team and one input seed per player")
-    recovery = bool(options.force_resync or options.force_desync or options.force_fog_desync)
+    recovery = bool(options.force_resync or options.force_desync or options.force_fog_desync or options.force_gold_desync)
     if options.malformed_reply and not options.fail_rebuild:
         parser.error("--malformed-reply requires --fail-rebuild SLOT")
     if options.fail_rebuild is not None and (not options.force_resync or not 1 < options.fail_rebuild <= options.players):
@@ -330,7 +338,7 @@ def main():
         parser.error("choose active guests")
     if options.fail_correction and not (options.force_desync or options.force_fog_desync):
         parser.error("--fail-correction requires an object or fog fault")
-    if options.drop_during_rebuild and not (options.force_resync or options.fail_correction):
+    if options.drop_during_rebuild and not (options.force_resync or options.force_gold_desync or options.fail_correction):
         parser.error("--drop-during-rebuild requires a rebuild")
     if options.force_fog_desync:
         options.fog = True
@@ -401,6 +409,8 @@ def main():
                 args += ["-net-force-fog-desync", str(options.force_fog_desync)]
             if options.force_desync and slot in options.desync_slots:
                 args += ["-net-force-desync", str(options.force_desync)]
+            if options.force_gold_desync and slot in options.desync_slots:
+                args += ["-net-force-gold-desync", str(options.force_gold_desync)]
             if options.fog:
                 args.append("-fog-of-war")
             if not options.windowed:
@@ -538,6 +548,10 @@ def main():
                 failed = True
             elif options.real_time or options.windowed:
                 print("\n".join(report_lines(name, last_game, options.spike)))
+            if options.force_gold_desync and not explicit_roster and name == "joiner":
+                if "the gold differs from the host's" not in last_game or last_game.count("rebuilt this game from the host's") != 1:
+                    print("The joiner wasn't rebuilt exactly once after its gold was made to differ.")
+                    failed = True
             if "was too long to send" in last_game:
                 print(f"The {name} had a message that was too long to send.")
                 failed = True
@@ -605,7 +619,7 @@ def main():
             if not recovery:
                 print("They stopped matching without being made to.")
                 failed = True
-            elif options.force_desync and max(corrections) > 1:
+            elif (options.force_desync or options.force_gold_desync) and max(corrections) > 1:
                 print("The joiner had to be corrected again after the forced desync.")
                 failed = True
             records = [trace[max(i for i, line in enumerate(trace) if "Lockstep correction" in line):] if count else trace

@@ -131,6 +131,19 @@ def agreement(text):
     return out
 
 
+def object_notes(text):
+    """What the evidence says about the objects that differed: each one whose text the joiner wrote out, as its class and preset, and the repair's list of recreated ones."""
+    notes, rows = [], text.splitlines()
+    for i, ln in enumerate(rows):
+        if ln.startswith("Lockstep text of ") and i + 2 < len(rows):
+            # Alpha 21 and before wrote a loose MOPixel's copy as binary.
+            what = "%s %s" % (rows[i + 1].strip(), rows[i + 2].strip().removeprefix("CopyOf = ")) if not rows[i + 1].startswith("!") else "loose MOPixel (binary copy)"
+            notes.append("object %s %s" % (ln[17:].rstrip(":"), what))
+        elif "had these objects differently" in ln or "objects from the host's, removed" in ln:
+            notes.append(ln.removeprefix("Lockstep: ")[:300])
+    return notes
+
+
 def report_desyncs(lines, out_dir=None):
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
@@ -153,15 +166,20 @@ def report_desyncs(lines, out_dir=None):
         used = next((a for a in agreed.values() if a), {})  # player 1's agreed block, else player 2's
         out.append("global scripts: " + ", ".join(k[14:] for k in used if k.startswith("global script ")))
         out.append("mods: " + ", ".join(k[4:] for k in used if k.startswith("mod ") and k != "mod loading order"))
+        # Which alpha and systems played tells a logic bug from math that differs between systems.
+        builds = {v["text"].partition("\n")[0].removeprefix("=== Lockstep: ").partition(" The times")[0] for v in ps.values() if v["text"].startswith("=== Lockstep:")}
+        out.append("build: %s; multiplayer version %s" % (" / ".join(sorted(builds)) or "unknown", used.get("multiplayer version", "unknown")))
         if len(ps) == 2:
             a, b = agreed[1], agreed[2]
             out += ["differs: %s: %s / %s" % (k, a.get(k, "-"), b.get(k, "-")) for k in a.keys() | b.keys() if a.get(k) != b.get(k)]
             # compare finds the game by its "=== Lockstep:" line, which only piece 1 carries.
             head = lambda s: s if any(ln.startswith("=== Lockstep:") for ln in s.splitlines()) else "=== Lockstep: (the first piece is missing)\n" + s
             out += compare(head(ps[1]["text"]), head(ps[2]["text"]))
+            out += ["  player %d: %s" % (p, note) for p in (1, 2) for note in object_notes(ps[p]["text"])]
         else:
             p, v = next(iter(ps.items()))
             out += [ln for ln in v["text"].splitlines() if "DESYNC!" in ln]
+            out += ["  player %d: %s" % (p, note) for note in object_notes(v["text"])]
             out.append("player %d's evidence is missing, so nothing to compare." % (3 - p))
     return "\n".join(out) if out else "No desync evidence."
 

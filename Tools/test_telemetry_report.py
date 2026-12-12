@@ -92,7 +92,7 @@ import zlib
 
 def evidence(player):
     host = player == 1
-    agreed = ["game version\t7.0.0", "mod Base.rte\tversion 1", "mod Foo.rte\tversion 2", "global script Bar.lua\ton", "mod loading order\tBase.rte Foo.rte"]
+    agreed = ["game version\t7.0.0", "multiplayer version\t20", "mod Base.rte\tversion 1", "mod Foo.rte\tversion 2", "global script Bar.lua\ton", "mod loading order\tBase.rte Foo.rte"]
     if host:
         agreed.insert(1, "global script Foo.lua\ton")
     inp = "Lockstep input: player %d on device 1, got 4 key, 0 mouse move and 0 mouse button events, aim 0.00 0.00."
@@ -108,6 +108,11 @@ def evidence(player):
     lines += ["Lockstep checkpoint at update 299: %s %016x" % kv for kv in zip(labels, values)]
     lines += ["Lockstep dump at update 331: 1 actors.",
               "Lockstep actor: 12 AHuman 'Soldier Light' pos 1 2 [3f800000 40000000] vel 0 0 [00000000 00000000] rot 0 [00000000] angvel 0 [00000000] flipped false team 0 status 0 health %d [42c60000] aim 0.5 [3f000000] ai 1" % (99 if host else 100)]
+    if not host:
+        # The joiner writes out the objects that differ, and older builds wrote a loose MOPixel as binary.
+        lines += ["Lockstep text of 77:", "MOSParticle", "\tCopyOf = Foo.rte/Heal Effect", "Lockstep end of text.",
+                  "Lockstep text of 78:", "!\x01\x02ab", "Lockstep end of text.",
+                  "Lockstep: recreated 2 objects from the host's, removed 1 and copied 0 tiles of terrain and fog at update 300: recreated MOSParticle Heal Effect."]
     return "\n".join(lines) + "\n"
 
 
@@ -135,7 +140,10 @@ od = tempfile.mkdtemp()
 rep = t.report_desyncs(both + both[::-1], od)
 print(rep)
 for s in ("Duel", "Highlands Bunkers", "DESYNC by update", "objects DIFFERENT", "First difference at update", "step 'MOs travelled'",
-          "differs: global script Foo.lua: on / -", "mods: Base.rte, Foo.rte", "global scripts: Foo.lua, Bar.lua"):
+          "differs: global script Foo.lua: on / -", "mods: Base.rte, Foo.rte", "global scripts: Foo.lua, Bar.lua",
+          "build: game 7.0.0, built Dec  4 2026 15:58:28, on Windows 64-bit.; multiplayer version 20",
+          "player 2: object 77 MOSParticle Foo.rte/Heal Effect", "player 2: object 78 loose MOPixel (binary copy)",
+          "player 2: recreated 2 objects from the host's, removed 1 and copied 0 tiles"):
     assert s in rep, s
 assert open(os.path.join(od, "a-1-player1.txt")).read() == h and open(os.path.join(od, "a-1-player2.txt")).read() == j
 
@@ -159,6 +167,9 @@ nofirst = t.report_desyncs(pieces(h, 1) + pieces(j, 2, drop=(1,)))
 assert "player 2: missing pieces 1" in nofirst and "DESYNC by update" in nofirst, nofirst
 solo = t.report_desyncs(pieces(h, 1))
 assert "DESYNC! The machines stopped matching by update 300" in solo and "player 2's evidence is missing" in solo, solo
+# with only the joiner's evidence, the objects it wrote out still show
+solo2 = t.report_desyncs(pieces(j, 2))
+assert "player 2: object 77 MOSParticle Foo.rte/Heal Effect" in solo2 and "player 1's evidence is missing" in solo2, solo2
 
 nohead = pieces(h.replace("What both machines agreed on:", "x"), 1) + pieces(j, 2)
 nr = t.report_desyncs(nohead)

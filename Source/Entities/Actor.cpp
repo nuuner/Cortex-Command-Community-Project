@@ -9,6 +9,7 @@
 #include "ACraft.h"
 #include "AtomGroup.h"
 #include "Controller.h"
+#include "InputRecorder.h"
 #include "RTETools.h"
 #include "SceneMan.h"
 #include "HeldDevice.h"
@@ -1336,6 +1337,12 @@ void Actor::FullUpdate() {
 	PreControllerUpdate();
 	m_Controller.Update();
 	Update();
+}
+
+Vector Actor::GetAboveHUDPos() const {
+	// The HUD stack grows as this machine draws the HUD, which a simulation that has to play out the same elsewhere can't go by. Scripts place things at it, as Imporian Armada's syringe does its heal effect, so there it is the stack before any of the HUD is drawn.
+	int hudStack = InputRecorder::IsActive() ? static_cast<int>(-m_CharHeight / 2) : m_HUDStack;
+	return m_Pos + Vector(0, static_cast<float>(hudStack + 6));
 }
 
 void Actor::DrawHUD(BITMAP* pTargetBitmap, const Vector& targetPos, int whichScreen, bool playerControlled) {
