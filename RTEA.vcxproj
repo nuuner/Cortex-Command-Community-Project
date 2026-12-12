@@ -832,6 +832,7 @@
     <ClInclude Include="Source\System\NetMatch.h" />
     <ClInclude Include="Source\System\NetMesh.h" />
     <ClInclude Include="Source\System\NetRecovery.h" />
+    <ClInclude Include="Source\System\NetBoundary.h" />
     <ClInclude Include="Source\System\NetFrames.h" />
     <ClInclude Include="Source\System\NetLinks.h" />
     <ClInclude Include="Source\System\NetRoutes.h" />
@@ -1397,6 +1398,7 @@
     <ClCompile Include="Source\System\NetMatch.cpp" />
     <ClCompile Include="Source\System\NetMesh.cpp" />
     <ClCompile Include="Source\System\NetRecovery.cpp" />
+    <ClCompile Include="Source\System\NetBoundary.cpp" />
     <ClCompile Include="Source\System\NetFrames.cpp" />
     <ClCompile Include="Source\System\NetLinks.cpp" />
     <ClCompile Include="Source\System\NetRoutes.cpp" />

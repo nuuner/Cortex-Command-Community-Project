@@ -16,6 +16,12 @@ namespace {
 	using Clock = NetLinks::Clock;
 	constexpr Tick c_Window = 120;
 
+	// Control links supply the match, epoch and sender. The last byte identifies
+	// a roster or the original input slot. Records may contain embedded zeros.
+	std::string StopMessage(std::string_view kind, uint64_t revision, Tick tick, int value = 0) {
+		return std::format("sync {} {:016x}{:016x}{}", kind, revision, tick, static_cast<char>(value));
+	}
+
 	uint64_t RandomID() {
 		std::random_device device;
 		return std::uniform_int_distribution<uint64_t>(1)(device);
@@ -186,6 +192,7 @@ void NetMatch::Submit(Tick inputTick, const Lines& lines, Tick update, uint64_t 
 	}
 	m_Update = update;
 	m_Hashes[m_Local][update] = {hash, m_LastDigest};
+	m_States[m_Local] = hash;
 	m_Slow[m_Local] = slow;
 	Broadcast(std::format("hash {:016x} {:016x}{}{:016x}", update, hash, slow ? '1' : '0', m_LastDigest));
 	SubmitLines(inputTick, lines);
@@ -227,14 +234,321 @@ void NetMatch::SubmitLines(Tick inputTick, const Lines& lines) {
 	}
 }
 
+void NetMatch::BeginStop(uint64_t revision, Mask survivors) {
+	m_Stop.Begin(revision, survivors);
+	m_Stop.Report(m_Local, revision, Next());
+	m_Boundary = 0;
+	m_Arrivals = 0;
+	m_Gaps = {};
+	m_Requests = {};
+	if (!m_Local) {
+		Broadcast(StopMessage("stop", revision, 0, survivors));
+	} else {
+		// Old-roster records now come only from the survivors, via P1.
+		for (int peer = 1; peer < 4; ++peer) {
+			if ((m_InputPeers & ~survivors) & (1 << peer)) {
+				m_Mesh->Remove(peer);
+				m_Links.Unbind(peer);
+				m_Outgoing[peer].clear();
+			}
+		}
+		m_InputPeers &= survivors;
+		Broadcast(StopMessage("report", revision, Next()));
+	}
+	m_LastProgress = Clock::now();
+}
+
+void NetMatch::AdvanceStop() {
+	if (!m_Stop.Survivors()) {
+		return;
+	}
+	if (!m_Local && !m_Boundary && m_Stop.Target()) {
+		m_Boundary = *m_Stop.Target();
+		Broadcast(StopMessage("target", m_Stop.Revision(), m_Boundary));
+	}
+	if (!m_Boundary || Next() != m_Boundary || m_Update != m_Boundary) {
+		return;
+	}
+	// The ordered hash stream carries the state before this tick and the
+	// previous frame digest. Arrival alone cannot bypass either comparison.
+	if (!m_Stop.Arrived(m_Local) && (!m_ControlPeers || m_Compared[m_Local] == m_Boundary)) {
+		m_Stop.Arrive(m_Local, m_Boundary, m_States[m_Local]);
+		if (m_Local) {
+			Broadcast(StopMessage("arrive", m_Stop.Revision(), m_Boundary));
+		}
+	}
+	if (m_Local) {
+		return;
+	}
+	for (int slot = 1; slot < 4; ++slot) {
+		if ((m_Arrivals & (1 << slot)) && m_Compared[slot] == m_Boundary) {
+			m_Stop.Arrive(slot, m_Boundary, m_States[slot]);
+		}
+	}
+	if (m_Stop.Complete() && !m_Recovering) {
+		if (m_NeedRecovery || m_Stop.Divergent()) {
+			m_Recovering = true;
+			Broadcast(StopMessage("recover", m_Stop.Revision(), m_Boundary));
+		} else {
+			ReleaseStop();
+		}
+	}
+}
+
+void NetMatch::ReleaseStop() {
+	const auto survivors = m_Stop.Survivors();
+	if (!m_Stop.Release(m_Stop.Revision(), m_Boundary, survivors)) {
+		m_Error = "Incomplete stop agreement.";
+		return;
+	}
+	const Mask removed = m_Frames.Active() & ~survivors;
+	auto message = StopMessage("release", m_Stop.Revision(), m_Boundary, survivors);
+	message.push_back(static_cast<char>(removed));
+	for (int slot = 1; slot < 4; ++slot) {
+		if (removed & (1 << slot)) {
+			message.push_back(static_cast<char>(m_Reasons[slot].size()));
+			message += m_Reasons[slot];
+			m_Frames.Remove(slot, m_Reasons[slot]);
+		}
+	}
+	if (!m_Local) {
+		Broadcast(message);
+	}
+	m_Minimum = m_Boundary;
+	m_GapTick = 0;
+	if (!m_Recovering) {
+		m_Boundary = 0;
+	}
+	m_Gaps = {};
+	m_Requests = {};
+	m_LastProgress = Clock::now();
+}
+
+bool NetMatch::BoundaryControl(int slot, std::string_view kind, std::string_view data) {
+	uint64_t revision, number;
+	if (data.size() < 33 || !ReadHex(data.substr(0, 16), revision) || !ReadHex(data.substr(16, 16), number) ||
+	    number > static_cast<uint64_t>(Next() + c_Window)) {
+		return false;
+	}
+	const Tick tick = static_cast<Tick>(number);
+	const auto value = static_cast<uint8_t>(data[32]);
+	data.remove_prefix(33);
+	if (revision < m_Stop.Revision()) {
+		return true;
+	}
+	if (m_Local && kind == "stop" && !tick && data.empty()) {
+		if (revision == m_Stop.Revision()) {
+			return true;
+		}
+		if (!(value & 1) || !(value & (1 << m_Local)) || (value & ~(m_InputPeers | (1 << m_Local)))) {
+			return false;
+		}
+		BeginStop(revision, value);
+		return true;
+	}
+	if (revision != m_Stop.Revision() || !tick) {
+		return false;
+	}
+	if (m_Local && kind == "minimum" && data.empty()) {
+		if (tick > Next()) {
+			return false;
+		}
+		m_Minimum = std::max(m_Minimum, tick);
+		return true;
+	}
+	if (kind == "gap" || kind == "ask" || kind == "copy" || kind == "repair") {
+		return RepairControl(slot, kind, tick, value, data);
+	}
+	if (!m_Stop.Survivors()) {
+		return kind == "release" || kind == "target" || kind == "report" || kind == "arrive";
+	}
+	if (!m_Local && kind == "report" && data.empty()) {
+		return m_Stop.Report(slot, revision, tick);
+	}
+	if (m_Local && kind == "target" && data.empty() && m_Stop.SetTarget(tick)) {
+		m_Boundary = tick;
+		return true;
+	}
+	if (tick != m_Boundary) {
+		return false;
+	}
+	if (!m_Local && kind == "arrive" && data.empty() && m_Stop.Reported(slot)) {
+		m_Arrivals |= 1 << slot;
+		return true;
+	}
+	if (!m_Local || !m_Stop.Arrived(m_Local)) {
+		return false;
+	}
+	if (kind == "recover" && data.empty()) {
+		m_Recovering = true;
+		return true;
+	}
+	if (kind != "release" || value != m_Stop.Survivors() || data.empty() || (m_Recovering && !m_Resuming)) {
+		return false;
+	}
+	const auto removed = static_cast<Mask>(data.front());
+	data.remove_prefix(1);
+	if (removed != (m_Frames.Active() & ~value)) {
+		return false;
+	}
+	for (int guest = 1; guest < 4; ++guest) {
+		if (removed & (1 << guest)) {
+			if (data.empty() || data.front() <= 0 || data.front() > 80 || data.size() <= static_cast<size_t>(data.front())) {
+				return false;
+			}
+			m_Reasons[guest] = data.substr(1, data.front());
+			data.remove_prefix(1 + data.front());
+		}
+	}
+	if (!data.empty()) {
+		return false;
+	}
+	ReleaseStop();
+	m_Released = m_Recovering;
+	return true;
+}
+
+bool NetMatch::RepairControl(int slot, std::string_view kind, Tick tick, int origin, std::string_view data) {
+	// Concurrent repairs can cross the release. A late copy for a removed
+	// seat must still agree exactly with its retained old-roster frame.
+	const bool known = m_Frames.Has(origin, tick);
+	if (origin >= 4 || (!known && !(m_Frames.Active() & (1 << origin))) || Next() - tick > c_Window ||
+	    (m_Stop.Survivors() && (!m_Boundary || tick >= m_Boundary))) {
+		return false;
+	}
+	if (!m_Local && kind == "gap" && data.empty()) {
+		// Reports follow the requester's pre-tick hash on the same link.
+		const auto& hashes = m_Hashes[slot];
+		if (origin == slot || tick != (hashes.empty() ? m_Compared[slot] : hashes.rbegin()->first)) {
+			return false;
+		}
+		auto& gap = m_Gaps[slot];
+		if (tick > gap.tick || (tick == gap.tick && gap.origin != origin)) {
+			gap = {tick, origin};
+		}
+		return true;
+	}
+	int requester = m_Local;
+	if (kind == "ask" || kind == "copy") {
+		if (data.empty() || static_cast<uint8_t>(data.front()) >= 4) {
+			return false;
+		}
+		requester = static_cast<uint8_t>(data.front());
+		data.remove_prefix(1);
+	}
+	if (m_Local && kind == "ask" && data.empty()) {
+		if (m_Stop.Survivors() ? !m_Frames.Applied(tick) : origin != m_Local) {
+			return false;
+		}
+		m_Requests[requester] = {tick, origin};
+		return true;
+	}
+	if (kind != (m_Local ? "repair" : "copy")) {
+		return false;
+	}
+	const auto& gap = m_Gaps[requester];
+	if (data.empty() || (!known && (gap.tick != tick || gap.origin != origin || (!m_Local && slot != gap.donor)))) {
+		return false;
+	}
+	Tick accepted;
+	if (!m_Frames.Accept({origin, std::string(data)}, &accepted) || accepted != tick) {
+		return false;
+	}
+	if (!known) {
+		if (m_Log) {
+			m_Log(tick, origin);
+		}
+		m_LastProgress = Clock::now();
+	}
+	return true;
+}
+
+void NetMatch::Repair() {
+	const bool catchingUp = m_Stop.Survivors();
+	const auto revision = m_Stop.Revision();
+	auto& local = m_Gaps[m_Local];
+	if (local.tick && m_Frames.Has(local.origin, local.tick)) {
+		local = {};
+	}
+	const auto now = Clock::now();
+	if (m_GapTick != Next()) {
+		m_GapTick = Next();
+		m_GapSince = now;
+	}
+	// Give NetLinks a chance to retry the sequence over an alternate path
+	// first. During catch-up a departed sender cannot retry.
+	if (!m_Finishing && !local.tick && (!catchingUp || Next() < m_Boundary) && (catchingUp || now - m_GapSince >= std::chrono::milliseconds(250))) {
+		for (int origin = 0; origin < 4; ++origin) {
+			if (origin != m_Local && (m_Frames.Active() & (1 << origin)) && !m_Frames.Has(origin, Next())) {
+				local = {Next(), origin};
+				if (m_Local) {
+					Broadcast(StopMessage("gap", revision, Next(), origin));
+				}
+				break;
+			}
+		}
+	}
+	for (int slot = 0; slot < 4; ++slot) {
+		if (m_Local) {
+			// A live origin may still be sampling. Answer only once it owns
+			// the immutable record, never with a speculative empty completion.
+			auto& request = m_Requests[slot];
+			if (request.tick && m_Outgoing[0].size() < c_Window && m_Frames.Has(request.origin, request.tick)) {
+				Broadcast(StopMessage("copy", revision, request.tick, request.origin) + static_cast<char>(slot) + m_Frames.Record(request.origin, request.tick));
+				request = {};
+			}
+			continue;
+		}
+		auto& gap = m_Gaps[slot];
+		if (!gap.tick) {
+			continue;
+		}
+		if (m_Frames.Has(gap.origin, gap.tick)) {
+			if (slot && m_Outgoing[slot].size() >= c_Window) {
+				continue;
+			}
+			if (slot) {
+				m_Outgoing[slot].emplace_back(Channel::Control, StopMessage("repair", revision, gap.tick, gap.origin) + m_Frames.Record(gap.origin, gap.tick));
+			}
+			gap = {};
+		} else if (gap.donor < 0 && gap.origin) {
+			int donor = gap.origin;
+			if (catchingUp) {
+				for (donor = 1; donor < 4 && m_Stop.Reported(donor) <= gap.tick; ++donor) {}
+				if (donor == 4) {
+					m_Error = std::format("No survivor retained the input for P{} at tick {}.", gap.origin + 1, gap.tick);
+					return;
+				}
+			}
+			if (m_Outgoing[donor].size() >= c_Window) {
+				continue;
+			}
+			gap.donor = donor;
+			m_Outgoing[donor].emplace_back(Channel::Control, StopMessage("ask", revision, gap.tick, gap.origin) + static_cast<char>(slot));
+		}
+	}
+}
+
 void NetMatch::Freeze() {
-	if (!m_Local && !m_Boundary) {
+	if (!m_Local && m_Mesh) {
+		m_NeedRecovery = true;
+		if (!m_Stop.Survivors()) {
+			BeginStop(m_Stop.Revision() + 1, m_ControlPeers | 1);
+		}
+	} else if (!m_Local && !m_Boundary) {
 		m_Boundary = m_Frames.Next();
 		Broadcast(std::format("freeze {:016x}", m_Boundary));
 	}
 }
 
+bool NetMatch::AtLeadLimit() const {
+	return m_Mesh && !m_Stop.Survivors() && m_Frames.Next() - m_Minimum >= 60;
+}
+
 bool NetMatch::AtBoundary() const {
+	if (m_Mesh) {
+		return m_Recovering;
+	}
 	// Every submitted hash at this tick precedes the correction. Drain even
 	// those of the matching guests before determining the final mismatch mask.
 	return m_Boundary && m_Update == m_Boundary && m_Ready.empty() &&
@@ -281,7 +595,12 @@ void NetMatch::Resume(uint64_t match, int epoch, const std::map<Tick, Lines>& pe
 			SubmitLines(tick, lines);
 		}
 	}
-	if (!m_Local) {
+	if (!m_Local && m_Mesh) {
+		// NetLinks recognizes this first message in the new scope. The numbered
+		// roster release follows it before any guest resumes simulation.
+		Broadcast("resume");
+		ReleaseStop();
+	} else if (!m_Local) {
 		Broadcast("resume");
 		for (int slot = 1; slot < 4; ++slot) {
 			if (m_Frames.Removed() & (1 << slot)) {
@@ -289,6 +608,7 @@ void NetMatch::Resume(uint64_t match, int epoch, const std::map<Tick, Lines>& pe
 			}
 		}
 	}
+	m_NeedRecovery = m_Recovering = m_Resuming = false;
 	m_ExpectResume = m_Released = false;
 	m_Boundary = 0;
 	m_Divergent = 0;
@@ -315,9 +635,10 @@ void NetMatch::DropGuest(int slot, std::string_view reason) {
 		return;
 	}
 
-	// Disconnect immediately, but leave every already committed decision in the
-	// ready and retransmission queues of the remaining peers.
-	m_Frames.Remove(slot, reason);
+	// Revoke the link now. The mesh still needs the old roster for catch-up.
+	if (!m_Mesh) {
+		m_Frames.Remove(slot, reason);
+	}
 	m_InputPeers &= ~(1 << slot);
 	if (m_Mesh) {
 		m_Mesh->Remove(slot);
@@ -334,7 +655,11 @@ void NetMatch::DropGuest(int slot, std::string_view reason) {
 	} else {
 		m_Links.Unbind(slot);
 	}
-	if (!m_Boundary) {
+	if (m_Mesh) {
+		if (!m_Finishing) {
+			BeginStop(m_Stop.Revision() + 1, m_ControlPeers | 1);
+		}
+	} else if (!m_Boundary) {
 		Broadcast(std::format("drop {} {}", slot, m_Reasons[slot]));
 	}
 	m_LastProgress = Clock::now();
@@ -419,7 +744,14 @@ void NetMatch::Control(const NetLinks::Packet& packet) {
 		m_Error = "Unexpected control before launch.";
 		return;
 	}
-	if (m_Local && text.starts_with("freeze ")) {
+	if (m_Mesh && text.starts_with("sync ")) {
+		const auto end = text.find(' ', 5);
+		if (end == text.npos || !BoundaryControl(slot, text.substr(5, end - 5), text.substr(end + 1))) {
+			m_Error = std::format("Inconsistent stop or input history from P{} at tick {}.", slot + 1, Next());
+		}
+		return;
+	}
+	if (!m_Mesh && m_Local && text.starts_with("freeze ")) {
 		uint64_t tick;
 		if (m_Boundary || text.size() != 23 || !ReadHex(text.substr(7), tick) ||
 		    tick < static_cast<uint64_t>(m_Frames.Next()) || tick > static_cast<uint64_t>(m_Update + c_Window)) {
@@ -442,10 +774,11 @@ void NetMatch::Control(const NetLinks::Packet& packet) {
 		return;
 	}
 	if (m_Local && m_ExpectResume && !m_Links.AwaitingRelease() && text == "resume") {
-		m_Released = true;
+		m_Resuming = true;
+		m_Released = !m_Mesh;
 		return;
 	}
-	if (m_Local && text.starts_with("drop ") && text.size() >= 8 && text.size() <= 87 && text[5] >= '1' && text[5] <= '3' && text[6] == ' ') {
+	if (!m_Mesh && m_Local && text.starts_with("drop ") && text.size() >= 8 && text.size() <= 87 && text[5] >= '1' && text[5] <= '3' && text[6] == ' ') {
 		const int guest = text[5] - '0';
 		if (guest == m_Local || (!m_Reasons[guest].empty() && m_Reasons[guest] != text.substr(7))) {
 			m_Error = "Invalid departure from host.";
@@ -526,6 +859,7 @@ void NetMatch::Compare() {
 				m_Divergent |= 1 << slot;
 				Freeze();
 			}
+			m_States[slot] = hash.state;
 			m_Compared[slot] = tick;
 			m_LastProgress = Clock::now();
 			hashes.erase(hashes.begin());
@@ -534,6 +868,10 @@ void NetMatch::Compare() {
 	}
 	m_Unmatched.erase(m_Unmatched.begin(), m_Unmatched.upper_bound(through));
 	own.erase(own.begin(), own.upper_bound(through));
+	if (m_Mesh && !m_Local && through > m_Minimum && (!m_ControlPeers || through - m_Minimum >= 8)) {
+		m_Minimum = through;
+		Broadcast(StopMessage("minimum", m_Stop.Revision(), through));
+	}
 	if (m_ControlPeers) {
 		m_Compared[m_Local] = through;
 	}
@@ -604,7 +942,7 @@ void NetMatch::Pump() {
 	}
 	while (auto packet = m_Links.Take(Channel::Control)) {
 		Control(*packet);
-		if (!m_Error.empty()) {
+		if (!m_Error.empty() || (m_Mesh && m_Released)) {
 			return;
 		}
 	}
@@ -612,10 +950,16 @@ void NetMatch::Pump() {
 	if (!m_Error.empty()) {
 		return;
 	}
+	if (m_Mesh && m_Resuming) {
+		// NetLinks switched scope on "resume". Keep new inputs queued until
+		// the following numbered release has also arrived and Resume ran.
+		return;
+	}
 	while (auto packet = m_Links.Take(Channel::Input)) {
 		if (m_Mesh || m_Local == 0) {
 			Tick tick;
 			auto& through = m_Through[packet->slot];
+			const bool repaired = m_Mesh && m_Frames.Has(packet->slot, through + 1);
 			if (!(m_InputPeers & (1 << packet->slot)) ||
 			    !(m_Mesh ? m_Frames.Accept(*packet, &tick) : m_Frames.SubmitInput(*packet, &tick)) || tick > through + 1) {
 				m_Error = std::format("Invalid or conflicting input from P{}.", packet->slot + 1);
@@ -625,7 +969,7 @@ void NetMatch::Pump() {
 				continue;
 			}
 			through = tick;
-			if (m_Log) {
+			if (m_Log && !repaired) {
 				m_Log(tick, packet->slot);
 			}
 			m_LastProgress = Clock::now();
@@ -635,6 +979,10 @@ void NetMatch::Pump() {
 				return;
 			}
 		}
+	}
+	if (m_Mesh && ReleasedForPlay()) {
+		AdvanceStop();
+		Repair();
 	}
 	if (m_Mesh && !m_Local && !ReleasedForPlay() && m_Error.empty() && m_Loaded == m_ControlPeers && m_Mesh->Confirmed()) {
 		Start(m_Wanted);
@@ -677,7 +1025,7 @@ void NetMatch::FlushOutgoing() {
 
 std::optional<Frame> NetMatch::Take() {
 	if (m_Mesh) {
-		if (!ReleasedForPlay() || !m_Error.empty() || (m_Boundary && m_Frames.Next() >= m_Boundary) ||
+		if (!ReleasedForPlay() || !m_Error.empty() || AtLeadLimit() || (m_Stop.Survivors() && Next() >= m_Boundary) ||
 		    m_Hashes[m_Local].size() >= c_Window || std::any_of(m_Outgoing.begin(), m_Outgoing.end(), [](const auto& queue) { return queue.size() >= c_Window; })) {
 			return {};
 		}
@@ -707,8 +1055,30 @@ std::optional<Frame> NetMatch::Take() {
 }
 
 int NetMatch::WaitingFor() const {
+	if (m_Mesh && ReleasedForPlay()) {
+		if (!m_Stop.Survivors() || Next() < m_Boundary) {
+			for (int origin = 0; origin < 4; ++origin) {
+				if ((m_InputPeers & (1 << origin)) && !m_Frames.Has(origin, Next())) {
+					return origin;
+				}
+			}
+		}
+		for (int slot = 1; slot < 4; ++slot) {
+			if (!(m_ControlPeers & (1 << slot))) {
+				continue;
+			}
+			if (m_Stop.Survivors()) {
+				if (!m_Stop.Reported(slot) || (m_Boundary && Next() == m_Boundary && !(m_Arrivals & (1 << slot)))) {
+					return slot;
+				}
+			} else if (AtLeadLimit() && m_Compared[slot] <= m_Minimum) {
+				return slot;
+			}
+		}
+		return m_Local ? 0 : -1;
+	}
 	if (m_Local) {
-		return 0; // Duel input and all guest control waits are on P1.
+		return 0;
 	}
 	for (int slot = 1; slot < 4; ++slot) {
 		if ((m_ControlPeers & (1 << slot)) && (!(m_Loaded & (1 << slot)) || m_Through[slot] < m_Update ||
@@ -735,6 +1105,18 @@ NetMatch::Wait NetMatch::WaitStatus(Clock::time_point start, Clock::time_point n
 	// Heartbeats do not prove that the host can still make a decision.
 	const auto progressLimit = std::chrono::seconds(m_Local ? 130 : 120);
 	wait.stalled = now - std::max(start, m_LastProgress.value_or(start)) > progressLimit;
+	if (!m_Local && wait.stalled && !wait.silent) {
+		wait.slot = WaitingFor();
+		if (m_Mesh && ReleasedForPlay()) {
+			// A stalled history transfer is ambiguous. A missing input is
+			// attributable only after a direct repair request to its origin.
+			if (m_Stop.Survivors() && m_Boundary && Next() < m_Boundary) {
+				wait.slot = -1;
+			} else if (!m_Stop.Survivors() && !AtLeadLimit()) {
+				wait.slot = m_Gaps[0].donor;
+			}
+		}
+	}
 	if (m_CancelRequestedAt && !ReleasedForPlay() && now - *m_CancelRequestedAt >= std::chrono::seconds(10)) {
 		wait.stalled = true;
 	}
@@ -742,6 +1124,7 @@ NetMatch::Wait NetMatch::WaitStatus(Clock::time_point start, Clock::time_point n
 }
 
 void NetMatch::Finish(uint64_t returnMatch) {
+	m_Finishing = true;
 	// Keep retransmitting until the slowest player reached the same final tick.
 	const auto start = Clock::now();
 	bool sent = false;

@@ -1,6 +1,8 @@
 #include "NetLockstep.h"
 
 #include "Actor.h"
+#include "AHuman.h"
+#include "Attachable.h"
 #include "ActivityMan.h"
 #include "BuyMenuGUI.h"
 #include "GameActivity.h"
@@ -1500,6 +1502,15 @@ namespace {
 			int freeBrains = 0;
 			for (Actor* actor: *g_MovableMan.GetTeamRoster(team)) {
 				if (actor->HasObjectInGroup("Brains")) {
+					// When victory ends the activity on the removal tick, actors
+					// killed by KillAllTeamActors may still be on the roster.
+					if (phase == "final" && game.IsOver()) {
+						const auto* human = dynamic_cast<const AHuman*>(actor);
+						if (actor->IsSetToDelete() || actor->IsDead() || actor->GetHealth() <= 0 ||
+						    (human && (!human->GetHead() || human->GetHead()->IsSetToDelete()))) {
+							continue;
+						}
+					}
 					++brains[team];
 					const Controller* controller = actor->GetController();
 					freeBrains += !game.IsAssignedBrain(actor) && controller->GetInputMode() == Controller::CIM_AI && !controller->IsDisabled();
@@ -1877,7 +1888,7 @@ void NetLockstep::BeginSimUpdate() {
 	// This machine's input since the last update goes to a later update, to give it time to get to the other machine. It can't go to an update that was already said to be complete.
 	// On shrink a group already submitted this tick. Retain newly sampled
 	// events until the next open tick, while still sending this update's hash.
-	const bool hold = s_Match && s_SimUpdate + s_InputDelay <= s_LocalCompleteThrough;
+	const bool hold = s_Match && (s_Match->AtLeadLimit() || s_SimUpdate + s_InputDelay <= s_LocalCompleteThrough);
 	const Tick inputUpdate = hold ? s_LocalCompleteThrough : std::max(s_SimUpdate + s_InputDelay, s_LocalCompleteThrough + 1);
 	auto lines = SampleLines(s_PendingLines, hold);
 	auto waitStart = Clock::now();
@@ -2240,7 +2251,7 @@ bool NetLockstep::KeepWaiting(Clock::time_point waitStart, Clock::time_point& la
 	}
 	if (s_Match && !isLoading && !s_LocalPlayer && !s_PeerIsGone && (wait.silent || wait.stalled)) {
 		// Process all simultaneous timeouts before consuming the next frame.
-		int slot = wait.silent ? wait.slot : s_Match->WaitingFor();
+		int slot = wait.slot;
 		if (slot > 0) {
 			do {
 				DropGuest(slot, "timed out");
@@ -3592,6 +3603,13 @@ bool NetLockstep::RecoverGroup() {
 		}
 		if (s_Group.logEvents && std::getenv("CCCP_NET_TEST_FAIL_HOST")) {
 			verified ^= 1;
+		}
+		// A departure during transfer revises the stop. Confirm the remaining
+		// roster on the old links before changing the epoch.
+		while (!s_Match->Agreed()) {
+			if (!pump()) {
+				return false;
+			}
 		}
 		if (VerificationHash() != verified) {
 			s_Match->AbortRecovery();

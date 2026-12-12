@@ -212,6 +212,24 @@ const Frame* NetFrames::Applied(Tick tick) const {
 	return &m_Applied[tick - m_Applied.front().tick];
 }
 
+bool NetFrames::Has(int slot, Tick tick) const {
+	if (const auto* frame = Applied(tick)) {
+		return frame->epoch == m_Epoch && Occupied(frame->active, slot);
+	}
+	const auto it = m_Pending.find(tick);
+	return Occupied(m_Active, slot) && it != m_Pending.end() && it->second[slot].has_value();
+}
+
+std::string NetFrames::Record(int slot, Tick tick) const {
+	if (!Has(slot, tick)) {
+		return {};
+	}
+	if (const auto* frame = Applied(tick)) {
+		return Encode(Contribution{tick, frame->inputs[slot], slot ? 0 : frame->delay, slot ? -1 : frame->slowSlot});
+	}
+	return Encode(*m_Pending.at(tick)[slot]);
+}
+
 uint64_t NetFrames::Digest(const Frame& frame) {
 	std::string record;
 	Append(record, frame.epoch);

@@ -24,6 +24,7 @@ sources += files(
 'NetMatch.cpp',
 'NetMesh.cpp',
 'NetRecovery.cpp',
+'NetBoundary.cpp',
 'NetFrames.cpp',
 'NetLinks.cpp',
 'NetRoutes.cpp',

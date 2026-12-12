@@ -1,6 +1,7 @@
 #pragma once
 
 #include "InputDelayRule.h"
+#include "NetBoundary.h"
 #include "NetFrames.h"
 #include "NetMesh.h"
 
@@ -42,6 +43,8 @@ namespace RTE {
 		void OnMismatch(Mismatch log) { m_Mismatch = std::move(log); }
 		void Freeze();
 		bool AtBoundary() const;
+		bool AtLeadLimit() const;
+		bool Agreed() const { return !m_Mesh || m_Stop.Complete(); }
 		Mask Guests() const { return m_ControlPeers & ~1; }
 		Mask Divergent() const { return m_Divergent & Guests(); }
 		NetLinks& Links() { return m_Links; }
@@ -112,6 +115,25 @@ namespace RTE {
 		Mismatch m_Mismatch;
 		NetLinks::Clock::time_point m_LastNotice{};
 		Tick m_Boundary = 0;
+		NetBoundary m_Stop;
+		bool m_NeedRecovery = false;
+		bool m_Recovering = false;
+		bool m_Resuming = false;
+		bool m_Finishing = false;
+		Mask m_Arrivals = 0;
+		std::array<uint64_t, 4> m_States{};
+		Tick m_Minimum = 1;
+
+		// At most one unresolved record per requester. A donor replies through P1.
+		struct Gap {
+			Tick tick = 0;
+			int origin = -1;
+			int donor = -1;
+		};
+		std::array<Gap, 4> m_Gaps{};
+		std::array<Gap, 4> m_Requests{};
+		NetLinks::Clock::time_point m_GapSince{};
+		Tick m_GapTick = 0;
 		Mask m_Divergent = 0;
 		int m_Epoch = 0;
 		bool m_ExpectResume = false;
@@ -129,6 +151,12 @@ namespace RTE {
 		std::array<Tick, 4> m_Compared{};
 
 		void Start(Tick delay);
+		void BeginStop(uint64_t revision, Mask survivors);
+		void AdvanceStop();
+		void ReleaseStop();
+		void Repair();
+		bool RepairControl(int slot, std::string_view kind, Tick tick, int origin, std::string_view data);
+		bool BoundaryControl(int slot, std::string_view kind, std::string_view data);
 		void InputConflict(int slot, Tick tick);
 		void SubmitLines(Tick inputTick, const Lines& lines);
 		void ReceiveDecision(std::string_view packet);

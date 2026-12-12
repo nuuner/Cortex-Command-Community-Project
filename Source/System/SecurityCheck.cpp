@@ -8,6 +8,7 @@
 #include "InputScheme.h"
 #include "NetFragments.h"
 #include "NetLinks.h"
+#include "NetBoundary.h"
 #include "NetFrames.h"
 #include "NetMatch.h"
 #include "NetRecovery.h"
@@ -812,6 +813,62 @@ static bool CheckMeshFrames() {
 	return allPassed;
 }
 
+static bool CheckMeshBoundary() {
+	bool allPassed = true;
+	auto expect = [&allPassed](std::string_view name, bool passed) {
+		if (!passed) {
+			std::cerr << "Security check failed: mesh boundary " << name << std::endl;
+			allPassed = false;
+		}
+	};
+	NetBoundary b;
+	b.Begin(1, 13);
+	expect("wait for P4", b.Report(0, 1, 104) && b.Report(2, 1, 106) && !b.Target());
+	expect("first unapplied", b.Report(3, 1, 105) && b.Target() == 106);
+	expect("immutable reports", !b.Report(3, 1, 106) && !b.Report(1, 1, 106));
+
+	NetFrames p1(15, 104), p3(15, 104), p4(15, 104);
+	for (auto* frames: {&p1, &p3, &p4}) {
+		for (Tick tick = 104; tick <= 107; ++tick) {
+			expect("timing", frames->Submit(0, {tick, {}, 5, 2}));
+			expect("survivors", frames->Submit(2, {tick, {"chat"}}) && frames->Submit(3, {tick, {}}));
+			if (tick != 105 || frames == &p3) {
+				expect("departing guest", frames->Submit(1, {tick, {"original"}}));
+			}
+		}
+	}
+	expect("uneven progress", p3.Commit() && p3.Commit() && p4.Commit() && p1.Next() == 104 && p4.Next() == 105);
+	expect("no invented input", p1.Commit() && !p1.Commit() && !p4.Commit());
+	const auto original = p3.Record(1, 105);
+	expect("repair through host", !original.empty() && p1.Accept({1, original}) && p4.Accept({1, p1.Record(1, 105)}));
+	expect("reject conflict", !p1.Submit(1, {105, {"changed"}}) && !p3.Submit(0, {105, {}, 6, 2}));
+	expect("catch up", p1.Commit() && p4.Commit());
+	for (Tick tick: {104, 105}) {
+		const auto digest = NetFrames::Digest(*p3.Applied(tick));
+		expect("identical history", p1.Applied(tick) && p4.Applied(tick) && NetFrames::Digest(*p1.Applied(tick)) == digest && NetFrames::Digest(*p4.Applied(tick)) == digest);
+	}
+	expect("arrive", !b.Arrive(0, 105, 91) && b.Arrive(0, 106, 91) && b.Arrive(2, 106, 91) && !b.Complete());
+	expect("no early release", !b.Release(1, 106, 13));
+	auto revised = b;
+	revised.Begin(2, 9);
+	expect("announced target cannot retreat", revised.Report(0, 2, 104) && revised.Report(3, 2, 105) && revised.Target() == 106);
+	revised = b;
+	revised.Begin(2, 5);
+	expect("P4 gone", !revised.Report(3, 1, 105) && revised.Report(0, 2, 106) && revised.Report(2, 2, 106) && revised.Target() == 106);
+	expect("new agreement", revised.Arrive(2, 106, 92) && revised.Arrive(0, 106, 91) && revised.Complete() && revised.Divergent() == 4);
+	expect("all arrived", b.Arrive(3, 106, 91) && b.Complete() && !b.Divergent());
+	expect("one release", !b.Release(0, 106, 13) && b.Release(1, 106, 13) && !b.Release(1, 106, 13));
+	for (auto* frames: {&p1, &p3, &p4}) {
+		frames->Remove(1, "left the game");
+		auto first = frames->Commit();
+		auto later = frames->Commit();
+		expect("late repair", frames->Record(1, 105) == original && frames->Accept({1, original}) && !frames->Submit(1, {105, {"wrong"}}));
+		expect("exactly one removal", first && first->tick == 106 && first->active == 13 && first->removed == 2 && first->inputs[1].empty() &&
+		       later && !later->removed && later->inputs[1].empty() && later->inputs[2] == Lines{"chat"});
+	}
+	return allPassed;
+}
+
 static bool CheckMatchWaits() {
 	using namespace std::chrono_literals;
 	using Clock = NetLinks::Clock;
@@ -891,8 +948,8 @@ static bool CheckMatchWaits() {
 	}
 	// The input and control channels may overtake each other. Hold just the
 	// start release, then consume P1's first input without returning P2's.
-	enum class Fault { Load, Hash, Final };
-	for (auto fault: {Fault::Load, Fault::Hash, Fault::Final}) {
+	enum class Fault { Load, Hash, Final, Boundary };
+	for (auto fault: {Fault::Load, Fault::Hash, Fault::Final, Fault::Boundary}) {
 		const bool mismatch = fault == Fault::Load;
 		NetLinks hostLink(0, NetSocket::OpenUDP()), guestLink(1, NetSocket::OpenUDP());
 		expect("Duel bind", hostLink.Bind(1, address, 11, 42) && guestLink.Bind(0, address, 11, 42));
@@ -908,7 +965,11 @@ static bool CheckMatchWaits() {
 			return true;
 		});
 		player.Links().SetSender([&](int, const sockaddr_in&, std::string_view wire) {
-			host.Links().Accept(1, wire);
+			// Suppress the whole normal input stream. Only exact repairs on
+			// the control channel can get P1 through this stop.
+			if (fault != Fault::Boundary || !wire.starts_with("CCL2") || wire[6] != 0) {
+				host.Links().Accept(1, wire);
+			}
 			return true;
 		});
 		host.SetTarget(5);
@@ -944,6 +1005,34 @@ static bool CheckMatchWaits() {
 		expect("idempotent release", player.Error().empty() && player.Next() == 2 && !player.Take());
 		host.Pump();
 		if (!first) {
+			continue;
+		}
+		if (fault == Fault::Boundary) {
+			expect("P1 behind", !host.Take() && player.Next() == 2 && host.Next() == 1);
+			player.Submit(2, own, 2, 88, false);
+			host.Freeze();
+			auto pump = [&]() {
+				for (int round = 0; round < 12; ++round) {
+					host.Pump();
+					player.Pump();
+				}
+			};
+			pump();
+			const auto repaired = host.Take();
+			expect("catch up by exact repair", repaired && NetFrames::Digest(*repaired) == NetFrames::Digest(*first) && !host.Take());
+			host.Submit(2, {"next"}, 2, 88, false);
+			pump();
+			expect("both stopped", host.AtBoundary() && player.AtBoundary() && !host.Take() && !player.Take());
+			player.ExpectResume(false, 0);
+			host.Resume(42, 0, {});
+			pump();
+			expect("numbered release", player.Released() && host.Error().empty() && player.Error().empty());
+			player.Resume(42, 0, {});
+			std::this_thread::sleep_for(260ms);
+			pump();
+			const auto second = host.Take();
+			const auto other = player.Take();
+			expect("ordinary origin repair", second && other && NetFrames::Digest(*second) == NetFrames::Digest(*other));
 			continue;
 		}
 		auto altered = *first;
@@ -2059,11 +2148,12 @@ bool SecurityCheck::Run() {
 	bool meshRoutesPassed = CheckMeshRoutes();
 	bool framesPassed = CheckFrames();
 	bool meshFramesPassed = CheckMeshFrames();
+	bool meshBoundaryPassed = CheckMeshBoundary();
 	bool waitsPassed = CheckMatchWaits();
 	bool recoveryPassed = CheckRecovery();
 	bool lockDownPassed = CheckLockDown();
 	bool settingsNamesPassed = CheckSettingsNames(); // Last, since it changes the settings in memory.
-	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && fragmentsPassed && lobbyServerPassed && inputLinesPassed && literalParserPassed && networkRulesPassed && permissionsPassed && rosterPassed && linksPassed && meshLinksPassed && meshRoutesPassed && framesPassed && meshFramesPassed && waitsPassed && recoveryPassed && lockDownPassed && settingsNamesPassed;
+	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && fragmentsPassed && lobbyServerPassed && inputLinesPassed && literalParserPassed && networkRulesPassed && permissionsPassed && rosterPassed && linksPassed && meshLinksPassed && meshRoutesPassed && framesPassed && meshFramesPassed && meshBoundaryPassed && waitsPassed && recoveryPassed && lockDownPassed && settingsNamesPassed;
 	if (allPassed) {
 		std::cerr << "Security check passed." << std::endl;
 	}

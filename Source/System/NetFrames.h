@@ -52,6 +52,10 @@ namespace RTE {
 		/// Consume the next complete tick. Applied frames remain available for 120 ticks.
 		std::optional<Frame> Commit();
 		const Frame* Applied(Tick tick) const;
+		Mask Active() const { return m_Active; }
+		bool Has(int slot, Tick tick) const;
+		/// Original encoded input, including P1's timing, or no record if unavailable.
+		std::string Record(int slot, Tick tick) const;
 		static uint64_t Digest(const Frame& frame);
 
 		/// Legacy host decision path. Timing is supplied separately.

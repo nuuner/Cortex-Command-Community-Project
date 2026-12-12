@@ -165,6 +165,7 @@ def check_drop(options, logs, traces, stopped):
                 if options.activity[1] == "Brain vs Brain":
                     assert was_editing == "1" and old_players[slot].waiting, "Not waiting for the departing editor"
                 for observer in survivors:
+                    assert logs[observer - 1].count(f"Lockstep removed: P{slot} at ") == 1
                     assert f"Lockstep removed: P{slot} at {tick}. P{slot} timed out." in logs[observer - 1]
                 removed[slot] = int(tick)
             for team, state in old_teams.items():
@@ -182,7 +183,13 @@ def check_drop(options, logs, traces, stopped):
                     assert not teams[team].active and not teams[team].deliveries, f"Team {team} still active or has deliveries"
             active, before = present, None
         else:
-            assert present == active == survivors and removed and int(tick) > max(removed.values())
+            assert present == active == survivors and removed and before is None
+            if options.activity[1] == "Duel" and survivors == {1} and int(tick) == max(removed.values()):
+                # Removing the last opposing team can win Duel on that same update.
+                assert int(count) == 1 and "Lockstep: activity completed." in logs[0]
+                assert f"Lockstep: ran {tick} updates," in logs[0]
+            else:
+                assert int(tick) > max(removed.values())
             if options.activity[1] in ("Brain vs Brain", "Skirmish Defense"):
                 assert editing == "0" and all(players[p].brain for p in present), "Survivors did not start play with brains"
             for team in playing & retained.keys():
