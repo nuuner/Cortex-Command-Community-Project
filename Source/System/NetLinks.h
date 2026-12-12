@@ -13,7 +13,9 @@ struct sockaddr_in;
 
 namespace RTE {
 
-	/// Ordered delivery between the host and each guest. One owner pumps an unconnected UDP socket.
+	enum class Route { Direct, Host, Relay };
+
+	/// Ordered delivery between logical peers. One owner pumps an unconnected UDP socket.
 	class NetLinks {
 	public:
 		using Clock = std::chrono::steady_clock;
@@ -33,7 +35,12 @@ namespace RTE {
 
 		/// Session is the guest's nonzero identifier on both ends. Match zero denotes the lobby.
 		bool Bind(int slot, const sockaddr_in& endpoint, uint64_t session, uint64_t match = 0, uint32_t epoch = 0);
-		/// Bind the service endpoint first. Only this slot uses these credentials.
+		/// Guest pairs carry input only. A matching P1 link supplies the forwarding path.
+		bool BindPair(int slot, uint64_t session, uint64_t match, uint32_t epoch);
+		/// Direct candidates must echo a scoped challenge before carrying data.
+		bool AddPath(int slot, Route path, const sockaddr_in& endpoint);
+		void RemovePairs();
+		/// Bind or add the service endpoint first. Only this slot uses these credentials.
 		bool SetRelay(int slot, std::string_view token, std::string_view key);
 		bool IsRelayed(int slot) const;
 		void Unbind(int slot);
@@ -78,6 +85,7 @@ namespace RTE {
 		std::optional<Packet> Take(Channel channel);
 
 	private:
+		bool Receive(int slot, Route path, std::string_view wire);
 		struct State;
 		std::unique_ptr<State> m_State;
 		std::optional<Packet> TakeNext(std::optional<Channel> channel);

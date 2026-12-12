@@ -25,6 +25,7 @@ sources += files(
 'NetRecovery.cpp',
 'NetFrames.cpp',
 'NetLinks.cpp',
+'NetRoutes.cpp',
 'NetLobby.cpp',
 'NetLobbyServer.cpp',
 'NetLockstep.cpp',

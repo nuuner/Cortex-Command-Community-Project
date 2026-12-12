@@ -106,6 +106,9 @@
     <ClInclude Include="Source\System\NetLinks.h">
       <Filter>System</Filter>
     </ClInclude>
+    <ClInclude Include="Source\System\NetRoutes.h">
+      <Filter>System</Filter>
+    </ClInclude>
     <ClInclude Include="Source\System\NetLobby.h">
       <Filter>System</Filter>
     </ClInclude>
@@ -767,6 +770,9 @@
       <Filter>System</Filter>
     </ClCompile>
     <ClCompile Include="Source\System\NetLinks.cpp">
+      <Filter>System</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\System\NetRoutes.cpp">
       <Filter>System</Filter>
     </ClCompile>
     <ClCompile Include="Source\System\NetLobby.cpp">

@@ -833,6 +833,7 @@
     <ClInclude Include="Source\System\NetRecovery.h" />
     <ClInclude Include="Source\System\NetFrames.h" />
     <ClInclude Include="Source\System\NetLinks.h" />
+    <ClInclude Include="Source\System\NetRoutes.h" />
     <ClInclude Include="Source\System\NetLobby.h" />
     <ClInclude Include="Source\System\NetLobbyServer.h" />
     <ClInclude Include="Source\System\NetLockstep.h" />
@@ -1396,6 +1397,7 @@
     <ClCompile Include="Source\System\NetRecovery.cpp" />
     <ClCompile Include="Source\System\NetFrames.cpp" />
     <ClCompile Include="Source\System\NetLinks.cpp" />
+    <ClCompile Include="Source\System\NetRoutes.cpp" />
     <ClCompile Include="Source\System\NetLobby.cpp" />
     <ClCompile Include="Source\System\NetLobbyServer.cpp" />
     <ClCompile Include="Source\System\NetLockstep.cpp" />

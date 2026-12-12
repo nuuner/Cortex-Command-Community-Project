@@ -924,6 +924,155 @@ static bool CheckRecovery() {
 	return allPassed;
 }
 
+static bool CheckMeshLinks() {
+	bool allPassed = true;
+	auto expect = [&](std::string_view name, bool passed) {
+		if (!passed) {
+			std::cerr << "Security check failed: mesh links " << name << std::endl;
+			allPassed = false;
+		}
+	};
+	using Channel = NetLinks::Channel;
+	auto address = [](int port) {
+		sockaddr_in result{};
+		result.sin_family = AF_INET;
+		result.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		result.sin_port = htons(port);
+		return result;
+	};
+	const auto server = address(34560), a = address(34561), b = address(34562);
+	NetLinks host, p2(1), p3(2);
+	expect("host sessions", host.Bind(1, server, 11, 41) && host.Bind(2, server, 22, 41) &&
+	       p2.Bind(0, server, 11, 41) && p3.Bind(0, server, 22, 41));
+	const std::string first(16, '1'), second(16, '2'), key(16, 'a');
+	expect("relayed host links", host.SetRelay(1, first, key) && p2.SetRelay(0, first, key) &&
+	       host.SetRelay(2, second, key) && p3.SetRelay(0, second, key));
+	expect("self and unknown", !p2.BindPair(1, 33, 41, 0) && !p2.BindPair(0, 33, 41, 0) &&
+	       !p2.AddPath(2, Route::Direct, b) && !p2.Send(2, "unknown") && !p2.BindPair(2, 11, 41, 0));
+	expect("pair", p2.BindPair(2, 33, 41, 0) && p3.BindPair(1, 33, 41, 0));
+	expect("only bound host", p2.AddPath(2, Route::Host, server) && !p2.AddPath(2, Route::Host, b));
+	expect("only input", !p2.Send(2, "load", Channel::Control) && !p2.Send(2, "fix", Channel::Recovery));
+	size_t largest = 0;
+	std::vector<std::string> outgoing, forwarded, replies;
+	auto capture = [&](std::vector<std::string>& packets) {
+		return [&](int, const sockaddr_in&, std::string_view packet) {
+			largest = std::max(largest, packet.size());
+			packets.emplace_back(packet);
+			return true;
+		};
+	};
+	p2.SetSender(capture(outgoing));
+	host.SetSender(capture(forwarded));
+	p3.SetSender(capture(replies));
+	expect("queue", p2.Send(2, std::string(7000, 'x')));
+	p2.Flush();
+	expect("forwarded pieces", outgoing.size() == 7);
+	if (!allPassed) {
+		return false;
+	}
+	const size_t inner = 44 + 12; // Service envelope, then forwarding magic and host session.
+	if (outgoing.front().size() != 1200) {
+		expect("full wrapped piece", false);
+		return false;
+	}
+	const auto original = outgoing.front();
+	expect("source", !host.AcceptFrom(a, original));
+	for (auto offset: {44, 55, 60, 61, 62, 73, 81}) {
+		auto forged = original;
+		forged[offset] ^= 1;
+		expect("invalid forwarding", !host.AcceptFrom(server, forged));
+	}
+	auto nested = original;
+	nested.replace(inner, 4, "CCF1");
+	expect("no nested forwarding", !host.AcceptFrom(server, nested) && forwarded.empty());
+	for (const auto& packet: outgoing) {
+		expect("forward", host.AcceptFrom(server, packet));
+	}
+	expect("one hop", forwarded.size() == 7 && !host.Take());
+	if (!allPassed) {
+		return false;
+	}
+	const auto direct = original.substr(inner);
+	expect("candidate", p2.AddPath(2, Route::Direct, b) && p3.AddPath(1, Route::Direct, a));
+	expect("unproven", !p3.AcceptFrom(a, direct));
+	outgoing.clear();
+	p2.Flush();
+	p3.Flush();
+	expect("challenges", outgoing.size() == 1 && replies.size() == 1);
+	if (!allPassed) {
+		return false;
+	}
+	expect("answer", p2.AcceptFrom(b, replies.front()) && p3.AcceptFrom(a, outgoing.front()) && replies.size() == 2 && outgoing.size() == 2);
+	auto badNonce = outgoing.back();
+	badNonce.back() ^= 1;
+	expect("wrong nonce", !p3.AcceptFrom(a, badNonce) && !p3.AcceptFrom(a, direct));
+	expect("prove", p3.AcceptFrom(a, outgoing.back()) && p2.AcceptFrom(b, replies.back()));
+	expect("wrong source", !p3.AcceptFrom(server, direct) && !p3.AcceptFrom(b, direct));
+	for (auto offset: {4, 5, 6, 9, 17, 25}) {
+		auto invalid = direct;
+		invalid[offset] ^= 1;
+		expect("invalid pair header", !p3.AcceptFrom(a, invalid));
+	}
+	auto recovery = direct;
+	recovery[6] = 2;
+	expect("no pair recovery", !p3.AcceptFrom(a, recovery));
+	for (size_t i = 0; i < forwarded.size(); ++i) {
+		expect("incomplete", !p3.Take());
+		expect("mixed route", i % 2 ? p3.AcceptFrom(a, forwarded[i].substr(inner)) : p3.AcceptFrom(server, forwarded[i]));
+	}
+	expect("replay", !p3.AcceptFrom(a, forwarded.back().substr(inner)));
+	expect("once", p3.Take().has_value() && !p3.Take());
+	expect("wire", largest <= 1200);
+	replies.clear();
+	p3.Flush();
+	expect("end to end ack", replies.size() == 1 && p2.AcceptFrom(b, replies.front()));
+	const std::string token(16, '3');
+	expect("pair relay", p2.AddPath(2, Route::Relay, server) && p3.AddPath(1, Route::Relay, server) &&
+	       p2.SetRelay(2, token, key) && p3.SetRelay(1, token, key));
+	for (size_t i = 0; i < NetLinks::c_Window; ++i) {
+		expect("one window", p2.Send(2, "next"));
+	}
+	outgoing.clear();
+	p2.Flush();
+	expect("direct input", !outgoing.empty() && outgoing.front().starts_with("CCL2") && p3.AcceptFrom(a, outgoing.front()) &&
+	       p3.Take().value_or(NetLinks::Packet{}).payload == "next");
+	// The relay and direct paths share their window even on the service
+	// endpoint already in use for P1. The ACK goes back over the relay.
+	const auto prefix = NetLobbyServer::RelayHeader(token, key);
+	expect("parallel relay", outgoing.size() > 1 && p3.AcceptFrom(server, prefix + outgoing[1]) &&
+	       !p3.AcceptFrom(a, outgoing[1]) && p3.Take().value_or(NetLinks::Packet{}).payload == "next" && !p3.Take());
+	replies.clear();
+	p3.Flush();
+	expect("direct retry ack", replies.size() == 1 && p2.AcceptFrom(b, replies.front()));
+	expect("relay duplicate", outgoing.size() > 1 && !p3.AcceptFrom(server, prefix + outgoing[1]));
+	replies.clear();
+	p3.Flush();
+	expect("relay ack", replies.size() == 1 && replies.front().starts_with(prefix) && p2.AcceptFrom(server, replies.front()));
+	// A pending challenge must expire when P1 switches the epoch. Even a
+	// response retagged with the new epoch must prove a fresh challenge.
+	const auto other = address(34563);
+	expect("second candidate", p3.AddPath(1, Route::Direct, other));
+	replies.clear();
+	p3.Flush();
+	if (replies.size() != 1 || replies.front().size() != 37) {
+		expect("candidate challenge", false);
+		return false;
+	}
+	auto staleEcho = replies.front();
+	std::swap(staleEcho[4], staleEcho[5]);
+	staleEcho[7] = 1;
+	staleEcho[28] = 1;
+	p3.SetScope(41, 1);
+	expect("fresh challenge on epoch change", !p3.AcceptFrom(other, staleEcho));
+	host.Unbind(2);
+	expect("departed target", !host.AcceptFrom(server, original));
+	p3.RemovePairs();
+	p3.SetScope(41, NetLinks::c_ReturnEpoch);
+	expect("returned", !p3.AcceptFrom(a, direct) && !p3.AcceptFrom(server, forwarded.front()) && !p3.Send(1, "late") &&
+	       !p3.BindPair(1, 33, 41, 0) && p3.Send(0, "back", Channel::Control));
+	return allPassed;
+}
+
 static bool CheckLinks() {
 	bool allPassed = true;
 	auto expect = [&allPassed](std::string_view name, bool passed) {
@@ -1035,7 +1184,7 @@ static bool CheckLinks() {
 	expect("healthy reply retained", !repair.Pump(responders, true) && repair.Take(1) == "N" && repair.Take(2) == "Y");
 	expect("retry only P2", repair.Request(2, request) && reply(1, 2, 2) && !repair.Pump(responders, true) && repair.Take(1) == "Y");
 	expect("unsolicited reply", reply(2, 2, 1) && repair.Pump(responders, true) == 2 && !repair.RejectReply(2));
-	const std::string first(1119, 'a');
+	const std::string first(1107, 'a');
 	const std::string original = first + "end";
 	const auto a0 = wire(1, 11, 1, 0, 2, first);
 	const auto a1 = wire(1, 11, 1, 1, 2, "end");
@@ -1093,7 +1242,7 @@ static bool CheckLinks() {
 	       !survivor.Accept(0, wire(0, 11, 1, 0, 1, "return", Channel::Control, 0, 1, 41, NetLinks::c_ReturnEpoch)) &&
 	       !survivor.Accept(0, wire(0, 11, 2, 0, 1, "snapshot", Channel::Control, 0, 1, 42, NetLinks::c_ReturnEpoch)) && survivor.AwaitingRelease());
 	expect("valid return", survivor.Accept(0, returning) && !survivor.AwaitingRelease() && !survivor.Accept(0, release));
-	expect("maximum message", links.Send(1, std::string(16 * 1119, 'a')) && !links.Send(1, std::string(16 * 1119 + 1, 'a')));
+	expect("maximum message", links.Send(1, std::string(16 * 1107, 'a')) && !links.Send(1, std::string(16 * 1107 + 1, 'a')));
 	for (size_t i = 1; i < NetLinks::c_Window; ++i) {
 		expect("fill window", links.Send(1, "input"));
 	}
@@ -1136,7 +1285,7 @@ static bool CheckLinks() {
 	expect("queue peers", host.Send(1, original) && host.Send(1, "second") && host.Send(2, "other"));
 	host.Pump();
 	const auto lost = read(aFD);
-	expect("wire size", lost.size() + 44 == 1200);
+	expect("wire size", lost.size() + 44 + 12 == 1200);
 	expect("gap", guest.Accept(0, read(aFD)) && guest.Accept(0, read(aFD)) && !guest.Take());
 	second.Pump();
 	auto otherPacket = second.Take();
@@ -1558,7 +1707,7 @@ bool SecurityCheck::CheckLobbyServerMessages() {
 		return false;
 	}
 	expect("online links: per-peer envelopes", frames[0].starts_with("CCO2 data\n" + key + "\n" + token + "\n") &&
-	       frames[1].starts_with("CCO2 data\n" + token + "\n" + key + "\n") && frames[1].size() == 1200 && frames[3].starts_with("CCL2"));
+	       frames[1].starts_with("CCO2 data\n" + token + "\n" + key + "\n") && frames[1].size() + 12 == 1200 && frames[3].starts_with("CCL2"));
 	expect("online links: require local key and framing", !guest.AcceptFrom(server, frames[1]) && !guest.AcceptFrom(server, frames[1].substr(44)));
 	for (int part: {2, 1}) {
 		auto& wire = frames[part];
@@ -1646,13 +1795,14 @@ bool SecurityCheck::Run() {
 	bool permissionsPassed = CheckPermissions();
 	bool rosterPassed = CheckRoster();
 	bool linksPassed = CheckLinks();
+	bool meshLinksPassed = CheckMeshLinks();
 	bool framesPassed = CheckFrames();
 	bool meshFramesPassed = CheckMeshFrames();
 	bool waitsPassed = CheckMatchWaits();
 	bool recoveryPassed = CheckRecovery();
 	bool lockDownPassed = CheckLockDown();
 	bool settingsNamesPassed = CheckSettingsNames(); // Last, since it changes the settings in memory.
-	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && fragmentsPassed && lobbyServerPassed && inputLinesPassed && literalParserPassed && networkRulesPassed && permissionsPassed && rosterPassed && linksPassed && framesPassed && meshFramesPassed && waitsPassed && recoveryPassed && lockDownPassed && settingsNamesPassed;
+	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && fragmentsPassed && lobbyServerPassed && inputLinesPassed && literalParserPassed && networkRulesPassed && permissionsPassed && rosterPassed && linksPassed && meshLinksPassed && framesPassed && meshFramesPassed && waitsPassed && recoveryPassed && lockDownPassed && settingsNamesPassed;
 	if (allPassed) {
 		std::cerr << "Security check passed." << std::endl;
 	}
