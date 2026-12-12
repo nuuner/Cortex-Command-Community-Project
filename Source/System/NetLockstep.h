@@ -40,6 +40,7 @@ namespace RTE {
 		static void SetUpTestPlayers(GameActivity& activity);
 		/// UI automation only. Exercise receipt checks with requests the menu refuses to send.
 		static void TestGuestRequests();
+		static size_t MaxWireBytes();
 		static bool IsParticipating(int slot);
 
 		/// Sets how many simulation updates this machine's input is held back for, instead of having it adapt to the connection as it goes.

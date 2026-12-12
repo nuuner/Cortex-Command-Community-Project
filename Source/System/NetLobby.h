@@ -92,7 +92,10 @@ namespace RTE {
 		/// Gets who can join the hosted game.
 		static Reach GetHostedReach();
 
-		/// Gets the code of the game hosted online, or nothing until the server has answered.
+		/// Keep an unlisted match's code reserved on the original game socket.
+		static void MaintainCode(int socket);
+
+		/// Gets the code of the online session, or nothing until the server has answered.
 		static const std::string& GetHostedCode();
 
 		/// Gets what kind of game is hosted and who is in it, or that it is waiting for a player, as a sentence for the planet screen; nothing when not hosting.
@@ -263,6 +266,7 @@ namespace RTE {
 		static void HandleServerMessage(std::string_view datagram, const sockaddr_in& sender);
 
 		static void UpdateRoster();
+		static void UpdateHosting();
 		static void HandleRequest(int slot, const std::string& message);
 		static void RemoveGuest(int slot);
 		enum class State { Idle, Browsing, Hosting, Joined, Playing };

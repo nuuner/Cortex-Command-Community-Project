@@ -6,7 +6,7 @@
 #include <map>
 #include <thread>
 
-#include "NetSocket.h"
+#include "NetLobbyServer.h"
 
 using namespace RTE;
 
@@ -49,6 +49,7 @@ namespace {
 
 	struct Peer {
 		sockaddr_in endpoint{};
+		std::string relayHeader;
 		uint64_t session = 0;
 		uint64_t match = 0;
 		uint32_t epoch = 0;
@@ -98,6 +99,7 @@ struct NetLinks::State {
 	std::array<std::optional<Peer>, 4> peers;
 	size_t next = 0;
 	uint64_t bytesSent = 0;
+	size_t maxWireBytes = 0;
 	uint64_t heartbeats = 0;
 	std::optional<uint32_t> releaseEpoch;
 	uint64_t nextMatch = 0;
@@ -157,6 +159,9 @@ struct NetLinks::State {
 			if (wire.size() == c_LinkHeaderBytes) {
 				wire += payload.substr(index * c_LinkPieceBytes, c_LinkPieceBytes);
 			}
+			if (!peer.relayHeader.empty()) {
+				wire.insert(0, peer.relayHeader);
+			}
 			const bool sent = sender ? sender(socket, peer.endpoint, wire) : SendNow(socket, peer.endpoint, wire);
 			if (!sent) {
 				if (message) {
@@ -167,6 +172,7 @@ struct NetLinks::State {
 			const auto now = Clock::now();
 			longestSilence = std::max(longestSilence, now - std::exchange(peer.sent, now));
 			bytesSent += wire.size();
+			maxWireBytes = std::max(maxWireBytes, wire.size());
 		} while (++index < count);
 		if (message) {
 			message->nextPiece = 0;
@@ -205,7 +211,20 @@ bool NetLinks::Bind(int slot, const sockaddr_in& endpoint, uint64_t session, uin
 		peer->match = match;
 		peer->epoch = epoch;
 	}
+	if (!SameEndpoint(peer->endpoint, endpoint)) {
+		peer->relayHeader.clear();
+	}
 	peer->endpoint = endpoint;
+	return true;
+}
+
+bool NetLinks::SetRelay(int slot, std::string_view token, std::string_view key) {
+	auto* peer = m_State->Find(slot);
+	auto header = NetLobbyServer::RelayHeader(token, key);
+	if (!peer || header.empty()) {
+		return false;
+	}
+	peer->relayHeader = std::move(header);
 	return true;
 }
 
@@ -249,6 +268,9 @@ void NetLinks::SetScope(uint64_t match, uint32_t epoch) {
 	m_State->nextMatch = 0;
 	m_State->releaseEpoch.reset();
 	for (auto& peer: m_State->peers) {
+		if (peer) {
+			peer->sent = Clock::now();
+		}
 		if (peer && (peer->match != match || peer->epoch != epoch)) {
 			peer->match = match;
 			peer->epoch = epoch;
@@ -278,6 +300,8 @@ NetLinks::Clock::time_point NetLinks::LastHeard(int slot) const {
 	return peer ? peer->heard : Clock::time_point{};
 }
 
+size_t NetLinks::MaxWireBytes() const { return m_State->maxWireBytes; }
+
 uint64_t NetLinks::BytesSent() const { return m_State->bytesSent; }
 
 double NetLinks::RTTMS(int slot) const {
@@ -300,7 +324,11 @@ bool NetLinks::Send(int slot, std::string_view payload, Channel channel) {
 
 bool NetLinks::Accept(int slot, std::string_view wire) {
 	Peer* peer = m_State->Find(slot);
-	if (!peer || wire.size() < c_LinkHeaderBytes || wire.size() > c_MaxDatagramSize - c_RelayHeaderBytes || !wire.starts_with(c_Magic)) {
+	if (!peer || !wire.starts_with(peer->relayHeader)) {
+		return false;
+	}
+	wire.remove_prefix(peer->relayHeader.size());
+	if (wire.size() < c_LinkHeaderBytes || wire.size() > c_MaxDatagramSize - c_RelayHeaderBytes || !wire.starts_with(c_Magic)) {
 		return false;
 	}
 	wire.remove_prefix(c_Magic.size());

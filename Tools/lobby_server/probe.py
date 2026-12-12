@@ -2,7 +2,7 @@
 
     probe.py HOST:PORT [--join-test]
 
-Standard library only. Contacts HOST:PORT and stun.l.google.com:19302, nothing else.
+Standard library only. Contacts HOST:PORT and, for non-loopback servers, stun.l.google.com:19302.
 """
 import os
 import socket
@@ -77,15 +77,15 @@ def join_test(a, server, ip):
     b = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     b.bind(("", 0))
     lan = lambda s: f"{ip}:{s.getsockname()[1]}"
-    b.sendto(pad(f"CCO1 host\n-\nprivate\nprobe\nprobe\nprobe\nprobe\n0\n{lan(b)}", 300), server)
-    hosted = recv(b, b"CCO1 hosted\n")
+    b.sendto(pad(f"CCO2 host\n-\nprivate\nprobe\nprobe\nprobe\nprobe\n0\n1\n2\n{lan(b)}\n1\n-\n-", 300), server)
+    hosted = recv(b, b"CCO2 hosted\n")
     if not hosted:
         fail("join test: no answer to host")
     code, secret = hosted.decode().rstrip().split("\n")[1:3]
-    a.sendto(pad(f"CCO1 join\n{code}\n{lan(a)}", 300), server)
-    got = recv(b, b"CCO1 peer\n") is not None
+    a.sendto(pad(f"CCO2 join\n{code}\n{lan(a)}\nprobe", 300), server)
+    got = recv(b, b"CCO2 peer\n") is not None
     print("peer notice received" if got else "peer notice NOT received")
-    b.sendto(pad(f"CCO1 unhost\n{secret}", 64), server)
+    b.sendto(pad(f"CCO2 unhost\n{secret}\n2", 64), server)
     b.close()
 
 
@@ -100,18 +100,19 @@ def main():
         fail(f"cannot resolve {args[0]} as an IPv4 address")
     a = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     a.bind(("", 0))
-    a.sendto(pad("CCO1 whoami", 64), server)
-    reply = recv(a, b"CCO1 youare\n")
+    a.sendto(pad("CCO2 whoami", 64), server)
+    reply = recv(a, b"CCO2 youare\n")
     if not reply:
         fail(f"no answer from {args[0]} within {TIMEOUT:.0f} s (server down, or UDP blocked)")
     seen = reply.decode().rstrip().split("\n")[1]
     print(f"lobby server saw: {seen}")
-    stun = stun_address(a)
-    if stun is None:
-        print("STUN: no answer")
-    else:
-        print(f"STUN saw: {stun}")
-        print("MATCH" if stun == seen else "DIFFERENT")
+    if not server[0].startswith("127."):
+        stun = stun_address(a)
+        if stun is None:
+            print("STUN: no answer")
+        else:
+            print(f"STUN saw: {stun}")
+            print("MATCH" if stun == seen else "DIFFERENT")
     if "--join-test" in sys.argv:
         join_test(a, server, local_ip(server))
 

@@ -33,6 +33,8 @@ namespace RTE {
 
 		/// Session is the guest's nonzero identifier on both ends. Match zero denotes the lobby.
 		bool Bind(int slot, const sockaddr_in& endpoint, uint64_t session, uint64_t match = 0, uint32_t epoch = 0);
+		/// Bind the service endpoint first. Only this slot uses these credentials.
+		bool SetRelay(int slot, std::string_view token, std::string_view key);
 		void Unbind(int slot);
 		/// Retry the final host removal notice up to a short deadline, then revoke the session.
 		void Dismiss(int slot);
@@ -50,6 +52,7 @@ namespace RTE {
 		double RTTMS(int slot) const;
 		/// Aggregate UDP payload accepted by the sender, including retries.
 		uint64_t BytesSent() const;
+		size_t MaxWireBytes() const;
 
 		/// False for an invalid message or full send window. Pump sends queued traffic and retries gaps.
 		bool Send(int slot, std::string_view payload) { return Send(slot, payload, Channel::Input); }

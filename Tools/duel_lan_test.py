@@ -3,7 +3,7 @@
 
 Run from the worktree with python3 Tools/duel_lan_test.py --exe build/CortexCommand.
 Pass --output PATH to keep isolated settings, console logs and screenshots.
-Pass --online list|code|relay to play through a local lobby server instead of the LAN.
+Pass --online list|code|relay|mixed to play through a local lobby server instead of the LAN.
 Pass --server-delay-ms 50 with --online to have the lobby server 50 ms further away each way, through a proxy.
 Pass --chat to have the players send chat lines in the first match, one while it runs with a key held and one while it is paused.
 Pass --group to launch four people through the LAN menu, including a cancelled launch and retry. Add --chat to exercise session controls and rematches.
@@ -65,27 +65,29 @@ waitlan ready 2
 click 483 426
 waitlan tick 120
 shot game
+waitlan paused 0
 key 41
 waitlan paused 1
 touch PAUSED
 waitfile RESUME
+waitlan paused 1
 key 41
 waitlan paused 0
 shot play
 touch PLAY
 waitfile PAUSED2
+waitlan paused 1
 key 41
 waitlan paused 0
 key 41
 waitlan paused 1
-wait 600
-key 67
-wait 500
+openendprompt
 shot confirm
+openendprompt
 key 41
-wait 400
+waitlan paused 1
 shot canceled
-key 67
+openendprompt
 key 40
 waitlan hosting 1
 waitlan occupied 3
@@ -300,7 +302,7 @@ JOIN_CODE = "click 553 381\ntypefile ../CODE.flag\nclick 643 381"
 LAN_CHECK_FIELDS = ("hosting", "joined", "peer", "scene", "team1", "team2", "ready", "controls",
                     "active", "overlay", "ending", "fire", "online", "relayed", "code", "server", "chat", "picking", "hosting_text", "error",
                     "slot", "occupied", "names", "teams", "cpus", "revision", "ready_mask", "route", "phase",
-                    "listed", "match", "tick", "view", "activity", "agreement")
+                    "listed", "match", "tick", "view", "activity", "agreement", "max_wire_bytes")
 
 # The host goes back to the planet with the joiner in its lobby, stays there for longer than the lobby's timeout, picks another Duel site,
 # and puts itself on its team again. The joiner looks while the host is picking and once it has picked, and puts itself on its team again.
@@ -321,7 +323,7 @@ def scripts(online, server_delay_ms=0, chat=False, change_setup=False, disband=N
     host, joiner = plain_scripts(online, server_delay_ms)
     if chat:
         # The host chats in the running game, the joiner while the host has the game paused; the existing pause and resume follow.
-        host = host.replace("shot game\nkey 41", "shot game\n" + HOST_CHAT + "key 41", 1)
+        host = host.replace("shot game\nwaitlan paused 0", "shot game\n" + HOST_CHAT + "waitlan paused 0", 1)
         joiner = joiner.replace("shot paused\nkey 41", "shot paused\n" + JOINER_CHAT + "key 41", 1)
         assert HOST_CHAT in host and JOINER_CHAT in joiner
     if change_setup:
@@ -472,8 +474,6 @@ def verify(run, role, long_agreement=False, online=None, force_resync=None, chat
         assert "You: " not in checks["rematch"]["chat"], checks["rematch"]
         # Each letter is one font slot, so the word with one letter taken back has two characters between the prompt and the cursor.
         assert re.search(r"Say: [^_]{2}_$", checks["chat_backspace"]["chat"]), checks["chat_backspace"]
-    if force_resync and role == "host":
-        print("host " + re.search(r"rebuilt both games from this one at update \d+, in \d+ ms", sent_log)[0])
     check("returned", peer="1", active="0", ending="You ended the game." if role == "host" else "Testhost ended the game.")
     assert "won the last game" in checks["won"]["ending"], checks["won"]
     if role == "host":
@@ -605,7 +605,7 @@ def start_lobby_server(output, stats_dir=None):
     raise RuntimeError("The lobby server didn't start: " + log_path.read_text())
 
 
-def start_delay_proxy(server_address, delay, stop):
+def start_delay_proxy(server_address, delay, stop, drop_once=None):
     """Puts the lobby server `delay` seconds further away each way, until `stop` is set; returns the thread and the address to use instead.
     Each client gets an upstream socket of its own on its own IP, so the server tells clients apart, introduces and relays them as it would without the proxy.
     What reaches an upstream socket from anywhere but the server is dropped, as by a router that lets nothing in unasked: the games reach each other at their LAN addresses."""
@@ -630,6 +630,9 @@ def start_delay_proxy(server_address, delay, stop):
                             selector.register(upstreams[sender], selectors.EVENT_READ, sender)
                         heapq.heappush(due, (time.monotonic() + delay, next(order), upstreams[sender], data, server))
                     elif sender == server:
+                        if drop_once and data.startswith(tuple(drop_once)):
+                            drop_once.remove(next(prefix for prefix in drop_once if data.startswith(prefix)))
+                            continue
                         heapq.heappush(due, (time.monotonic() + delay, next(order), front, data, key.data))
             while due and due[0][0] <= time.monotonic():
                 _, _, sock, data, to = heapq.heappop(due)
@@ -643,42 +646,16 @@ def start_delay_proxy(server_address, delay, stop):
     return thread, "127.0.0.1:%d" % front.getsockname()[1]
 
 
-def intrude(output, server_address, stop, result):
-    """A stranger joins the code before the joiner does, and asks for the relay once the joiner is in the lobby.
-    The host isn't to ask for it too, which would end the joiner's relay."""
-    server = server_address.rsplit(":", 1)
-    server = (server[0], int(server[1]))
-    # From the LAN address, so that the server's limits per address leave the joiner's sessions alone.
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-        probe.connect(("192.0.2.1", 9))
-        own = probe.getsockname()[0]
-    code_file = output / "CODE.flag"
+def check_full(address, code):
+    """A full game rejects another join without disturbing any of its current sessions."""
+    host, port = address.split(":")
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-        sock.bind((own, 0))
-        sock.settimeout(0.25)
-        while not stop.is_set() and not code_file.exists():
-            time.sleep(0.05)
-        code = code_file.read_text().replace(" ", "").strip().upper()
-        key = None
-        while not stop.is_set() and not key:
-            sock.sendto(f"CCO1 join\n{code}\n{own}:{sock.getsockname()[1]}".encode().ljust(300), server)
-            try:
-                lines = sock.recv(2048).decode().split("\n")
-            except TimeoutError:
-                continue
-            key = lines[4] if lines[0] == "CCO1 peer" else None
-        joined_at = time.monotonic()
-        while not stop.is_set() and not (output / "JOINED.flag").exists():
-            time.sleep(0.05)
-        # The host forgets an introduction after 30 s, which would leave nothing to test.
-        result["asked_in_time"] = time.monotonic() - joined_at < 25
-        deadline = time.monotonic() + 4
-        while not stop.is_set() and time.monotonic() < deadline and not result.get("relayed"):
-            sock.sendto(f"CCO1 relay\n{key}".encode().ljust(64), server)
-            try:
-                result["relayed"] = sock.recv(2048).startswith(b"CCO1 relayed")
-            except TimeoutError:
-                pass
+        sock.bind(("127.0.0.1", 0))
+        sock.settimeout(3)
+        for version, reason in ((21, "mismatch"), (22, "full")):
+            request = f"CCO2 join\n{code}\n127.0.0.1:{sock.getsockname()[1]}\n{version}"
+            sock.sendto(request.encode().ljust(300), (host, int(port)))
+            assert sock.recv(1201) == f"CCO2 {reason}\n{code}".encode()
 
 
 def loading_leave_scripts():
@@ -717,7 +694,7 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None, serv
         discovery.bind(("127.0.0.1", 0))
         port = str(discovery.getsockname()[1])
     server = proxy = None
-    stop, intruder = threading.Event(), {}
+    stop = threading.Event()
     stats_address = stats
     try:
         if online or stats == "local":
@@ -726,8 +703,6 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None, serv
                 stats_address = server_address
             if server_delay_ms:
                 proxy, server_address = start_delay_proxy(server_address, server_delay_ms / 1000, stop)
-        if online == "relay":
-            threading.Thread(target=intrude, args=(output, server_address, stop, intruder), daemon=True).start()
         steps = loading_leave_scripts() if leave_during_load else scripts(online, server_delay_ms, chat, change_setup, disband)
         for role, script in zip(("host", "join"), steps):
             run = output / role
@@ -779,6 +754,9 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None, serv
             code = lan_checks(output / "host")["hosting"]["code"]
             assert len(code) == 6, code
             (output / "CODE.flag").write_text(f"{code[:3].lower()} {code[3:].lower()}\n")
+        if online == "relay":
+            wait_for("JOINED")
+            check_full(server_address, code)
         if change_setup:
             # By READY both have looked at the lobby while the host was picking, after it picked, and after the Scene button. Checked at once, as a lobby lost to picking derails the rest.
             wait_for("READY")
@@ -806,6 +784,11 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None, serv
                 raise RuntimeError("Game exited with an error")
         for role in ("host", "join"):
             verify(output / role, role, long_agreement, online, force_resync, chat, force_desync, fog, change_setup)
+        if force_resync:
+            resumed = [re.findall(r"Lockstep resumed: epoch 1 update (\d+) hash ([0-9a-f]{16})",
+                                  (output / role / "process.log").read_text(errors="replace")) for role in ("host", "join")]
+            assert len(resumed[0]) == 1 and resumed[0] == resumed[1], resumed
+            print("Both players rebuilt at update", resumed[0][0][0], "hash", resumed[0][0][1])
         if stats == "local":
             matches = check_stats(output / "stats")
             if force_desync:
@@ -824,8 +807,7 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None, serv
             registrations = (output / "lobby_server.log").read_text().count("new game from")
             assert registrations == 1, ("the host registered this many games", registrations)
         if online == "relay":
-            assert intruder.get("asked_in_time") and not intruder.get("relayed"), intruder
-            print("the host asked no relay for a stranger while it had a peer")
+            print("Full Duel rejected another guest and a mismatched client")
             # What the relay forwarded each way, for each pair it ended: the first match's has the rebuild in it.
             print(*re.findall(r"relay ended .*", (output / "lobby_server.log").read_text()), sep="\n")
     finally:
@@ -904,7 +886,7 @@ shot sparse
 touch SPARSE{slot}
 """
         if slot == 1:
-            steps += "waitfile SPARSE3\nwaitfile SPARSE4\nkey 41\nwaitlan paused 1\nkey 67\nkey 40\n"
+            steps += "waitfile SPARSE3\nwaitfile SPARSE4\nkey 41\nwaitlan paused 1\nopenendprompt\nkey 40\n"
         steps += f"""waitlan active 0
 waitlan occupied 13
 shot completed
@@ -995,13 +977,16 @@ def check_controls(output):
     print("Group chat, pause ownership, leave, sparse restart, host End, manual rejoin, lobby and match kicks, incomplete restart and host loss passed")
 
 
-def group_script(slot, count, controls):
+def group_script(slot, count, controls, online):
     # Only one browser at once. All processes share the discovery port.
     occupied = (1 << count) - 1
     ready = occupied - 1
     guests = range(2, count + 1)
+    pick = PICK["code" if online == "code" else "list"] + "\nwait 1300" if online else PICK[None]
+    browse = "wait 800" if online == "code" else "waitopengame"
+    join = JOIN_CODE if online == "code" else JOIN
     if slot == 1:
-        steps = HOST[:HOST.index("shot hosting")].replace("100 263", "100 83").replace("@pick", PICK[None]) + f"""
+        steps = HOST[:HOST.index("shot hosting")].replace("100 263", "100 83").replace("@pick", pick) + f"""
 shot hosting
 touch JOIN2
 waitlan occupied {occupied}
@@ -1022,9 +1007,9 @@ touch PLACEMENT
         steps = f"""wait 5500
 waitfile JOIN{slot}
 click 480 178
-waitopengame
+{browse}
 shot games
-{JOIN}
+{join}
 waitlan occupied {(1 << slot) - 1}
 shot joined
 touch JOIN{slot + 1}
@@ -1065,14 +1050,88 @@ waitfile RETRY
         steps += "click 483 426\n"
     else:
         steps += f"waitlan ready {ready}\nclick 483 426\n"
-    return steps + f"""
+    steps += f"""
 waitlan tick 120
 shot playing
 touch PLAYING{slot}
-""" + (controls_script(slot) if controls else "waitfile DONE\nquit")
+"""
+    if controls:
+        controls_steps = controls_script(slot)
+        if online == "code":
+            controls_steps = controls_steps.replace("waitopengame\n" + JOIN, "click 643 381")
+        return steps + controls_steps
+    if online == "mixed" and slot != 3:
+        # The service disappears mid-match. Leave the host's waiting-screen
+        # confirmation open until P3 times out. One Escape must then pause.
+        if slot == 1:
+            steps += "waitfile OUTAGE\nwaitlan waiting 1\nkey 41\nshot wait_leave\n"
+        steps += "waitlan participants 11\nwaitlan tick 160\nshot survived\n"
+        if slot == 1:
+            steps += "key 41\nwaitlan paused 1\nshot after_timeout\nopenendprompt\nkey 40\n"
+        steps += f"waitlan active 0\nwaitlan occupied 11\nshot completed\ntouch COMPLETE{slot}\n"
+        if slot == 1:
+            steps += "waitfile REJOIN\nclick 708 446\nclick 708 446\nwaitlan occupied 9\n"
+        if slot == 2:
+            steps += f"waitlan joined 0\nshot lobby_kicked\nwaitopengame\n{JOIN}\nwaitlan occupied 11\nshot back\ntouch MANUAL\n"
+    return steps + "waitfile DONE\nquit"
 
 
-def check_group(exe, output, count=4, chat=False):
+def check_listing(address, code, count=None):
+    """Observe the public list on a separate socket, including full and unlisted transitions."""
+    host, port = address.split(":")
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        # A stopped relay may have a full UDP receive queue when it resumes.
+        sock.settimeout(0.5)
+        lines = []
+        for _ in range(20):
+            sock.sendto(b"CCO2 list\n22\n0".ljust(1200), (host, int(port)))
+            try:
+                lines = sock.recv(1201).decode().split("\n")
+            except TimeoutError:
+                continue
+            assert lines[:3] == ["CCO2 games", "0", "0"], lines
+            if count is None and len(lines) == 3:
+                return
+            if count and len(lines) == 10 and lines[3] == code and lines[7:] == [str(int(count == 4)), str(count), "4"]:
+                return
+            time.sleep(0.25)
+        raise AssertionError((lines, code, count))
+
+
+def check_mixed(launched, returned, original_code):
+    routes = {int(p["slot"]): p["route"] for p in launched[1:]}
+    assert routes == {2: "direct", 3: "relay", 4: "direct"}, routes
+    assert all(p["code"] == original_code for p in returned), returned
+    assert len({p["match"] for p in launched}) == 1
+    assert all(0 < int(p["max_wire_bytes"]) <= 1200 for p in launched)
+
+
+def check_relay_loss(output, server, address, code):
+    def wait_for(*flags):
+        deadline = time.monotonic() + 40
+        while not all((output / f"{flag}.flag").exists() for flag in flags):
+            assert time.monotonic() < deadline, f"Timed out waiting for {flags} after P3 lost the relay"
+            time.sleep(0.1)
+
+    server.send_signal(signal.SIGSTOP)
+    (output / "OUTAGE.flag").touch()
+    wait_for("COMPLETE1", "COMPLETE2", "COMPLETE4")
+    host = lan_checks(output / "P1")
+    assert "Keep waiting" in host["wait_leave"]["overlay"], host["wait_leave"]
+    assert host["survived"]["overlay"] == "" and host["after_timeout"]["overlay"].startswith("PAUSED BY P1")
+    server.send_signal(signal.SIGCONT)
+    check_listing(address, code, 3)
+    (output / "REJOIN.flag").touch()
+    wait_for("MANUAL")
+    p2 = lan_checks(output / "P2")
+    assert "removed" in p2["lobby_kicked"]["error"] and p2["back"]["slot"] == "2", p2
+    for slot in (1, 2, 4):
+        survivor = lan_checks(output / f"P{slot}")
+        assert survivor["completed"]["code"] == code and survivor["completed"]["occupied"] == "11"
+    print("Relay loss, pause after waiting with Leave open, direct survivors, return under one code, lobby kick and manual rejoin passed")
+
+
+def check_group(exe, output, count=4, chat=False, online=None):
     controls = chat and count == 4
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as discovery:
         discovery.bind(("127.0.0.1", 0))
@@ -1081,7 +1140,16 @@ def check_group(exe, output, count=4, chat=False):
     slots = range(1, count + 1)
     names = ",".join(GROUP_NAMES[:count]) + "," * (4 - count)
     teams = "0011"[:count].ljust(4, "-")
+    server = proxy = None
+    stop = threading.Event()
+    drop_once = set()
     try:
+        if online:
+            server, address = start_lobby_server(output)
+        if online == "relay":
+            # Force independent loss of P1's first peer notice and a relay notice.
+            drop_once.update((b"CCO2 peer\nhost\n", b"CCO2 relayed\n"))
+            proxy, address = start_delay_proxy(address, 0, stop, drop_once)
         for slot in slots:
             # Give the host the display while it navigates into the scenario.
             if slot == 2:
@@ -1090,15 +1158,24 @@ def check_group(exe, output, count=4, chat=False):
                     if time.monotonic() > deadline or processes[0].poll() is not None:
                         raise RuntimeError(f"Host did not open the lobby in {output}")
                     time.sleep(0.05)
+                if online:
+                    code = lan_checks(output / "P1")["hosting"]["code"]
+                    assert len(code) == 6, "Missing CCO2 invitation before mixed routes can be established"
+                    check_listing(address, code, None if online == "code" else 1)
+                    (output / "CODE.flag").write_text(code + "\n")
             run = output / f"P{slot}"
             run.mkdir()
-            stage(Path.cwd(), run, group_script(slot, count, controls))
+            stage(Path.cwd(), run, group_script(slot, count, controls, online))
             settings = run / "Userdata/Settings.ini"
             settings.write_text(settings.read_text().replace("KeyMap = 17", f"KeyMap = {16 + slot}"))
             env = dict(os.environ, CCCP_UI_SCRIPT=str(run / "steps"), CCCP_NET_NAME=GROUP_NAMES[slot - 1],
                        CCCP_LAN_TEST_PORT=port, CCCP_LOBBY_SERVER="-", CCCP_SETTINGSPATH=str(settings),
                        SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT="0xFFFF/0xFFFF")
             env.setdefault("LP_NUM_THREADS", "1")
+            if online:
+                settings.write_text(settings.read_text().replace("SettingsMan\n", f"SettingsMan\n\tPlayerNetworkName = {GROUP_NAMES[slot - 1]}\n"))
+                env["CCCP_LOBBY_SERVER"] = address
+                env["CCCP_NET_FORCE_RELAY"] = "1" if online == "relay" or (online == "mixed" and slot == 3) else "0"
             if slot == 1:
                 env["CCCP_NET_TEST_START_TIMEOUT_S"] = "4"
             if slot == 2:
@@ -1122,7 +1199,11 @@ def check_group(exe, output, count=4, chat=False):
 
         group = barrier("CANCEL")
         host = group[0]
-        assert group[-1]["games"]["listed"] == f"{count - 1}/4", group[-1]["games"]
+        assert group[-1]["games"]["listed"] == ("" if online == "code" else f"{count - 1}/4"), group[-1]["games"]
+        if online:
+            check_listing(address, code, None if online == "code" else count)
+            if count == 4:
+                check_full(address, code)
         assert host["incompatible"]["activity"] == host["hosting"]["activity"] == "Base.rte/Skirmish Defense"
         assert "cannot fit" in host["incompatible"]["error"], host["incompatible"]
         for slot, checks in enumerate(group, 1):
@@ -1137,14 +1218,31 @@ def check_group(exe, output, count=4, chat=False):
             assert "Timed out" in cancelled["ending"] and cancelled["match"] == host["cancelled"]["match"], cancelled
             assert cancelled["phase"] == "cancelled" and cancelled["ready_mask"] == "0" and cancelled["tick"] == "0", cancelled
             assert cancelled["slot"] == str(slot) and cancelled["teams"] == teams, cancelled
+        if proxy:
+            assert not drop_once, drop_once
+            # The frozen roster still needs an acknowledgement when its public
+            # listing was already full. P1 must retry with a fresh revision.
+            drop_once.add(b"CCO2 hosted\n")
         (output / "RETRY.flag").touch()
         launched = [checks["playing"] for checks in barrier("PLAYING")]
         assert len({p["match"] for p in launched}) == 1 and len(launched) == count
         for slot, state in enumerate(launched, 1):
             assert state["match"] not in ("0", host["cancelled"]["match"]) and int(state["tick"]) >= 120, state
-            assert state["route"] == "LAN" and state["slot"] == str(slot) and state["view"] == str(slot - 1), state
+            if online != "mixed":
+                assert state["route"] == ("relay" if online == "relay" else "direct" if online else "LAN"), state
+            assert state["slot"] == str(slot) and state["view"] == str(slot - 1), state
             assert state["names"] == host["roster"]["names"] and state["teams"] == teams and state["cpus"] == "12", state
             assert state["fire"] == str(16 + slot), state
+        if online:
+            assert not drop_once, drop_once
+            check_listing(address, code)
+            assert all(0 < int(p["max_wire_bytes"]) <= 1200 for p in launched)
+            returned = [checks["cancelled"] for checks in group]
+            assert all(p["code"] == code for p in returned), returned
+            if online == "mixed":
+                check_mixed(launched, returned, code)
+                if not controls:
+                    check_relay_loss(output, server, address, code)
         if controls:
             (output / "RACE.flag").touch()
             deadline = time.monotonic() + 180
@@ -1160,10 +1258,16 @@ def check_group(exe, output, count=4, chat=False):
         for slot in slots:
             log = (output / f"P{slot}/process.log").read_text(errors="replace")
             assert "DESYNC" not in log and log.count("launch cancelled before the first update") == 1 and log.count("first update released") == ({1: 4, 2: 2, 3: 3, 4: 4}[slot] if controls else 1), log[-2500:]
-        print(f"LAN {count - 1}/4 listing, {count} slots, two CPUs, rejected switch, readiness reset, load timeout and retry passed")
+        if online:
+            assert (output / "lobby_server.log").read_text().count("new game from") == 1
+        listing = "private code" if online == "code" else f"{online or 'LAN'} {count - 1}/4 listing"
+        print(f"{listing}, {count} slots, two CPUs, rejected switch, readiness reset, load timeout and retry passed")
         print("Match", launched[0]["match"], "updates", [p["tick"] for p in launched])
     finally:
-        for proc in processes:
+        stop.set()
+        if proxy:
+            proxy.join()
+        for proc in processes + ([server] if server else []):
             if proc.poll() is None:
                 proc.kill()
             proc.wait()
@@ -1173,10 +1277,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, default=Path("build/CortexCommand"))
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--group", nargs="?", const=4, type=int, choices=(3, 4), help="three or four LAN players, load timeout and retry")
+    parser.add_argument("--group", nargs="?", const=4, type=int, choices=(3, 4), help="three or four players, load timeout and retry")
     parser.add_argument("--long-agreement", action="store_true", help="pad the agreement text so lobby messages need splitting")
-    parser.add_argument("--online", choices=("list", "code", "relay"),
-                        help="play through a local lobby server: join from its list, by the code, or with the relay forced")
+    parser.add_argument("--online", choices=("list", "code", "relay", "mixed"),
+                        help="play through a local lobby server: join from its list, by code, or force the relay for all clients or only P3 (mixed)")
     parser.add_argument("--chat", action="store_true", help="have both players send a chat line in the first match, one of them while the game is paused")
     parser.add_argument("--force-resync", type=int, metavar="UPDATE",
                         help="have the host rebuild both games from its own at this sim update of the first match, as it does when the joiner can't be corrected with less")
@@ -1190,6 +1294,8 @@ if __name__ == "__main__":
     parser.add_argument("--stats", nargs="?", const="local", metavar="ADDRESS",
                         help="have both games report match stats: to a local lobby server whose stored lines are checked, or to ADDRESS, only checking that the matches play")
     args = parser.parse_args()
+    if args.online == "mixed" and args.group != 4:
+        parser.error("--online mixed needs --group 4")
     if args.server_delay_ms and not args.online:
         parser.error("--server-delay-ms needs --online")
     if args.disband and (args.online or args.change_setup):
@@ -1198,7 +1304,8 @@ if __name__ == "__main__":
         output = (args.output or Path(scratch)).resolve()
         output.mkdir(parents=True, exist_ok=True)
         if args.group:
-            check_group(args.exe.resolve(), output, args.group, args.chat)
-            test(args.exe.resolve(), output, leave_during_load=True)
+            check_group(args.exe.resolve(), output, args.group, args.chat, args.online)
+            if not args.online:
+                test(args.exe.resolve(), output, leave_during_load=True)
         else:
             test(args.exe.resolve(), output, args.long_agreement, args.online, args.force_resync, args.server_delay_ms, args.chat, args.force_desync, args.fog, args.stats, args.change_setup, args.disband)

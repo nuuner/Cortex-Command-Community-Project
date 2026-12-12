@@ -73,7 +73,7 @@ void LANGamesGUI::UpdateGamesList() {
 	const std::vector<NetLobby::Game>& games = NetLobby::GetGames();
 	std::string listedGames;
 	for (const NetLobby::Game& game: games) {
-		listedGames += GetGameKey(game) + game.HostName + game.Activity + game.Scene + (game.Online ? "1" : "0") + std::format("{}/{} v{}\n", game.Occupied, game.Capacity, game.Version);
+		listedGames += GetGameKey(game) + game.HostName + game.Activity + game.Scene + (game.Online ? "1" : "0") + std::format("{}/{} v{} full={}\n", game.Occupied, game.Capacity, game.Version, game.Full);
 	}
 	if (listedGames != m_ListedGames) {
 		m_ListedGames = listedGames;

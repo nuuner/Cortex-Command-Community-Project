@@ -1,6 +1,7 @@
 #include "NetLobbyServer.h"
 
 #include "SettingsMan.h"
+#include "NetFragments.h"
 
 #include <algorithm>
 #include <charconv>
@@ -9,7 +10,7 @@
 namespace RTE::NetLobbyServer {
 
 	namespace {
-		constexpr size_t c_MaxDatagram = 1200;
+		constexpr size_t c_MaxDatagram = NetFragments::c_MaxDatagramSize;
 		constexpr size_t c_MaxGames = 40;
 		constexpr size_t c_NameMax = 32;
 		constexpr size_t c_TitleMax = 64;
@@ -37,8 +38,8 @@ namespace RTE::NetLobbyServer {
 		}
 
 		/// Reads a whole decimal number within [0, max].
-		bool ReadNumber(std::string_view text, unsigned max, unsigned& out) {
-			unsigned value = 0;
+		template <class T> bool ReadNumber(std::string_view text, uint64_t max, T& out) {
+			T value = 0;
 			auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
 			if (text.empty() || error != std::errc() || end != text.data() + text.size() || value > max || text.front() < '0' || text.front() > '9') {
 				return false;
@@ -124,14 +125,14 @@ namespace RTE::NetLobbyServer {
 			if (!ReadAddress(field(0), reply.Public)) {
 				return none;
 			}
-		} else if (verb == "hosted" && fields == 2) {
+		} else if (verb == "hosted" && fields == 3) {
 			reply.What = Reply::Kind::Hosted;
 			reply.Code = CleanCode(field(0));
 			reply.Secret = std::string(field(1));
-			if (reply.Code.empty() || !IsHex16(reply.Secret)) {
+			if (reply.Code.empty() || !IsHex16(reply.Secret) || !ReadNumber(field(2), UINT64_MAX, reply.Revision)) {
 				return none;
 			}
-		} else if (verb == "games" && fields >= 2 && (fields - 2) % 5 == 0 && (fields - 2) / 5 <= c_MaxGames) {
+		} else if (verb == "games" && fields >= 2 && (fields - 2) % 7 == 0 && (fields - 2) / 7 <= c_MaxGames) {
 			reply.What = Reply::Kind::Games;
 			unsigned page = 0;
 			if (!ReadNumber(field(0), 65535, page) || (field(1) != "0" && field(1) != "1")) {
@@ -139,7 +140,7 @@ namespace RTE::NetLobbyServer {
 			}
 			reply.Page = static_cast<int>(page);
 			reply.More = field(1) == "1";
-			for (size_t at = 2; at < fields; at += 5) {
+			for (size_t at = 2; at < fields; at += 7) {
 				ListedGame game;
 				game.Code = CleanCode(field(at));
 				game.Name = SettingsMan::PlayerNameSafe(field(at + 1));
@@ -149,6 +150,13 @@ namespace RTE::NetLobbyServer {
 					return none;
 				}
 				game.Full = field(at + 4) == "1";
+				unsigned occupied = 0, capacity = 0;
+				if (!ReadNumber(field(at + 5), 4, occupied) || !ReadNumber(field(at + 6), 4, capacity) ||
+				    !occupied || capacity < 2 || occupied > capacity || (occupied == capacity && !game.Full)) {
+					return none;
+				}
+				game.Occupied = static_cast<int>(occupied);
+				game.Capacity = static_cast<int>(capacity);
 				reply.Games.push_back(std::move(game));
 			}
 		} else if (verb == "peer" && fields == 7) {
@@ -164,8 +172,8 @@ namespace RTE::NetLobbyServer {
 			if (reply.Code.empty() || !IsHex16(reply.Token) || !IsHex16(reply.Key) || !ReadAddress(field(4), reply.Public) || !ReadAddress(field(5), reply.LAN)) {
 				return none;
 			}
-		} else if ((verb == "nogame" || verb == "full") && fields == 1) {
-			reply.What = verb == "full" ? Reply::Kind::Full : Reply::Kind::NoGame;
+		} else if ((verb == "nogame" || verb == "full" || verb == "mismatch") && fields == 1) {
+			reply.What = verb == "full" ? Reply::Kind::Full : verb == "mismatch" ? Reply::Kind::Mismatch : Reply::Kind::NoGame;
 			reply.Code = CleanCode(field(0));
 			if (reply.Code.empty()) {
 				return none;
@@ -182,21 +190,42 @@ namespace RTE::NetLobbyServer {
 		return reply;
 	}
 
-	std::string Host(const std::string& secret, bool isPublic, const std::string& version, const std::string& name, const std::string& activity, const std::string& scene, bool full, const sockaddr_in& lan) {
-		std::string message = std::string(c_Magic) + "host\n" + secret + (isPublic ? "\npublic\n" : "\nprivate\n") + Clean(version, c_VersionMax) + "\n" + Clean(name, c_NameMax) + "\n" + Clean(activity, c_TitleMax) + "\n" + Clean(scene, c_TitleMax) + "\n" + (full ? "1\n" : "0\n") + AddressText(lan);
+	std::string Host(const std::string& secret, bool isPublic, const std::string& version, const std::string& name, const std::string& activity, const std::string& scene, const sockaddr_in& lan, uint64_t revision, const Admission& admission) {
+		auto tokens = [](const std::vector<std::string>& list) {
+			std::string result;
+			for (const auto& token: list) {
+				if (!result.empty()) {
+					result += ',';
+				}
+				result += token;
+			}
+			return result.empty() ? "-" : result;
+		};
+		std::string message = std::string(c_Magic) + "host\n" + secret + (isPublic ? "\npublic\n" : "\nprivate\n") + Clean(version, c_VersionMax) + "\n" + Clean(name, c_NameMax) + "\n" + Clean(activity, c_TitleMax) + "\n" + Clean(scene, c_TitleMax) + "\n" + (admission.Full ? "1\n" : "0\n");
+		message += std::to_string(1 + admission.Accepted.size()) + "\n" + std::to_string(admission.Capacity) + "\n" + AddressText(lan) + "\n" + std::to_string(revision);
+		message += "\n" + tokens(admission.Accepted) + "\n" + tokens(admission.Released);
 		return Padded(std::move(message), 64);
 	}
 
-	std::string Unhost(const std::string& secret) {
-		return Padded(std::string(c_Magic) + "unhost\n" + secret, 64);
+	std::string Unhost(const std::string& secret, uint64_t revision) {
+		return Padded(std::string(c_Magic) + "unhost\n" + secret + "\n" + std::to_string(revision), 64);
 	}
 
 	std::string List(const std::string& version, int page) {
 		return Padded(std::string(c_Magic) + "list\n" + Clean(version, c_VersionMax) + "\n" + std::to_string(std::clamp(page, 0, 65535)), c_MaxDatagram);
 	}
 
-	std::string Join(const std::string& code, const sockaddr_in& lan) {
-		return Padded(std::string(c_Magic) + "join\n" + code + "\n" + AddressText(lan), 300);
+	std::string Join(const std::string& code, const sockaddr_in& lan, const std::string& version) {
+		return Padded(std::string(c_Magic) + "join\n" + code + "\n" + AddressText(lan) + "\n" + Clean(version, c_VersionMax), 300);
+	}
+
+	std::string RelayHeader(std::string_view token, std::string_view key) {
+		constexpr std::string_view prefix = "CCO2 data\n";
+		static_assert(prefix.size() + 2 * 17 == NetFragments::c_RelayHeaderBytes);
+		if (!IsHex16(token) || !IsHex16(key)) {
+			return {};
+		}
+		return std::string(prefix) + std::string(token) + "\n" + std::string(key) + "\n";
 	}
 
 	std::string Relay(const std::string& key) {

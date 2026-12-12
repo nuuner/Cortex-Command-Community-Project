@@ -372,7 +372,7 @@ void HandleMainArgs(int argCount, char** argValue) {
 /// Polls the SDL event queue and passes events to be handled by the relevant managers.
 /// </summary>
 /// Plays a script of clicks, key presses and screen dumps, for trying the menus and taking pictures of them with no one at the machine.
-/// The script is the file that CCCP_UI_SCRIPT names, with a command on each line: wait <ms>, waitfile <path>, waitlan <field> <value>, waitopengame (until the list of games has one with room), touch <path>, move <x> <y>, click <x> <y>, key <scancode>, keydown <scancode>, keyup <scancode>, type <text>, typefile <path>, rel <dx> <dy>, button <button> <down>, shot <name>, lanstate <label>, quit. Positions are in game pixels.
+/// The script is the file that CCCP_UI_SCRIPT names, with a command on each line: wait <ms>, waitfile <path>, waitlan <field> <value>, openendprompt, waitopengame (until the list of games has one with room), touch <path>, move <x> <y>, click <x> <y>, key <scancode>, keydown <scancode>, keyup <scancode>, type <text>, typefile <path>, rel <dx> <dy>, button <button> <down>, shot <name>, lanstate <label>, quit. Positions are in game pixels.
 static void RunUIScript() {
 	static std::ifstream script;
 	static bool opened = false;
@@ -423,6 +423,7 @@ static void RunUIScript() {
 		    (lobbyField == "chat" && NetLockstep::GetChatLines().size() == static_cast<size_t>(lobbyValue)) ||
 		    (lobbyField == "active" && NetLockstep::IsActive() == lobbyValue) ||
 		    (lobbyField == "device" && NetLobby::GetOwnDevice() == lobbyValue) ||
+		    (lobbyField == "waiting" && NetLockstep::GetOverlayText().starts_with("Waiting for ") == bool(lobbyValue)) ||
 		    (lobbyField == "paused" && NetLockstep::IsActive() &&
 		     (lobbyValue ? NetLockstep::GetOverlayText().starts_with("PAUSED") : NetLockstep::GetOverlayText().empty())) ||
 		    (lobbyField == "occupied" && roster.occupied == lobbyValue && NetLobby::HasPeer()) ||
@@ -433,6 +434,34 @@ static void RunUIScript() {
 		    (lobbyField == "tick" && NetLockstep::IsActive() && NetLockstep::GetSimUpdate() >= lobbyValue)) {
 			lobbyField.clear();
 		}
+	}
+	auto pressKey = [&](int scancode) {
+		for (bool down: {true, false}) {
+			SDL_Event event{};
+			event.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+			event.key.windowID = SDL_GetWindowID(g_WindowMan.GetWindow());
+			event.key.scancode = static_cast<SDL_Scancode>(scancode);
+			event.key.key = SDL_GetKeyFromScancode(event.key.scancode, SDL_KMOD_NONE, false);
+			event.key.down = down;
+			events.emplace_back(now + (down ? 0 : 120), event);
+		}
+		nextCommandTime = now + 300;
+	};
+	// A temporary connection wait dismisses destructive confirmations and
+	// changes F10 to Leave. Retry only from the actual pause menu.
+	static bool openingEndPrompt = false;
+	if (openingEndPrompt) {
+		if (!events.empty() || now < nextCommandTime) {
+			return;
+		}
+		const auto overlay = NetLockstep::GetOverlayText();
+		if (!overlay.starts_with("End this match for everyone?")) {
+			if (overlay.starts_with("PAUSED")) {
+				pressKey(SDL_SCANCODE_F10);
+			}
+			return;
+		}
+		openingEndPrompt = false;
 	}
 	while (script.is_open() && lobbyField.empty() && events.empty() && fileWaitedFor.empty() && !openGameWaitedFor && now >= nextCommandTime) {
 		std::string command;
@@ -466,6 +495,9 @@ static void RunUIScript() {
 			script >> fileWaitedFor;
 		} else if (command == "waitlan") {
 			script >> lobbyField >> lobbyValue;
+		} else if (command == "openendprompt") {
+			openingEndPrompt = true;
+			return;
 		} else if (command == "testguestrequests") {
 			NetLockstep::TestGuestRequests();
 		} else if (command == "waitopengame") {
@@ -486,16 +518,7 @@ static void RunUIScript() {
 		} else if (command == "key") {
 			int scancode = 0;
 			script >> scancode;
-			for (bool down: {true, false}) {
-				SDL_Event event{};
-				event.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
-				event.key.windowID = windowID;
-				event.key.scancode = static_cast<SDL_Scancode>(scancode);
-				event.key.key = SDL_GetKeyFromScancode(event.key.scancode, SDL_KMOD_NONE, false);
-				event.key.down = down;
-				events.emplace_back(now + (down ? 0 : 120), event);
-			}
-			nextCommandTime = now + 300;
+			pressKey(scancode);
 		} else if (command == "keydown" || command == "keyup") {
 			int scancode = 0;
 			script >> scancode;
@@ -577,7 +600,7 @@ static void RunUIScript() {
 			          << '\t' << roster.revision << '\t' << int(roster.ready) << '\t' << (NetLobby::IsRelayed() ? "relay" : NetLobby::IsOnline() ? "direct" : "LAN")
 			          << '\t' << (active ? "playing" : NetLobby::WasCancelled() ? "cancelled" : NetLobby::IsStarting() ? "preparing" : "lobby")
 			          << '\t' << listed << '\t' << NetLobby::GetMatchID() << '\t' << (active ? NetLockstep::GetSimUpdate() : 0)
-			          << '\t' << view << '\t' << setup.ActivityPreset << '\t' << NetLobby::GetDisagreement() << std::endl;
+			          << '\t' << view << '\t' << setup.ActivityPreset << '\t' << NetLobby::GetDisagreement() << '\t' << NetLockstep::MaxWireBytes() << std::endl;
 		} else if (command == "shot") {
 			std::string name;
 			script >> name;

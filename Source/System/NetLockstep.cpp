@@ -1569,6 +1569,9 @@ bool NetLockstep::AwaitFrame(Tick inputUpdate, Lines lines) {
 	}
 	s_Group.blocked.reset();
 	while (s_Match->Error().empty()) {
+		if (s_StartedFromMenus && !s_LocalPlayer) {
+			NetLobby::MaintainCode(s_Match->Links().Socket());
+		}
 		s_Match->Pump();
 		if (!s_Match->Error().empty()) {
 			break;
@@ -2047,6 +2050,10 @@ void NetLockstep::BeginSimUpdate() {
 	}
 }
 
+size_t NetLockstep::MaxWireBytes() {
+	return s_Match ? s_Match->Links().MaxWireBytes() : 0;
+}
+
 void NetLockstep::TestGuestRequests() {
 	if (std::getenv("CCCP_UI_SCRIPT") && s_LocalPlayer && IsPaused() && s_PausedBy != s_LocalPlayer) {
 		s_PendingLines.insert(s_PendingLines.end(), {"Z 0", "R", "X", "K 2"});
@@ -2161,6 +2168,9 @@ bool NetLockstep::KeepWaiting(Clock::time_point waitStart, Clock::time_point& la
 				const auto next = s_Match->WaitStatus(waitStart, now, limit);
 				slot = next.silent ? next.slot : -1;
 			} while (slot > 0);
+			// A waiting-screen Leave prompt belongs to that wait. Clearing
+			// only the text leaves a hidden confirmation consuming Escape.
+			s_ConfirmAction.reset();
 			s_WaitText.clear();
 			return true;
 		}
