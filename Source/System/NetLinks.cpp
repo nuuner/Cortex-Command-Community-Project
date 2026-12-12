@@ -21,6 +21,7 @@ namespace {
 		uint32_t sequence;
 		std::string payload;
 		Clock::time_point sent{};
+		uint8_t nextPiece = 0; //!< Resume here if the local send queue fills during a burst.
 	};
 
 	struct Incoming {
@@ -67,6 +68,16 @@ namespace {
 		return number;
 	}
 
+	bool SendNow(int socket, const sockaddr_in& endpoint, std::string_view wire) {
+#ifdef _WIN32
+		constexpr int flags = 0; // NetSocket::OpenUDP sets FIONBIO.
+#else
+		constexpr int flags = MSG_DONTWAIT;
+#endif
+		const int size = static_cast<int>(wire.size());
+		return sendto(socket, wire.data(), size, flags, reinterpret_cast<const sockaddr*>(&endpoint), sizeof(endpoint)) == size;
+	}
+
 	bool SameEndpoint(const sockaddr_in& a, const sockaddr_in& b) {
 		return a.sin_family == b.sin_family && a.sin_addr.s_addr == b.sin_addr.s_addr && a.sin_port == b.sin_port;
 	}
@@ -75,6 +86,7 @@ namespace {
 struct NetLinks::State {
 	int local;
 	int socket;
+	Sender sender;
 	std::array<std::optional<Peer>, 4> peers;
 	size_t next = 0;
 
@@ -86,11 +98,13 @@ struct NetLinks::State {
 	}
 
 	// Sequence zero carries just a cumulative acknowledgement, also used as an idle heartbeat.
-	void Transmit(int slot, uint8_t channel, uint32_t sequence, std::string_view payload) {
+	bool Transmit(int slot, uint8_t channel, Outgoing* message = nullptr) {
+		const uint32_t sequence = message ? message->sequence : 0;
+		const std::string_view payload = message ? std::string_view(message->payload) : std::string_view{};
 		Peer& peer = *peers[slot];
 		Stream& stream = peer.streams[channel];
 		const uint8_t count = static_cast<uint8_t>((payload.size() + c_LinkPieceBytes - 1) / c_LinkPieceBytes);
-		uint8_t index = 0;
+		uint8_t index = message ? message->nextPiece : 0;
 		do {
 			std::string wire(c_Magic);
 			wire.reserve(c_LinkHeaderBytes + c_LinkPieceBytes);
@@ -105,12 +119,22 @@ struct NetLinks::State {
 			Append(wire, sequence);
 			Append(wire, stream.contiguous);
 			wire += payload.substr(index * c_LinkPieceBytes, c_LinkPieceBytes);
-			sendto(socket, wire.data(), static_cast<int>(wire.size()), 0, reinterpret_cast<const sockaddr*>(&peer.endpoint), sizeof(peer.endpoint));
+			const bool sent = sender ? sender(socket, peer.endpoint, wire) : SendNow(socket, peer.endpoint, wire);
+			if (!sent) {
+				if (message) {
+					message->nextPiece = index;
+				}
+				return false;
+			}
 		} while (++index < count);
+		if (message) {
+			message->nextPiece = 0;
+		}
 		// A retransmission may be discarded as a duplicate, including its piggybacked ack.
 		if (!sequence || sequence > stream.sent) {
 			stream.oweAck = false;
 		}
+		return true;
 	}
 };
 
@@ -259,6 +283,8 @@ std::optional<NetLinks::Packet> NetLinks::TakeNext(std::optional<Channel> channe
 	return std::nullopt;
 }
 
+void NetLinks::SetSender(Sender sender) { m_State->sender = std::move(sender); }
+
 void NetLinks::Pump() {
 	if (m_State->socket < 0) {
 		return;
@@ -294,7 +320,9 @@ void NetLinks::Pump() {
 			if (!stream.outgoing.empty()) {
 				Outgoing& first = stream.outgoing.front();
 				if (first.sequence <= stream.sent && now - first.sent >= c_Retry) {
-					m_State->Transmit(slot, channel, first.sequence, first.payload);
+					if (!m_State->Transmit(slot, channel, &first)) {
+						continue;
+					}
 					first.sent = now;
 				}
 			}
@@ -304,18 +332,17 @@ void NetLinks::Pump() {
 					continue;
 				}
 				const size_t pieces = (message.payload.size() + c_LinkPieceBytes - 1) / c_LinkPieceBytes;
-				if (pieces > budget) {
+				if (pieces > budget || !m_State->Transmit(slot, channel, &message)) {
 					break;
 				}
 				budget -= pieces;
-				m_State->Transmit(slot, channel, message.sequence, message.payload);
 				stream.sent = message.sequence;
 				message.sent = now;
 			}
 			const bool heartbeat = channel == static_cast<uint8_t>(Channel::Control) && now - peer->heartbeat >= c_Heartbeat;
 			if (stream.oweAck || heartbeat) {
-				m_State->Transmit(slot, channel, 0, {});
-				if (heartbeat) {
+				const bool sent = m_State->Transmit(slot, channel);
+				if (sent && heartbeat) {
 					peer->heartbeat = now;
 				}
 			}

@@ -687,6 +687,31 @@ static bool CheckLinks() {
 	const auto retry = read(aFD);
 	const auto separateAck = read(aFD);
 	expect("ack survives simultaneous retry", !moved.Accept(0, retry) && moved.Accept(0, separateAck));
+
+	// Simulate a full local send queue partway through a message and on an acknowledgement.
+	// Only the affected peer should have to wait for another pump.
+	expect("new sessions", host.Bind(1, a, 33, 42, 3) && host.Bind(2, other, 44, 42, 3));
+	expect("pending ack", host.Accept(1, wire(1, 33, 1, 0, 1, "fix", Channel::Recovery)));
+	expect("pending data", host.Send(1, original) && host.Send(1, "next") && host.Send(2, "independent"));
+	bool otherServiced = false;
+	int attempts = 0;
+	host.SetSender([&](int, const sockaddr_in& endpoint, std::string_view bytes) {
+		if (endpoint.sin_port == other.sin_port) {
+			otherServiced = bytes.ends_with("independent");
+			return true;
+		}
+		return ++attempts == 1 && bytes.ends_with(first);
+	});
+	host.Pump();
+	expect("defer failed stream", attempts == 3);
+	expect("other serviced on failure", otherServiced);
+	expect("unsent cannot be acknowledged", !host.Accept(1, wire(1, 33, 0, 0, 0, "", Channel::Input, 1)));
+	host.SetSender({});
+	host.Pump();
+	auto expectedAck = wire(1, 33, 0, 0, 0, "", Channel::Recovery, 1);
+	std::swap(expectedAck[4], expectedAck[5]);
+	expect("failed data retried", read(aFD).ends_with("end") && read(aFD).ends_with("next"));
+	expect("failed ack retried", read(aFD) == expectedAck);
 	return allPassed;
 }
 

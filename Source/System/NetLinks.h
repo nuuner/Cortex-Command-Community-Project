@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -40,6 +41,9 @@ namespace RTE {
 		/// False for an invalid message or full send window. Pump sends queued traffic and retries gaps.
 		bool Send(int slot, std::string_view payload) { return Send(slot, payload, Channel::Input); }
 		bool Send(int slot, std::string_view payload, Channel channel);
+		/// Optional nonblocking datagram sender for network simulation. Return false on local failure.
+		using Sender = std::function<bool(int socket, const sockaddr_in& endpoint, std::string_view wire)>;
+		void SetSender(Sender sender);
 		void Pump();
 		/// Decode one datagram after endpoint lookup. Only Take yields complete, ordered messages.
 		bool Accept(int slot, std::string_view wire);
