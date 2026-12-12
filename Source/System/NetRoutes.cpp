@@ -103,6 +103,14 @@ void NetRoutes::Forget(Route path) {
 	}
 }
 
+// Even when repeated copies make the send time ambiguous, a new input
+// ACK on the sole path proves delivery. Never refresh an RTT from that.
+void NetRoutes::Delivered(Route path) {
+	auto& sample = m_Paths[static_cast<size_t>(path)];
+	sample.losses = 0;
+	sample.delivered = true;
+}
+
 void NetRoutes::Sample(Route path, double rttMS, bool lost, Time now) {
 	auto& sample = m_Paths[static_cast<size_t>(path)];
 	if (lost) {
@@ -213,10 +221,13 @@ uint64_t NetRoutes::ProbeDue(Route path, Time now) {
 		if (!sample.ProbeExpired(now)) {
 			return 0;
 		}
-		Sample(path, 0, true, now);
+		if (!sample.delivered) {
+			Sample(path, 0, true, now);
+		}
 	} else if (now < sample.next && (!m_Choice || !m_Paths[static_cast<size_t>(*m_Choice)].losses || now - sample.sent < 250ms)) {
 		return 0;
 	}
+	sample.delivered = false;
 	sample.sent = now;
 	sample.next = now + (sample.losses || !m_Choice ? 250ms : 1s);
 	sample.pending = ++m_NextProbe;

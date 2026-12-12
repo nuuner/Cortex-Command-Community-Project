@@ -1441,6 +1441,14 @@ static bool CheckMeshRoutes() {
 	const auto standby = probes.ProbeDue(Route::Host, start + 250ms);
 	expect("standby cadence", standby && probes.Echo(Route::Host, standby, start + 350ms) &&
 	       !probes.ProbeDue(Route::Host, start + 1249ms) && probes.ProbeDue(Route::Host, start + 1250ms));
+	NetRoutes active = probes;
+	expect("active probe", active.ProbeDue(Route::Direct, start + 250ms));
+	active.Delivered(Route::Direct);
+	expect("active retry probe", active.ProbeDue(Route::Direct, start + 750ms));
+	active.Delivered(Route::Direct);
+	expect("ACKs keep active route without inventing RTT", active.ProbeDue(Route::Direct, start + 1250ms) &&
+	       active.Choose(start + 1250ms, false) == Route::Direct && active.RTTMS() == 50);
+	expect("ACKs cannot refresh stale RTT", active.Choose(start + 4100ms, false) == Route::Host);
 	expect("probe timeout", probes.ProbeDue(Route::Direct, start + 250ms) && probes.ProbeDue(Route::Direct, start + 750ms) &&
 	       probes.ProbeDue(Route::Direct, start + 1250ms) && probes.Choose(start + 1250ms, false) == Route::Host);
 
@@ -2090,6 +2098,35 @@ static bool CheckLinks() {
 	moved.Pump();
 	host.Pump();
 	expect("measured acknowledgement", host.RTTMS(1) > 0.0);
+
+	// Drop the first two copies of #1. Packet #4 buffers #2 and #3,
+	// then reordered #3 must contribute the only surviving copy of #1.
+	auto sendBurst = [&](int epoch) {
+		host.SetScope(42, epoch);
+		moved.SetScope(42, epoch);
+		expect("queue burst", host.Send(1, "one") && host.Send(1, "two") && host.Send(1, "three") && host.Send(1, "four"));
+		host.Pump();
+		read(aFD);
+		read(aFD);
+		return std::array{read(aFD), read(aFD)};
+	};
+	auto [third, fourth] = sendBurst(6);
+	expect("buffer history beyond gap", moved.Accept(0, fourth) && !moved.Accept(0, fourth) && !moved.Take());
+	auto conflict = third;
+	if (auto pos = conflict.find("three"); pos != std::string::npos) {
+		conflict[pos] = 'T';
+	}
+	expect("conflicting history rejected atomically", !moved.Accept(0, conflict) && !moved.Take());
+	expect("late history closes gap once", moved.Accept(0, third) && moved.Take().value_or(NetLinks::Packet{}).payload == "one" &&
+	       moved.Take().value_or(NetLinks::Packet{}).payload == "two" && moved.Take().value_or(NetLinks::Packet{}).payload == "three" &&
+	       moved.Take().value_or(NetLinks::Packet{}).payload == "four" && !moved.Accept(0, third) && !moved.Take());
+
+	// Drop the entire burst. One bounded retry can repair adjacent losses.
+	sendBurst(7);
+	std::this_thread::sleep_for(std::chrono::milliseconds(25));
+	host.Pump();
+	expect("retry adjacent gaps", moved.Accept(0, read(aFD)) && moved.Take().value_or(NetLinks::Packet{}).payload == "one" &&
+	       moved.Take().value_or(NetLinks::Packet{}).payload == "two" && moved.Take().value_or(NetLinks::Packet{}).payload == "three" && !moved.Take());
 
 	// If a retry coincides with an acknowledgement for the reverse stream, the receiver
 	// may discard the entire duplicate. The acknowledgement must still arrive on its own.
