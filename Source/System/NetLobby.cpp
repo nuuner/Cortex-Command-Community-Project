@@ -1416,7 +1416,7 @@ void NetLobby::HandleServerMessage(std::string_view datagram, const sockaddr_in&
 	// Server notices can contain private keys. Never record the raw traffic.
 	using Kind = NetLobbyServer::Reply::Kind;
 	NetLobbyServer::Reply reply = NetLobbyServer::Parse(datagram);
-	if (reply.What == Kind::None) {
+	if (reply.What == Kind::None || reply.What == Kind::Pair) {
 		return;
 	}
 	if (reply.What != Kind::Peer && reply.What != Kind::Hosted && reply.What != Kind::Expired) {
@@ -1645,13 +1645,13 @@ void NetLobby::Update() {
 				continue;
 			}
 			if (datagram.starts_with("L hello\n") ||
-			    (IsFromServer(sender) && datagram.starts_with("CCO2 data\n") && datagram.size() > NetFragments::c_RelayHeaderBytes &&
+			    (IsFromServer(sender) && datagram.starts_with(NetLobbyServer::c_DataPrefix) && datagram.size() > NetFragments::c_RelayHeaderBytes &&
 			     datagram.substr(NetFragments::c_RelayHeaderBytes).starts_with("L hello\n"))) {
 				if (!IsOnline()) {
 					Fuzzing::SaveSeed("lobby-host", std::string(datagram));
 				}
 				HandleHostSide(std::string(datagram), sender);
-			} else if (NetLobbyServer::IsServerMessage(datagram) && !datagram.starts_with("CCO2 data\n")) {
+			} else if (NetLobbyServer::IsServerMessage(datagram) && !datagram.starts_with(NetLobbyServer::c_DataPrefix)) {
 				HandleServerMessage(datagram, sender);
 			} else {
 				s_Links->AcceptFrom(sender, datagram);
@@ -1673,7 +1673,7 @@ void NetLobby::Update() {
 		socklen_t senderSize = sizeof(sender);
 		for (int received; (received = NetSocket::ReceiveNow(s_GameSocket, buffer, sizeof(buffer), reinterpret_cast<sockaddr*>(&sender), &senderSize)) > 0; senderSize = sizeof(sender)) {
 			std::string_view datagram(buffer, static_cast<size_t>(received));
-			if (NetLobbyServer::IsServerMessage(datagram) && !datagram.starts_with("CCO2 data\n")) {
+			if (NetLobbyServer::IsServerMessage(datagram) && !datagram.starts_with(NetLobbyServer::c_DataPrefix)) {
 				HandleServerMessage(datagram, sender);
 				if (s_State != State::Joined) {
 					return;
@@ -1875,7 +1875,7 @@ bool NetLobby::CheckModFilesAgreement() {
 	std::string ownText = "mod Mappack.rte\tversion 1, copy 00a1b2\n";
 	expect("platform mismatch", DescribeDisagreement("system\tmacOS or Linux\n", "system\tWindows 64-bit\n", "Renkar").find("different system") != std::string::npos);
 	expect("resolution mismatch", DescribeDisagreement("game resolution\t960 x 540\n", "game resolution\t640 x 360\n", "Renkar").find("different game resolution") != std::string::npos);
-	expect("simulation version", DescribeDisagreement("multiplayer version\t21\n", "multiplayer version\t20\n", "Renkar").find("different multiplayer version") != std::string::npos);
+	expect("simulation version", DescribeDisagreement("multiplayer version\t23\n", "multiplayer version\t22\n", "Renkar").find("different multiplayer version") != std::string::npos);
 	expect("unfinished agreement", !Agrees("checking mod files\tyes\n", "checking mod files\tyes\n"));
 	expect("names the mod", DescribeDisagreement(ownText, "mod Mappack.rte\tversion 1, copy 00c3d4\n", "Renkar") == "You and Renkar have a different mod Mappack.rte: yours is version 1, copy 00a1b2, theirs is version 1, copy 00c3d4.");
 	expect("waits for the other's hashes", DescribeDisagreement(ownText, c_CheckingModFilesLine + "\tyes\nmod Mappack.rte\tversion 1\n", "Renkar") == "Renkar is still checking their mods' files.");

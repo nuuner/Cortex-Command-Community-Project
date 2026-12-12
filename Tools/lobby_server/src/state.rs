@@ -713,6 +713,7 @@ impl State {
             Request::Join { code, lan, version } => {
                 return self.join(now, from, budget, code, lan, version)
             }
+            Request::Pairs { .. } => return out,
             Request::Relay { key } => self.relay(now, from, budget, key, &mut out),
             Request::Stats { line } => {
                 let q = &mut self.stats_quota;
@@ -1249,7 +1250,7 @@ mod tests {
     ) -> Out {
         let rev = s.games.get(secret).map_or(1, |g| g.revision + 1);
         let d = format!(
-            "CCO2 host\n{secret}\n{vis}\n{ver}\nBob\nDuel\nHills\n0\n1\n4\n{lan}\n{rev}\n-\n-"
+            "CCO3 host\n{secret}\n{vis}\n{ver}\nBob\nDuel\nHills\n0\n1\n4\n{lan}\n{rev}\n-\n-"
         );
         s.handle(now, a(from), &pad(d, 64))
     }
@@ -1271,7 +1272,7 @@ mod tests {
         let o = s.handle(
             now,
             a("7.7.7.7:7"),
-            &pad(format!("CCO2 list\n{ver}\n{page}"), size),
+            &pad(format!("CCO3 list\n{ver}\n{page}"), size),
         );
         if let Some((_, b)) = o.first() {
             assert!(b.len() <= size);
@@ -1301,7 +1302,7 @@ mod tests {
         } else {
             1 + accepted.split(',').count()
         };
-        let request = format!("CCO2 host\n{secret}\npublic\n12\nBob\nDuel\nHills\n0\n{occupied}\n{capacity}\n10.0.0.2:1\n{rev}\n{accepted}\n{released}");
+        let request = format!("CCO3 host\n{secret}\npublic\n12\nBob\nDuel\nHills\n0\n{occupied}\n{capacity}\n10.0.0.2:1\n{rev}\n{accepted}\n{released}");
         let mut reply = lines(&state.handle(now, a(HOST_V2), request.as_bytes()));
         if !reply.is_empty() {
             assert_eq!(reply.pop(), Some(rev.to_string()));
@@ -1313,7 +1314,7 @@ mod tests {
         state.handle(
             now,
             from,
-            &pad(format!("CCO2 join\n{code}\n{from}\n12"), 300),
+            &pad(format!("CCO3 join\n{code}\n{from}\n12"), 300),
         )
     }
 
@@ -1337,7 +1338,7 @@ mod tests {
         );
         let wrong = format!("{confirmed},{delayed}");
         let expired = host_v2(&mut state, 2 * S, secret, 4, 3, &wrong, "-");
-        assert_eq!(expired, vec!["CCO2 expired", secret, &delayed]);
+        assert_eq!(expired, vec!["CCO3 expired", secret, &delayed]);
         assert_eq!(state.games[secret].revision, 3);
         assert!(state.sessions.contains_key(&confirmed));
         let valid = format!("{confirmed},{earlier}");
@@ -1365,21 +1366,21 @@ mod tests {
             state.handle(
                 S,
                 a(HOST_V2),
-                format!("CCO2 unhost\n{secret}\n3").as_bytes(),
+                format!("CCO3 unhost\n{secret}\n3").as_bytes(),
             );
             assert!(codes_of(&list(&mut state, S, "12", 0, 1200)).is_empty());
             assert_eq!(host_v2(&mut state, S, secret, 4, 4, &accepted, "-"), hosted);
             state.handle(
                 S,
                 a(HOST_V2),
-                format!("CCO2 unhost\n{secret}\n5").as_bytes(),
+                format!("CCO3 unhost\n{secret}\n5").as_bytes(),
             );
             state.handle(
                 S,
                 a(HOST_V2),
-                format!("CCO2 disband\n{secret}\n4").as_bytes(),
+                format!("CCO3 disband\n{secret}\n4").as_bytes(),
             );
-            let disband = format!("CCO2 disband\n{secret}\n6");
+            let disband = format!("CCO3 disband\n{secret}\n6");
             state.handle(S, a("1.1.1.1:1001"), disband.as_bytes());
             assert_eq!(state.sessions.len(), 3);
             state.handle(S, a(HOST_V2), disband.as_bytes());
@@ -1396,7 +1397,7 @@ mod tests {
     fn v2_last_seat() {
         let mut state = st();
         let hosted = host_v2(&mut state, S, "-", 1, 4, "-", "-");
-        assert_eq!(hosted[0], "CCO2 hosted");
+        assert_eq!(hosted[0], "CCO3 hosted");
         let (code, secret) = (hosted[1].clone(), &hosted[2]);
         let [b, c, d, late_guest] = [1, 2, 3, 4].map(|p| SocketAddrV4::new(Ipv4Addr::LOCALHOST, p));
         let b_token = lines(&join_v2(&mut state, S, b, &code))[3].clone();
@@ -1422,7 +1423,7 @@ mod tests {
             .count();
         assert_eq!(occupied + pending, 4);
         let last_reply = join_v2(&mut state, 3 * S, late_guest, &code)[0].1.clone();
-        assert_eq!(last_reply, format!("CCO2 full\n{code}").into_bytes());
+        assert_eq!(last_reply, format!("CCO3 full\n{code}").into_bytes());
         assert!(!state.session_slot(late_guest, &code));
         let now = 2 * S + SESSION_TTL;
         for rev in 3..=6 {
@@ -1462,25 +1463,25 @@ mod tests {
         assert!(host_v2(&mut state, 3 * S, secret, 3, 4, "-", token).is_empty());
         assert_eq!(
             host_v2(&mut state, 3 * S, secret, 4, 4, reject, "-"),
-            vec!["CCO2 expired", secret, reject]
+            vec!["CCO3 expired", secret, reject]
         );
         assert_eq!(state.sessions.len(), 1);
         assert!(state.sessions.contains_key(token));
         state.handle(
             3 * S,
             a(HOST_V2),
-            format!("CCO2 unhost\n{secret}\n5").as_bytes(),
+            format!("CCO3 unhost\n{secret}\n5").as_bytes(),
         );
         assert!(host_v2(&mut state, 4 * S, secret, 4, 3, token, "-").is_empty());
         assert_eq!(
             lines(&join_v2(&mut state, 4 * S, c, code))[0],
-            "CCO2 nogame"
+            "CCO3 nogame"
         );
         // An unlisted match can run beyond CODE_HOLD with an unhost keepalive.
         state.handle(
             CODE_HOLD - S,
             a(HOST_V2),
-            format!("CCO2 unhost\n{secret}\n6").as_bytes(),
+            format!("CCO3 unhost\n{secret}\n6").as_bytes(),
         );
         let later = CODE_HOLD + 300 * S;
         assert_eq!(host_v2(&mut state, later, secret, 7, 3, token, "-"), hosted);
@@ -1526,9 +1527,9 @@ mod tests {
             codes.push(host_v2(&mut state, S, "-", 1, 4, "-", "-")[1].clone());
         }
         codes.sort();
-        let size = "CCO2 games\n0\n1\nAAAAAA\nBob\nDuel\nHills\n0\n1\n4".len();
+        let size = "CCO3 games\n0\n1\nAAAAAA\nBob\nDuel\nHills\n0\n1\n4".len();
         for (page, code) in codes.iter().enumerate() {
-            let req = format!("CCO2 list\n12\n{page}");
+            let req = format!("CCO3 list\n12\n{page}");
             let out = state.handle(S, a("2.2.2.2:2"), &pad(req.clone(), size));
             assert_eq!(out[0].1.len(), size);
             assert_eq!(lines(&out)[3], *code);
@@ -1610,7 +1611,7 @@ mod tests {
             .handle(
                 S,
                 a("1.1.1.1:1"),
-                format!("CCO2 unhost\n{secret}\n2").as_bytes()
+                format!("CCO3 unhost\n{secret}\n2").as_bytes()
             )
             .is_empty());
         assert!(codes_of(&list(&mut s, S, "12", 0, 1200)).is_empty());
@@ -1748,7 +1749,7 @@ mod tests {
     #[test]
     fn requests_over_the_rate_are_dropped() {
         let mut s = st();
-        let who = pad("CCO2 whoami".into(), 64);
+        let who = pad("CCO3 whoami".into(), 64);
         for i in 0..=REQUESTS_PER_SEC_PER_IP {
             let n = s.handle(Duration::ZERO, a("1.1.1.1:1"), &who).len();
             assert_eq!(n, usize::from(i < REQUESTS_PER_SEC_PER_IP));
@@ -1757,7 +1758,7 @@ mod tests {
         for _ in 0..100 {
             s.handle(S, a("1.1.1.1:1"), b"not ours");
         }
-        assert_eq!(s.handle(S, a("1.1.1.1:1"), &who).len(), 1); // non-CCO2 isn't counted
+        assert_eq!(s.handle(S, a("1.1.1.1:1"), &who).len(), 1); // non-CCO3 isn't counted
         s.expire(S);
         assert!(s.rates.is_empty());
     }
@@ -1767,24 +1768,24 @@ mod tests {
         let o = s.handle(
             Duration::ZERO,
             a("9.8.7.6:1234"),
-            &pad("CCO2 whoami".into(), 64),
+            &pad("CCO3 whoami".into(), 64),
         );
         assert_eq!(
             o,
-            vec![(a("9.8.7.6:1234"), b"CCO2 youare\n9.8.7.6:1234".to_vec())]
+            vec![(a("9.8.7.6:1234"), b"CCO3 youare\n9.8.7.6:1234".to_vec())]
         );
     }
     #[test]
     fn reply_is_never_longer_than_request() {
         let mut s = st();
         assert!(s
-            .handle(Duration::ZERO, a("1.1.1.1:1"), b"CCO2 whoami")
+            .handle(Duration::ZERO, a("1.1.1.1:1"), b"CCO3 whoami")
             .is_empty());
         assert_eq!(
             s.handle(
                 Duration::ZERO,
                 a("1.1.1.1:1"),
-                &pad("CCO2 whoami".into(), 64)
+                &pad("CCO3 whoami".into(), 64)
             )
             .len(),
             1
@@ -1834,7 +1835,7 @@ mod tests {
         s.handle(
             S,
             a("9.9.9.9:1000"),
-            format!("CCO2 unhost\n{secret}\n2").as_bytes(),
+            format!("CCO3 unhost\n{secret}\n2").as_bytes(),
         );
         assert!(lan_of(&s, S, &code).is_none());
         assert!(lan_of(&s, S, "NOSUCH").is_none());
@@ -1846,7 +1847,7 @@ mod tests {
         s.handle(
             S,
             a("1.1.1.1:1"),
-            format!("CCO2 unhost\n{secret}\n2").as_bytes(),
+            format!("CCO3 unhost\n{secret}\n2").as_bytes(),
         );
         for i in 0..MAX_GAMES_PER_IP {
             assert!(host(&mut s, S, &format!("1.1.1.1:{}", 10 + i), "-").is_some());
@@ -1875,7 +1876,7 @@ mod tests {
     fn a_game_too_big_for_any_page_is_skipped() {
         let mut s = st();
         let long = format!(
-            "CCO2 host\n-\npublic\n12\n{}\n{}\n{}\n0\n1\n4\n10.0.0.2:5\n1\n-\n-",
+            "CCO3 host\n-\npublic\n12\n{}\n{}\n{}\n0\n1\n4\n10.0.0.2:5\n1\n-\n-",
             "N".repeat(32),
             "A".repeat(64),
             "S".repeat(64)
@@ -1906,7 +1907,7 @@ mod tests {
         let mut s = st();
         hostv(&mut s, Duration::ZERO, "1.1.1.1:1", "-", "public", "1").unwrap();
         assert!(s
-            .handle(Duration::ZERO, a("7.7.7.7:7"), b"CCO2 list\n1\n0")
+            .handle(Duration::ZERO, a("7.7.7.7:7"), b"CCO3 list\n1\n0")
             .is_empty());
     }
     #[test]
@@ -1920,7 +1921,7 @@ mod tests {
             s.handle(
                 now,
                 a(&from),
-                format!("CCO2 unhost\n{secret}\n2").as_bytes(),
+                format!("CCO3 unhost\n{secret}\n2").as_bytes(),
             );
             assert!(s.games.len() <= 50);
         }
@@ -1941,7 +1942,7 @@ mod tests {
         lines(&host_raw(s, now, from, "-", lan, "public", "12"))[1].clone()
     }
     fn join_req(code: &str, lan: &str, size: usize) -> Vec<u8> {
-        pad(format!("CCO2 join\n{code}\n{lan}\n12"), size)
+        pad(format!("CCO3 join\n{code}\n{lan}\n12"), size)
     }
     fn total_len(out: &Out) -> usize {
         out.iter().map(|(_, b)| b.len()).sum()
@@ -1953,7 +1954,7 @@ mod tests {
     }
     impl Intro {
         fn frame(&self, key: &str, data: &[u8]) -> Vec<u8> {
-            let mut d = format!("CCO2 data\n{}\n{key}\n", self.token).into_bytes();
+            let mut d = format!("CCO3 data\n{}\n{key}\n", self.token).into_bytes();
             d.extend_from_slice(data);
             d
         }
@@ -2067,13 +2068,13 @@ mod tests {
         intro_of(&o)
     }
     fn relay_req(key: &str) -> Vec<u8> {
-        pad(format!("CCO2 relay\n{key}"), 64)
+        pad(format!("CCO3 relay\n{key}"), 64)
     }
     fn relayed_pair(s: &mut State, now: Duration, h: &str, j: &str) -> Intro {
         let i = intro(s, now, h, j);
         let secret = &s.codes[&s.sessions[&i.token].code];
         let refresh = format!(
-            "CCO2 host\n{secret}\npublic\n12\nBob\nDuel\nHills\n0\n2\n4\n10.0.0.2:5\n2\n{}\n-",
+            "CCO3 host\n{secret}\npublic\n12\nBob\nDuel\nHills\n0\n2\n4\n10.0.0.2:5\n2\n{}\n-",
             i.token
         );
         assert_eq!(s.handle(now, a(h), refresh.as_bytes()).len(), 1);
@@ -2103,7 +2104,7 @@ mod tests {
         assert_eq!(
             o[0].1,
             format!(
-                "CCO2 peer\njoiner\n{code}\n{}\n{}\n1.1.1.1:1000\n192.168.1.5:5000\nBob",
+                "CCO3 peer\njoiner\n{code}\n{}\n{}\n1.1.1.1:1000\n192.168.1.5:5000\nBob",
                 i.token, i.joiner_key
             )
             .into_bytes()
@@ -2112,7 +2113,7 @@ mod tests {
         assert_eq!(
             o[1].1,
             format!(
-                "CCO2 peer\nhost\n{code}\n{}\n{}\n2.2.2.2:2000\n192.168.1.6:6000\n-",
+                "CCO3 peer\nhost\n{code}\n{}\n{}\n2.2.2.2:2000\n192.168.1.6:6000\n-",
                 i.token, i.host_key
             )
             .into_bytes()
@@ -2146,20 +2147,20 @@ mod tests {
             a("2.2.2.2:2"),
             &join_req("ABCDEF", "10.0.0.2:1", 100),
         );
-        assert_eq!(o, vec![(a("2.2.2.2:2"), b"CCO2 nogame\nABCDEF".to_vec())]);
+        assert_eq!(o, vec![(a("2.2.2.2:2"), b"CCO3 nogame\nABCDEF".to_vec())]);
     }
     #[test]
     fn join_full_game_says_full() {
         let mut s = st();
         let d = pad(
-            "CCO2 host\n-\npublic\n12\nBob\nDuel\nHills\n1\n1\n4\n10.0.0.2:5\n2\n-\n-".into(),
+            "CCO3 host\n-\npublic\n12\nBob\nDuel\nHills\n1\n1\n4\n10.0.0.2:5\n2\n-\n-".into(),
             64,
         );
         let code = lines(&s.handle(Duration::ZERO, a("1.1.1.1:1"), &d))[1].clone();
         let o = s.handle(S, a("2.2.2.2:2"), &join_req(&code, "10.0.0.2:1", 100));
         assert_eq!(
             o,
-            vec![(a("2.2.2.2:2"), format!("CCO2 full\n{code}").into_bytes())]
+            vec![(a("2.2.2.2:2"), format!("CCO3 full\n{code}").into_bytes())]
         );
         assert!(s.sessions.is_empty());
     }
@@ -2168,7 +2169,7 @@ mod tests {
         let mut s = st();
         let code = game(&mut s, "1.1.1.1:1");
         let o = s.handle(11 * S, a("2.2.2.2:2"), &join_req(&code, "10.0.0.2:1", 100));
-        assert!(lines(&o)[0].starts_with("CCO2 nogame"));
+        assert!(lines(&o)[0].starts_with("CCO3 nogame"));
     }
     #[test]
     fn join_too_short_is_dropped() {
@@ -2246,14 +2247,14 @@ mod tests {
         assert_eq!(first.len(), 2);
         let d = pad(
             format!(
-                "CCO2 host\n{secret}\npublic\n12\nBob\nDuel\nHills\n1\n1\n4\n10.0.0.2:5\n2\n-\n-"
+                "CCO3 host\n{secret}\npublic\n12\nBob\nDuel\nHills\n1\n1\n4\n10.0.0.2:5\n2\n-\n-"
             ),
             64,
         );
         s.handle(2 * S, a(h), &d);
         assert_eq!(s.handle(3 * S, a(j), &req), first);
         s.expire(20 * S); // the listing lapsed (the session lives to 31 s)
-        assert_eq!(lines(&s.handle(21 * S, a(j), &req))[0], "CCO2 nogame");
+        assert_eq!(lines(&s.handle(21 * S, a(j), &req))[0], "CCO3 nogame");
     }
     #[test]
     fn join_limits_per_joiner_and_per_game() {
@@ -2283,7 +2284,7 @@ mod tests {
         }
         assert_eq!(
             lines(&s.handle(S, a("2.2.2.2:2000"), &join_req(&code, "10.0.0.1:1", 300)))[0],
-            "CCO2 full"
+            "CCO3 full"
         );
     }
     #[test]
@@ -2332,11 +2333,11 @@ mod tests {
                 (j, &i.joiner_key, h, &i.host_key)
             };
             let o = s.handle(S, a(first), &relay_req(fk));
-            let wait = format!("CCO2 relayasked\n{}", i.token).into_bytes();
+            let wait = format!("CCO3 relayasked\n{}", i.token).into_bytes();
             assert_eq!(o, vec![(a(second), wait)]);
             assert!(s.handle(S, a(j), &i.guest_data(b"L join\n...")).is_empty());
             let o = s.handle(S, a(second), &relay_req(sk));
-            let ok = format!("CCO2 relayed\n{}", i.token).into_bytes();
+            let ok = format!("CCO3 relayed\n{}", i.token).into_bytes();
             assert_eq!(o, vec![(a(j), ok.clone()), (a(h), ok)]);
             assert_eq!(
                 s.handle(S, a(j), &i.guest_data(b"12 a\n")),
@@ -2379,7 +2380,7 @@ mod tests {
         let o = s.handle(S, a(j), &relay_req(&i.joiner_key));
         assert_eq!(
             o,
-            vec![(a(j), format!("CCO2 relayed\n{}", i.token).into_bytes())]
+            vec![(a(j), format!("CCO3 relayed\n{}", i.token).into_bytes())]
         );
         assert_eq!(s.relays.len(), 1);
     }
@@ -2402,11 +2403,11 @@ mod tests {
         let (h, j) = ("1.1.1.1:1000", "2.2.2.2:2000");
         let i = intro(&mut s, Duration::ZERO, h, j);
         s.handle(S, a(j), &relay_req(&i.joiner_key));
-        let both = 2 * format!("CCO2 relayed\n{}", i.token).len();
-        let tight = pad(format!("CCO2 relay\n{}", i.host_key), both - 1);
+        let both = 2 * format!("CCO3 relayed\n{}", i.token).len();
+        let tight = pad(format!("CCO3 relay\n{}", i.host_key), both - 1);
         assert!(s.handle(S, a(h), &tight).is_empty());
         assert!(s.relays.is_empty());
-        let fits = pad(format!("CCO2 relay\n{}", i.host_key), both);
+        let fits = pad(format!("CCO3 relay\n{}", i.host_key), both);
         assert_eq!(total_len(&s.handle(S, a(h), &fits)), both);
     }
     #[test]
@@ -2414,15 +2415,15 @@ mod tests {
         let mut s = st();
         let j = "2.2.2.2:2000";
         relayed_pair(&mut s, Duration::ZERO, "1.1.1.1:1000", j);
-        let o = s.handle(S, a(j), &pad("CCO2 whoami".into(), 64));
-        assert_eq!(o, vec![(a(j), format!("CCO2 youare\n{j}").into_bytes())]);
+        let o = s.handle(S, a(j), &pad("CCO3 whoami".into(), 64));
+        assert_eq!(o, vec![(a(j), format!("CCO3 youare\n{j}").into_bytes())]);
     }
     #[test]
     fn relayed_cco2_request_is_handled_not_forwarded() {
         let mut s = st();
         let j = "2.2.2.2:2000";
         relayed_pair(&mut s, Duration::ZERO, "1.1.1.1:1000", j);
-        let o = s.handle(S, a(j), &pad("CCO2 list\n12\n0".into(), 100));
+        let o = s.handle(S, a(j), &pad("CCO3 list\n12\n0".into(), 100));
         assert_eq!(o.len(), 1);
         assert_eq!(o[0].0, a(j));
     }
@@ -2460,7 +2461,7 @@ mod tests {
         assert_eq!(s.handle(Duration::from_micros(1000), a(j), &d).len(), 1);
     }
     fn whoami() -> Vec<u8> {
-        pad("CCO2 whoami".into(), 64)
+        pad("CCO3 whoami".into(), 64)
     }
     #[test]
     fn send_budget_stops_relay_at_the_reserve_but_not_replies() {
@@ -2619,8 +2620,8 @@ mod tests {
             assert!(total_len(out) <= *len);
             for (to, b) in out.iter().filter(|(to, _)| *to == a(v)) {
                 let text = String::from_utf8_lossy(b);
-                assert!(text.starts_with("CCO2 peer") || text.starts_with("CCO2 relayasked"));
-                asked += usize::from(text.starts_with("CCO2 relayasked"));
+                assert!(text.starts_with("CCO3 peer") || text.starts_with("CCO3 relayasked"));
+                asked += usize::from(text.starts_with("CCO3 relayasked"));
                 assert_eq!(*to, a(v));
             }
         }
@@ -2690,7 +2691,7 @@ mod tests {
                 s.handle(now, a(&jp), &relay_req(&i.joiner_key));
                 s.handle(now, a(&hp), &relay_req(&i.host_key));
             }
-            s.handle(now, a(&hp), format!("CCO2 unhost\n{secret}\n2").as_bytes());
+            s.handle(now, a(&hp), format!("CCO3 unhost\n{secret}\n2").as_bytes());
         }
         assert_eq!(s.relays.len(), MAX_RELAYS_PER_IP);
         // honest pairs elsewhere still work
@@ -2758,7 +2759,7 @@ mod tests {
         s.handle(
             S,
             a("1.1.1.1:1"),
-            format!("CCO2 unhost\n{secret}\n2").as_bytes(),
+            format!("CCO3 unhost\n{secret}\n2").as_bytes(),
         );
         for i in 0..MAX_GAMES {
             assert!(host(&mut s, S, &ip(i), "-").is_some());
@@ -2769,7 +2770,7 @@ mod tests {
     }
 
     fn stats_dgram() -> Vec<u8> {
-        let mut d = String::from("CCO2 stats");
+        let mut d = String::from("CCO3 stats");
         for k in [
             "v=1",
             "match=0123456789abcdef",
@@ -2811,7 +2812,7 @@ mod tests {
         assert_eq!(got[0].0, a("1.2.3.4:5"));
         assert!(got[0].1.starts_with("v=1\tmatch=0123456789abcdef\tseq=1\t"));
         assert!(s.take_stats().is_empty());
-        assert!(s.handle(S, a("1.2.3.4:5"), b"CCO2 stats\nv=1").is_empty());
+        assert!(s.handle(S, a("1.2.3.4:5"), b"CCO3 stats\nv=1").is_empty());
         assert!(s.take_stats().is_empty());
     }
     #[test]
@@ -2831,7 +2832,7 @@ mod tests {
     #[test]
     fn stats_are_limited_per_day() {
         let mut s = st();
-        let len = String::from_utf8(stats_dgram()).unwrap().len() - "CCO2 stats\n".len();
+        let len = String::from_utf8(stats_dgram()).unwrap().len() - "CCO3 stats\n".len();
         let n = STATS_BYTES_PER_DAY / len;
         for i in 0..=n {
             // a new IP each time so only the daily cap can refuse
@@ -2857,7 +2858,7 @@ mod tests {
             let now = S * (60 * seq as u32);
             for (player, from) in [("2", "203.0.113.2:50001"), ("1", "198.51.100.1:50002")] {
                 let line = format!("v=1\tmatch=e4afc3bfcc444d33\tseq={seq}\tfinal=0\tver=16\tos=win\tplayer={player}\tlink=direct\tactivity=Bunker Breach\tscene=Dvorak Caves fortress\tplayed_s={}\tupdates=88377\tping_typ=38\tping_worst=555\tdelay_now=3\tdelay_max=20\twaits=125\twait_ms=15011\tframe_typ_ms=17\tframe_worst_ms=135\tdesyncs=0\trepairs=0\trepair_bytes=0\tlost=0\tsent=97848\tend=running", 60 * seq);
-                let datagram = format!("CCO2 stats\n{}", line.replace('\t', "\n"));
+                let datagram = format!("CCO3 stats\n{}", line.replace('\t', "\n"));
                 assert!(
                     matches!(parse(datagram.as_bytes()), Some(Request::Stats { line: l }) if l == line)
                 );
@@ -2883,7 +2884,7 @@ mod tests {
     fn desync_dgram() -> Vec<u8> {
         let data = "A".repeat(DESYNC_DATA_MAX);
         format!(
-            "CCO2 desync\nv=1\nmatch=0123456789abcdef\nplayer=1\nn=1\npart=1\nparts=1\ndata={data}"
+            "CCO3 desync\nv=1\nmatch=0123456789abcdef\nplayer=1\nn=1\npart=1\nparts=1\ndata={data}"
         )
         .into_bytes()
     }
@@ -2930,7 +2931,7 @@ mod tests {
         assert!(got[0]
             .1
             .starts_with("desync\tv=1\tmatch=0123456789abcdef\t"));
-        assert!(s.handle(S, a("1.2.3.4:5"), b"CCO2 desync\nv=1").is_empty());
+        assert!(s.handle(S, a("1.2.3.4:5"), b"CCO3 desync\nv=1").is_empty());
         assert!(s.take_stats().is_empty());
         s.expire(S * 120);
         assert!(s.desync_quota.ips.is_empty());
@@ -2949,7 +2950,7 @@ mod tests {
     #[test]
     fn desync_pieces_are_limited_per_day() {
         let mut s = st();
-        let len = String::from_utf8(desync_dgram()).unwrap().len() - "CCO2 ".len();
+        let len = String::from_utf8(desync_dgram()).unwrap().len() - "CCO3 ".len();
         let n = DESYNC_BYTES_PER_DAY / len;
         for i in 0..=n {
             // 500 pieces per IP, so only the daily cap can refuse

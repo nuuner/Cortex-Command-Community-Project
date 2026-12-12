@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cstring>
+#include <format>
 
 namespace RTE::NetLobbyServer {
 
@@ -35,6 +36,10 @@ namespace RTE::NetLobbyServer {
 
 		bool IsHex16(std::string_view text) {
 			return text.size() == 16 && std::all_of(text.begin(), text.end(), [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+		}
+
+		bool ReadID(std::string_view text, uint64_t& id) {
+			return IsHex16(text) && std::from_chars(text.data(), text.data() + text.size(), id, 16).ec == std::errc{} && id != 0;
 		}
 
 		/// Reads a whole decimal number within [0, max].
@@ -166,6 +171,15 @@ namespace RTE::NetLobbyServer {
 				game.Capacity = static_cast<int>(capacity);
 				reply.Games.push_back(std::move(game));
 			}
+		} else if (verb == "pair" && fields == 8) {
+			if (!ReadID(field(0), reply.Match) || !ReadNumber(field(1), UINT64_MAX, reply.Revision) || !reply.Revision ||
+			    !ReadID(field(2), reply.PairID) || field(3).size() != 1 || !ReadNumber(field(3), 3, reply.PeerSlot) || !reply.PeerSlot ||
+			    !IsHex16(field(4)) || !IsHex16(field(5)) || !ReadAddress(field(6), reply.Public) || !ReadAddress(field(7), reply.LAN)) {
+				return none;
+			}
+			reply.What = Reply::Kind::Pair;
+			reply.Token = field(4);
+			reply.Key = field(5);
 		} else if (verb == "peer" && fields == 7) {
 			reply.What = Reply::Kind::Peer;
 			if (field(0) != "host" && field(0) != "joiner") {
@@ -230,13 +244,39 @@ namespace RTE::NetLobbyServer {
 		return Padded(std::string(c_Magic) + "join\n" + code + "\n" + AddressText(lan) + "\n" + Clean(version, c_VersionMax), 300);
 	}
 
+	std::string Pairs(std::string_view secret, uint64_t revision, uint64_t match, const std::array<std::string, 4>& tokens, const std::array<uint64_t, 3>& pairIDs) {
+		if (!IsHex16(secret) || !revision || !tokens[0].empty()) {
+			return {};
+		}
+		std::string message = std::format("{}pairs\n{}\n{}\n{:016x}", c_Magic, secret, revision, match);
+		for (size_t slot = 1; slot < tokens.size(); ++slot) {
+			const auto& token = tokens[slot];
+			if (!token.empty() && (!match || !IsHex16(token) || std::ranges::count(tokens, token) != 1)) {
+				return {};
+			}
+			message += token.empty() ? "\n-" : "\n" + token;
+		}
+		size_t index = 0;
+		for (size_t a = 1; a < tokens.size(); ++a) {
+			for (size_t b = a + 1; b < tokens.size(); ++b) {
+				const uint64_t id = pairIDs[index++];
+				const bool present = !tokens[a].empty() && !tokens[b].empty();
+				if (present != (id != 0) || (id && std::ranges::count(pairIDs, id) != 1)) {
+					return {};
+				}
+				message += present ? std::format("\n{:016x}", id) : "\n-";
+			}
+		}
+		// One request covers up to six endpoint notices, two per guest pair.
+		return Padded(std::move(message), c_MaxDatagram);
+	}
+
 	std::string RelayHeader(std::string_view token, std::string_view key) {
-		constexpr std::string_view prefix = "CCO2 data\n";
-		static_assert(prefix.size() + 2 * 17 == NetFragments::c_RelayHeaderBytes);
+		static_assert(c_DataPrefix.size() + 2 * 17 == NetFragments::c_RelayHeaderBytes);
 		if (!IsHex16(token) || !IsHex16(key)) {
 			return {};
 		}
-		return std::string(prefix) + std::string(token) + "\n" + std::string(key) + "\n";
+		return std::string(c_DataPrefix) + std::string(token) + "\n" + std::string(key) + "\n";
 	}
 
 	std::string Relay(const std::string& key) {

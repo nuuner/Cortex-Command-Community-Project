@@ -647,7 +647,7 @@ namespace {
 					std::this_thread::sleep_for(c_EvidenceResendDelay);
 				}
 				for (size_t part = 0; part < pieces.size(); ++part) {
-					std::string datagram = std::format("CCO2 desync\nv=1\nmatch={:016x}\nplayer={}\nn={}\npart={}\nparts={}\ndata={}", matchID, player, number, part + 1, pieces.size(), pieces[part]);
+					std::string datagram = std::format("CCO3 desync\nv=1\nmatch={:016x}\nplayer={}\nn={}\npart={}\nparts={}\ndata={}", matchID, player, number, part + 1, pieces.size(), pieces[part]);
 					// One piece at a time for the whole machine, each one at least the interval after the last one actually went.
 					std::lock_guard<std::mutex> lock(pacer->Mutex);
 					std::this_thread::sleep_until(pacer->NextSendAt);
@@ -2628,7 +2628,7 @@ void NetLockstep::SendReport(bool isFinal) {
 #else
 	const char* system = "linux";
 #endif
-	std::string report = std::format("CCO2 stats\nv=1\nmatch={:016x}\nseq={}\nfinal={}\nver={}\nos={}\nplayer={}\nlink={}\nactivity={}\nscene={}\nplayed_s={}\nupdates={}\nping_typ={}\nping_worst={}\ndelay_now={}\ndelay_max={}\nwaits={}\nwait_ms={}\nframe_typ_ms={}\nframe_worst_ms={}\ndesyncs={}\nrepairs={}\nrepair_bytes={}\nlost={}\nsent={}\nend={}",
+	std::string report = std::format("CCO3 stats\nv=1\nmatch={:016x}\nseq={}\nfinal={}\nver={}\nos={}\nplayer={}\nlink={}\nactivity={}\nscene={}\nplayed_s={}\nupdates={}\nping_typ={}\nping_worst={}\ndelay_now={}\ndelay_max={}\nwaits={}\nwait_ms={}\nframe_typ_ms={}\nframe_worst_ms={}\ndesyncs={}\nrepairs={}\nrepair_bytes={}\nlost={}\nsent={}\nend={}",
 	                                 s_MatchID, s_Report.Sent, isFinal ? 1 : 0, NetLobby::c_SimVersion, system, s_LocalPlayer + 1, s_Relayed ? "relay" : "direct", title(activity ? activity->GetPresetName() : ""), title(scene ? scene->GetPresetName() : ""),
 	                                 s_WaitCountingStart ? std::llround(SecondsSince(*s_WaitCountingStart)) : 0LL, s_Report.Updates, GetTypicalMS(s_Report.PingsByMS), std::llround(s_Report.WorstPingMS), s_InputDelay, s_Report.LargestDelay,
 	                                 s_StalledUpdateCount, std::llround(s_WaitedMS), GetTypicalMS(s_Report.FramesByMS), std::llround(s_Report.WorstFrameMS), s_Report.Desyncs, s_Report.Repairs, s_Report.RepairBytes, lostCount, sentCount,

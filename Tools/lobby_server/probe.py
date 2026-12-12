@@ -77,15 +77,15 @@ def join_test(a, server, ip):
     b = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     b.bind(("", 0))
     lan = lambda s: f"{ip}:{s.getsockname()[1]}"
-    b.sendto(pad(f"CCO2 host\n-\nprivate\nprobe\nprobe\nprobe\nprobe\n0\n1\n2\n{lan(b)}\n1\n-\n-", 300), server)
-    hosted = recv(b, b"CCO2 hosted\n")
+    b.sendto(pad(f"CCO3 host\n-\nprivate\nprobe\nprobe\nprobe\nprobe\n0\n1\n2\n{lan(b)}\n1\n-\n-", 300), server)
+    hosted = recv(b, b"CCO3 hosted\n")
     if not hosted:
         fail("join test: no answer to host")
     code, secret = hosted.decode().rstrip().split("\n")[1:3]
-    a.sendto(pad(f"CCO2 join\n{code}\n{lan(a)}\nprobe", 300), server)
-    got = recv(b, b"CCO2 peer\n") is not None
+    a.sendto(pad(f"CCO3 join\n{code}\n{lan(a)}\nprobe", 300), server)
+    got = recv(b, b"CCO3 peer\n") is not None
     print("peer notice received" if got else "peer notice NOT received")
-    b.sendto(pad(f"CCO2 unhost\n{secret}\n2", 64), server)
+    b.sendto(pad(f"CCO3 unhost\n{secret}\n2", 64), server)
     b.close()
 
 
@@ -100,8 +100,8 @@ def main():
         fail(f"cannot resolve {args[0]} as an IPv4 address")
     a = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     a.bind(("", 0))
-    a.sendto(pad("CCO2 whoami", 64), server)
-    reply = recv(a, b"CCO2 youare\n")
+    a.sendto(pad("CCO3 whoami", 64), server)
+    reply = recv(a, b"CCO3 youare\n")
     if not reply:
         fail(f"no answer from {args[0]} within {TIMEOUT:.0f} s (server down, or UDP blocked)")
     seen = reply.decode().rstrip().split("\n")[1]

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -9,10 +10,11 @@
 
 namespace RTE {
 
-	/// The messages the game exchanges with a lobby server (wire format "CCO2 "): formats the requests and reads the replies, and touches no socket. What Parse is given is from the network, so it never throws and never reads past the datagram.
+	/// The messages the game exchanges with a lobby server (wire format "CCO3 "): formats the requests and reads the replies, and touches no socket. What Parse is given is from the network, so it never throws and never reads past the datagram.
 	namespace NetLobbyServer {
 
-		constexpr std::string_view c_Magic = "CCO2 ";
+		constexpr std::string_view c_Magic = "CCO3 ";
+		constexpr std::string_view c_DataPrefix = "CCO3 data\n";
 		constexpr std::string_view c_CodeAlphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 
 		/// A game as the server lists it.
@@ -32,15 +34,18 @@ namespace RTE {
 
 		/// What the server answered.
 		struct Reply {
-			enum class Kind { None, YouAre, Hosted, Expired, Games, Peer, NoGame, Mismatch, Full, RelayAsked, Relayed } What = Kind::None;
+			enum class Kind { None, YouAre, Hosted, Expired, Games, Peer, Pair, NoGame, Mismatch, Full, RelayAsked, Relayed } What = Kind::None;
 			std::string Code; //!< Hosted, NoGame, Mismatch, Full, Peer (the game the notice is about).
 			bool AsHost = false; //!< Peer: whether this machine is the host of that game in the notice, or the one joining it.
 			uint64_t Revision = 0;
+			uint64_t Match = 0; //!< Pair.
+			uint64_t PairID = 0; //!< Pair. Compare with P1's offer on the host link.
+			int PeerSlot = 0; //!< Pair. Zero-based guest slot (1–3).
 			std::string Secret; //!< Hosted, Expired.
-			std::string Token; //!< Peer, Expired, RelayAsked, Relayed. The session's name, the same for both machines; goes in L hello.
-			std::string Key; //!< Peer. This machine's own key for asking for the relay; never sent to the other player.
-			sockaddr_in Public{}; //!< Peer, YouAre.
-			sockaddr_in LAN{}; //!< Peer.
+			std::string Token; //!< Peer, Pair, Expired, RelayAsked, Relayed. Only a Peer token goes in L hello.
+			std::string Key; //!< Peer, Pair. This machine's own key for asking for the relay; never sent to the other player.
+			sockaddr_in Public{}; //!< Peer, Pair, YouAre.
+			sockaddr_in LAN{}; //!< Peer, Pair.
 			std::string Name; //!< Peer.
 			int Page = 0; //!< Games.
 			bool More = false; //!< Games.
@@ -64,6 +69,9 @@ namespace RTE {
 		std::string Unhost(const std::string& secret, uint64_t revision); // At least 64 bytes.
 		std::string List(const std::string& version, int page); // 1,200 bytes.
 		std::string Join(const std::string& code, const sockaddr_in& lan, const std::string& version); // 300 bytes.
+		/// P1's frozen guest roster (empty strings for vacant slots) or an empty roster to close.
+		/// IDs in P2–P3, P2–P4, P3–P4 order, zero for absent pairs. Invalid input returns an empty message.
+		std::string Pairs(std::string_view secret, uint64_t revision, uint64_t match, const std::array<std::string, 4>& tokens, const std::array<uint64_t, 3>& pairIDs);
 		/// The exact data prefix on the service link, or empty for invalid identifiers.
 		std::string RelayHeader(std::string_view token, std::string_view key);
 		std::string Relay(const std::string& key); // 64 bytes; the key from this machine's own Peer reply.

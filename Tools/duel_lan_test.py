@@ -650,21 +650,21 @@ def start_delay_proxy(server_address, delay, stop, drop_once=None, race=None, re
                         if race is not None and "armed" in race:
                             # P1 flushes prepare on each guest link before
                             # sending the corresponding frozen host revision.
-                            if frozen is None and data.startswith(b"CCO2 data\n") and b"prepare " in data:
+                            if frozen is None and data.startswith(b"CCO3 data\n") and b"prepare " in data:
                                 frozen = 0
-                            elif frozen == 0 and data.startswith(b"CCO2 host\n"):
+                            elif frozen == 0 and data.startswith(b"CCO3 host\n"):
                                 fields = data.split(b"\n")
                                 if fields[7] == b"1":
                                     frozen = int(fields[11])
                                     # A rejection for a confirmed seat must do nothing.
-                                    front.sendto(b"CCO2 expired\n" + fields[1] + b"\n" + fields[12].split(b",")[0] + b"\n" + fields[11], sender)
+                                    front.sendto(b"CCO3 expired\n" + fields[1] + b"\n" + fields[12].split(b",")[0] + b"\n" + fields[11], sender)
                         if reports is not None and data.partition(b"\n")[0].endswith((b" stats", b" desync")):
                             reports.add(data.partition(b"\n")[0])
                         if sender not in upstreams:
                             upstreams[sender] = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                             upstreams[sender].bind((sender[0], 0))
                             selector.register(upstreams[sender], selectors.EVENT_READ, sender)
-                        if race is not None and data.startswith(b"CCO2 relay\n") and held_reply:
+                        if race is not None and data.startswith(b"CCO3 relay\n") and held_reply:
                             if sender == held_reply[0] and delayed_request in (None, data):
                                 # The host now agrees to fallback. Give its earlier
                                 # reply time to arrive before either relayed notice.
@@ -679,12 +679,12 @@ def start_delay_proxy(server_address, delay, stop, drop_once=None, race=None, re
                                 race.add("requested")
                         heapq.heappush(due, (time.monotonic() + delay, next(order), upstreams[sender], data, server))
                     elif sender == server:
-                        if race is not None and data.startswith(b"CCO2 hosted\n"):
+                        if race is not None and data.startswith(b"CCO3 hosted\n"):
                             _, code, secret, rev = data.split(b"\n")
                             if not offered:
                                 offered = True
                                 addr = b"127.0.0.1:%d" % pending.getsockname()[1]
-                                peer = b"\n".join((b"CCO2 peer", b"host", code, stale, b"e" * 16, addr, addr, b"x"))
+                                peer = b"\n".join((b"CCO3 peer", b"host", code, stale, b"e" * 16, addr, addr, b"x"))
                                 heapq.heappush(due, (time.monotonic() + 0.1, next(order), front, peer, key.data))
                                 heapq.heappush(due, (time.monotonic() + 0.2, next(order), pending, b"L hello\n22\n987\n" + stale, key.data))
                             if frozen and int(rev) == frozen:
@@ -692,7 +692,7 @@ def start_delay_proxy(server_address, delay, stop, drop_once=None, race=None, re
                                 continue
                             if frozen and int(rev) > frozen and "dropped frozen" in race:
                                 race.add("retried frozen")
-                        if race is not None and data.startswith(b"CCO2 expired\n"):
+                        if race is not None and data.startswith(b"CCO3 expired\n"):
                             prefix, rev = data.rsplit(b"\n", 1)
                             if rejected is None:
                                 rejected = int(rev)
@@ -703,7 +703,7 @@ def start_delay_proxy(server_address, delay, stop, drop_once=None, race=None, re
                         if drop_once and data.startswith(tuple(drop_once)):
                             drop_once.remove(next(prefix for prefix in drop_once if data.startswith(prefix)))
                             continue
-                        if race is not None and data.startswith(b"CCO2 peer\njoiner\n"):
+                        if race is not None and data.startswith(b"CCO3 peer\njoiner\n"):
                             # Both candidate addresses must pass through the proxy.
                             fields = data.split(b"\n")
                             fields[6] = fields[5]
@@ -738,10 +738,10 @@ def check_full(address, code):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.bind(("127.0.0.1", 0))
         sock.settimeout(3)
-        for version, reason in ((21, "mismatch"), (22, "full")):
-            request = f"CCO2 join\n{code}\n127.0.0.1:{sock.getsockname()[1]}\n{version}"
+        for version, reason in ((22, "mismatch"), (23, "full")):
+            request = f"CCO3 join\n{code}\n127.0.0.1:{sock.getsockname()[1]}\n{version}"
             sock.sendto(request.encode().ljust(300), (host, int(port)))
-            assert sock.recv(1201) == f"CCO2 {reason}\n{code}".encode()
+            assert sock.recv(1201) == f"CCO3 {reason}\n{code}".encode()
 
 
 def loading_leave_scripts():
@@ -1179,12 +1179,12 @@ def check_listing(address, code, count=None):
         sock.settimeout(0.5)
         lines = []
         for _ in range(20):
-            sock.sendto(b"CCO2 list\n22\n0".ljust(1200), (host, int(port)))
+            sock.sendto(b"CCO3 list\n23\n0".ljust(1200), (host, int(port)))
             try:
                 lines = sock.recv(1201).decode().split("\n")
             except TimeoutError:
                 continue
-            assert lines[:3] == ["CCO2 games", "0", "0"], lines
+            assert lines[:3] == ["CCO3 games", "0", "0"], lines
             if count is None and len(lines) == 3:
                 return
             if count and len(lines) == 10 and lines[3] == code and lines[7:] == [str(int(count == 4)), str(count), "4"]:
@@ -1258,7 +1258,7 @@ def check_group_stats(output, launched, stats, force_desync):
     for record in finals:
         slot = int(record["player"])
         state = launched[slot - 1]
-        assert record["ver"] == "22" and int(record["updates"]) >= int(state["tick"]), record
+        assert record["ver"] == "23" and int(record["updates"]) >= int(state["tick"]), record
         assert int(record["delay_max"]) >= int(record["delay_now"]), record
         assert record["link"] == ("relay" if state["route"] == "relay" else "direct"), record
         assert record["sent"] == sent[slot] and record["lost"] == "0", record
@@ -1305,7 +1305,7 @@ def check_group(exe, output, count=4, chat=False, online=None, stats=None, force
             server, address = start_lobby_server(output, stats_dir)
         if online == "relay":
             # Force independent loss of P1's first peer notice and a relay notice.
-            drop_once.update((b"CCO2 peer\nhost\n", b"CCO2 relayed\n"))
+            drop_once.update((b"CCO3 peer\nhost\n", b"CCO3 relayed\n"))
             proxy, address = start_delay_proxy(address, 0, stop, drop_once, race, reports)
         elif reporting and not stats and online != "list":
             # Observe requests before parsing so even a rejected packet fails the opt-out test.
@@ -1320,7 +1320,7 @@ def check_group(exe, output, count=4, chat=False, online=None, stats=None, force
                     time.sleep(0.05)
                 if online:
                     code = lan_checks(output / "P1")["hosting"]["code"]
-                    assert len(code) == 6, "Missing CCO2 invitation before mixed routes can be established"
+                    assert len(code) == 6, "Missing CCO3 invitation before mixed routes can be established"
                     if online == "relay":
                         while "expired" not in race:
                             assert time.monotonic() < deadline and "accepted stale" not in race, race
