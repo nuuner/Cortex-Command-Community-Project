@@ -88,15 +88,6 @@ void LANGamesGUI::UpdateGamesList() {
 		m_GamesListBox->SetSelectedIndex(games.empty() ? -1 : std::clamp(selectedIndex, 0, static_cast<int>(games.size()) - 1));
 	}
 
-	// After a game, the host's lobby is joined again as soon as it shows up.
-	for (const NetLobby::Game& game: games) {
-		if (NetLobby::IsLobbyToRejoin(game)) {
-			NetLobby::Game lobbyToRejoin = game;
-			NetLobby::Join(lobbyToRejoin);
-			return;
-		}
-	}
-
 	int selectedIndex = m_GamesListBox->GetSelectedIndex();
 	m_JoinGameButton->SetEnabled(!NetLobby::IsJoined() && selectedIndex >= 0 && selectedIndex < static_cast<int>(games.size()) && !games[selectedIndex].Full);
 	m_JoinByCodeButton->SetEnabled(!NetLobby::IsJoined());
@@ -110,8 +101,7 @@ void LANGamesGUI::UpdateGamesList() {
 	} else if (!NetLobby::GetError().empty()) {
 		m_GamesStatusLabel->SetText(NetLobby::GetError());
 	} else if (!NetLockstep::GetLastGameEnding().empty()) {
-		std::string hostToRejoin = NetLobby::GetHostToRejoin();
-		m_GamesStatusLabel->SetText(NetLockstep::GetLastGameEnding() + (hostToRejoin.empty() ? "" : "\nLooking for " + hostToRejoin + "'s lobby..."));
+		m_GamesStatusLabel->SetText(NetLockstep::GetLastGameEnding());
 	} else if (!NetLobby::GetServerStatus().empty() && noLANGames) {
 		m_GamesStatusLabel->SetText(NetLobby::GetServerStatus());
 	} else if (games.empty() && !NetLobby::GetServerAddressText().empty()) {

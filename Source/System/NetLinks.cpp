@@ -4,6 +4,7 @@
 #include <array>
 #include <deque>
 #include <map>
+#include <thread>
 
 #include "NetSocket.h"
 
@@ -218,6 +219,25 @@ void NetLinks::Unbind(int slot) {
 	}
 }
 
+void NetLinks::Dismiss(int slot) {
+	auto* peer = m_State->Find(slot);
+	if (m_State->local || !peer) {
+		return;
+	}
+	const auto& stream = peer->streams[static_cast<size_t>(Channel::Control)];
+	const auto deadline = Clock::now() + std::chrono::milliseconds(160);
+	bool queued = false;
+	do {
+		queued = queued || Send(slot, "removed", Channel::Control);
+		Pump();
+		if ((queued && stream.outgoing.empty()) || m_State->socket < 0) {
+			break;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	} while (Clock::now() < deadline);
+	Unbind(slot);
+}
+
 void NetLinks::ExpectMatch(uint64_t match) { m_State->nextMatch = match; }
 
 std::chrono::milliseconds NetLinks::LongestSilence() const {
@@ -225,6 +245,7 @@ std::chrono::milliseconds NetLinks::LongestSilence() const {
 }
 
 void NetLinks::SetScope(uint64_t match, uint32_t epoch) {
+	m_State->longestSilence = {};
 	m_State->nextMatch = 0;
 	m_State->releaseEpoch.reset();
 	for (auto& peer: m_State->peers) {

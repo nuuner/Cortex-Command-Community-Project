@@ -76,6 +76,9 @@ ScenarioActivityConfigGUI::ScenarioActivityConfigGUI(GUIControlManager* parentCo
 	}
 	m_CPULockLabel = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelCPUTeamLock"));
 	for (int slot = 0; slot < 4; ++slot) {
+		if (slot) {
+			m_KickButtons[slot] = dynamic_cast<GUIButton*>(m_GUIControlManager->GetControl("ButtonKick" + std::to_string(slot + 1)));
+		}
 		m_RosterLabels[slot] = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelRoster" + std::to_string(slot + 1)));
 		m_RosterLabels[slot]->SetFont(m_GUIControlManager->GetSkin()->GetFont("FontSmall.png"));
 	}
@@ -497,7 +500,9 @@ void ScenarioActivityConfigGUI::PlaceHostedPlayers() {
 
 void ScenarioActivityConfigGUI::RestoreHostedGame(const NetLobby::Setup& setup, NetLobby::Reach reach) {
 	ApplySetup(setup);
-	m_ReturnJoinerTeam = setup.PlayerTeams[1];
+	m_LANHadPeer = NetLobby::HasPeer();
+	m_LANGuestsWereReady = false;
+	m_LANPeerLeft = false;
 	if (!NetLobby::IsHosting()) {
 		StartHostingGame(reach);
 	}
@@ -551,8 +556,24 @@ void ScenarioActivityConfigGUI::UpdateLANLook() {
 	m_MultiplayerComboBox->SetEnabled(!NetLobby::IsStarting());
 	m_LANControlsButton->SetEnabled(!NetLobby::IsStarting());
 	m_LANControlsButton->SetVisible(inLANGame);
-	for (auto* label: m_RosterLabels) {
+	if (!NetLobby::IsHosting() || NetLobby::IsStarting() || m_KickTimer.IsPastRealMS(4000)) {
+		m_ConfirmKick = 0;
+	}
+	const auto& roster = NetLobby::GetRoster();
+	for (int slot = 0; slot < 4; ++slot) {
+		auto* label = m_RosterLabels[slot];
 		label->SetVisible(inLANGame);
+		if (slot) {
+			auto* button = m_KickButtons[slot];
+			const auto& player = roster.GetPlayer(slot);
+			const bool show = NetLobby::IsHosting() && !player.name.empty() && roster.Allows(0, MatchAction::Kick, -1, slot);
+			button->SetVisible(show);
+			button->SetEnabled(show && !NetLobby::IsStarting());
+			button->SetText(m_ConfirmKick && player.session == m_ConfirmKick ? "Confirm" : std::format("Kick P{}", slot + 1));
+			if (label->GetWidth() != (show ? 194 : 255)) {
+				label->Resize(show ? 194 : 255, label->GetHeight());
+			}
+		}
 	}
 	m_LANControlsButton->SetText("Controls: " + NetLobby::GetOwnControlsName());
 }
@@ -588,9 +609,6 @@ bool ScenarioActivityConfigGUI::UpdateAsHost(std::string& status, bool& canStart
 	if (hasPeer != m_LANHadPeer) {
 		m_LANHadPeer = hasPeer;
 		m_LANPeerLeft = !hasPeer;
-		if (hasPeer && NetLobby::IsRestarting()) {
-			PlaceInColumn(Players::PlayerTwo, m_ReturnJoinerTeam);
-		}
 		if (hasPeer) {
 			g_GUISound.EnterMenuSound()->Play();
 		} else {
@@ -601,6 +619,15 @@ bool ScenarioActivityConfigGUI::UpdateAsHost(std::string& status, bool& canStart
 	RefreshLANIcons();
 	NetLobby::SetHostedSetup(GetLANGameSetup(false));
 	status = GetLANGameStatus(canStart);
+	if (m_ConfirmKick) {
+		for (int slot = 1; slot < 4; ++slot) {
+			const auto& player = roster.GetPlayer(slot);
+			if (player.session == m_ConfirmKick) {
+				status = std::format("Remove P{} ({}) from the lobby? Press Confirm to kick.", slot + 1, player.name);
+				break;
+			}
+		}
+	}
 	if (canStart && !m_LANCouldStart) {
 		g_GUISound.ConfirmSound()->Play();
 	}
@@ -962,6 +989,19 @@ bool ScenarioActivityConfigGUI::HandleInputEvents() {
 	GUIEvent guiEvent;
 	while (m_GUIControlManager->GetEvent(&guiEvent)) {
 		if (guiEvent.GetType() == GUIEvent::Command) {
+			for (int slot = 1; slot < 4; ++slot) {
+				if (guiEvent.GetControl() == m_KickButtons[slot] && NetLobby::IsHosting() && !NetLobby::IsStarting()) {
+					const auto session = NetLobby::GetRoster().GetPlayer(slot).session;
+					if (session && m_ConfirmKick == session && !m_KickTimer.IsPastRealMS(4000)) {
+						NetLobby::Kick(slot);
+						PlaceInColumn(slot, -1);
+						m_ConfirmKick = 0;
+					} else {
+						m_ConfirmKick = session;
+						m_KickTimer.Reset();
+					}
+				}
+			}
 			if (guiEvent.GetControl() == m_LANSceneButton && NetLobby::IsHosting() && !NetLobby::IsStarting() && !m_CompatibleScenes.empty()) {
 				auto current = std::find(m_CompatibleScenes.begin(), m_CompatibleScenes.end(), m_SelectedScene);
 				if (current != m_CompatibleScenes.end()) {

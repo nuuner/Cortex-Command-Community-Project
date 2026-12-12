@@ -404,12 +404,21 @@ static void RunUIScript() {
 		const auto& roster = NetLobby::GetRoster();
 		const auto& setup = NetLobby::GetSetup();
 		int assigned = 0;
+		int participants = 0;
 		for (int slot = 0; slot < 4; ++slot) {
+			if (NetLockstep::IsParticipating(slot)) {
+				participants |= 1 << slot;
+			}
 			if (setup.PlayerTeams[slot] >= 0) {
 				assigned |= 1 << slot;
 			}
 		}
 		if ((lobbyField == "hosting" && NetLobby::IsHosting() == lobbyValue) ||
+		    (lobbyField == "joined" && NetLobby::IsJoined() == lobbyValue) ||
+		    (lobbyField == "participants" && participants == lobbyValue) ||
+		    (lobbyField == "returnprompt" && NetLockstep::IsActive() &&
+		     g_FrameMan.GetScreenText(NetLockstep::GetLocalPlayer()).find("return to the lobby") != std::string::npos) ||
+		    (lobbyField == "chat" && NetLockstep::GetChatLines().size() == static_cast<size_t>(lobbyValue)) ||
 		    (lobbyField == "active" && NetLockstep::IsActive() == lobbyValue) ||
 		    (lobbyField == "device" && NetLobby::GetOwnDevice() == lobbyValue) ||
 		    (lobbyField == "paused" && NetLockstep::IsActive() &&
@@ -455,6 +464,8 @@ static void RunUIScript() {
 			script >> fileWaitedFor;
 		} else if (command == "waitlan") {
 			script >> lobbyField >> lobbyValue;
+		} else if (command == "testguestrequests") {
+			NetLockstep::TestGuestRequests();
 		} else if (command == "waitopengame") {
 			openGameWaitedFor = true;
 		} else if (command == "touch") {

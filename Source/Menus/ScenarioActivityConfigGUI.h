@@ -91,7 +91,9 @@ namespace RTE {
 		bool m_LANGuestsWereReady {}; //!< Whether all guests were ready on the last update, when hosting.
 		bool m_LANPeerLeft {}; //!< Whether the player who joined has left since.
 		std::string m_LANPeerName; //!< The guest name to display when the last guest leaves.
-		int m_ReturnJoinerTeam { Activity::Teams::NoTeam }; //!< The team of the player who joined the game that the lobby was opened again after, to put them back on if it restarts.
+		std::array<GUIButton*, 4> m_KickButtons{};
+		uint64_t m_ConfirmKick = 0; //!< Guest session, so a replacement in the same slot cannot be kicked by mistake.
+		Timer m_KickTimer;
 		Timer m_LANPeerLeftTimer; //!< How long ago they left.
 		std::array<GUILabel*, 4> m_RosterLabels{};
 		std::array<int, 4> m_LANShownDevices{-1, -1, -1, -1};

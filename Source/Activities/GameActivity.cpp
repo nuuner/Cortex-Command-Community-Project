@@ -1916,7 +1916,7 @@ void GameActivity::Update() {
 
 			// Actually end on space
 			if (NetLockstep::IsActive()) {
-				// Either player's press takes both back to the lobby, since both machines get it at the same simulation update.
+				// Once the activity ends, any player's committed press returns the group together.
 				if (g_UInputMan.AnyStartPress()) {
 					NetLockstep::EndGame(m_WinnerTeam != Teams::NoTeam ? GetTeamName(m_WinnerTeam) + " won the last game." : "The last game is over.");
 				}

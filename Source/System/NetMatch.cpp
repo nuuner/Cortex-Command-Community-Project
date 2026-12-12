@@ -283,10 +283,10 @@ void NetMatch::DropGuest(int slot, std::string_view reason) {
 	m_Hashes[slot].clear();
 	m_Reasons[slot] = reason.empty() ? "left the game" : reason.substr(0, 80);
 	if (reason != "left the game") {
-		m_Links.Send(slot, "removed", Channel::Control);
-		m_Links.Pump();
+		m_Links.Dismiss(slot);
+	} else {
+		m_Links.Unbind(slot);
 	}
-	m_Links.Unbind(slot);
 	if (!m_Boundary) {
 		Broadcast(std::format("drop {} {}", slot, m_Reasons[slot]));
 	}
@@ -617,7 +617,10 @@ void NetMatch::Finish() {
 			m_Error = "The final states did not match.";
 			break;
 		}
-		if (!sent && m_Compared[m_Local] == m_Update) {
+		// P1 releases the group together. An early guest switching back
+		// to the lobby would otherwise time out while P1 waits for a
+		// missing final confirmation in the old scope.
+		if (!sent && m_Compared[m_Local] == m_Update && (m_Local || m_Finished == m_Peers)) {
 			Broadcast("done");
 			sent = true;
 		}

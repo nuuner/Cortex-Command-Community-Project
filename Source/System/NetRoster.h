@@ -4,6 +4,8 @@
 
 namespace RTE {
 
+	enum class MatchAction { Pause, Resume, Leave, End, Restart, Kick };
+
 	/// Host's lobby state. A guest session owns one slot until it leaves.
 	class NetRoster {
 	public:
@@ -26,6 +28,8 @@ namespace RTE {
 		void Leave(int slot);
 		bool Ready(uint64_t session, uint64_t revision, bool value);
 		int TechOwner(int team) const;
+		/// The caller supplies the authenticated sender and the current pause owner (-1 when running).
+		bool Allows(int slot, MatchAction action, int pauseOwner, int target) const;
 		bool CanStart(const GameActivity& activity) const;
 		void ResetReady() { Changed(); }
 

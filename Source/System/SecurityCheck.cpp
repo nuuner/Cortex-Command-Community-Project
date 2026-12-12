@@ -454,6 +454,35 @@ static bool CheckNetworkRules() {
 	return allPassed;
 }
 
+static bool CheckPermissions() {
+	bool allPassed = true;
+	auto expect = [&allPassed](std::string_view name, bool passed) {
+		if (!passed) {
+			std::cerr << "Security check failed: match permissions " << name << std::endl;
+			allPassed = false;
+		}
+	};
+	NetRoster roster;
+	expect("pair", roster.Join(22, 4) == 1);
+	for (auto action: {MatchAction::Resume, MatchAction::Restart, MatchAction::End, MatchAction::Kick}) {
+		expect("pair unauthorized", !roster.Allows(1, action, 0, 1));
+	}
+	expect("group", roster.Join(33, 4) == 2 && roster.Join(44, 4) == 3);
+	for (auto action: {MatchAction::Resume, MatchAction::Restart, MatchAction::End, MatchAction::Kick}) {
+		expect("unauthorized", !roster.Allows(1, action, 2, 3));
+	}
+	expect("owner", roster.Allows(2, MatchAction::Resume, 2, -1));
+	expect("override", roster.Allows(0, MatchAction::Resume, 2, -1));
+	expect("first pause", roster.Allows(1, MatchAction::Pause, -1, -1) && !roster.Allows(1, MatchAction::Pause, 2, -1));
+	expect("leave", roster.Allows(3, MatchAction::Leave, 2, -1));
+	expect("guest target", roster.Allows(0, MatchAction::Kick, 2, 3) && !roster.Allows(0, MatchAction::Kick, 2, 0));
+	roster.Leave(3);
+	for (int slot: {-1, 3, 4, 32}) {
+		expect("absent", !roster.Allows(slot, MatchAction::Pause, -1, -1) && !roster.Allows(0, MatchAction::Kick, -1, slot));
+	}
+	return allPassed;
+}
+
 static bool CheckRoster() {
 	bool allPassed = true;
 	auto expect = [&allPassed](std::string_view name, bool passed) {
@@ -1068,6 +1097,20 @@ static bool CheckLinks() {
 	std::swap(expectedAck[4], expectedAck[5]);
 	expect("failed data retried", read(aFD).ends_with("end") && read(aFD).ends_with("next"));
 	expect("failed ack retried", read(aFD) == expectedAck);
+
+	// Drop every terminal notice. Retries are paced, finish without an
+	// acknowledgement, and revoke only the targeted session.
+	int notices = 0;
+	host.SetSender([&](int, const sockaddr_in& endpoint, std::string_view bytes) {
+		if (endpoint.sin_port == a.sin_port && bytes.ends_with("removed")) {
+			++notices;
+		}
+		return true;
+	});
+	host.Dismiss(1);
+	expect("bounded kick retries", notices >= 2 && notices <= 9 && !host.Send(1, "late") && host.Send(2, "still here"));
+	expect("fresh session after kick", host.Bind(1, a, 55) && !host.Accept(1, wire(1, 33, 1, 0, 1, "old", Channel::Control)));
+
 	return allPassed;
 }
 
@@ -1378,6 +1421,7 @@ bool SecurityCheck::Run() {
 	bool inputLinesPassed = CheckInputLines();
 	bool literalParserPassed = CheckLiteralParser();
 	bool networkRulesPassed = CheckNetworkRules();
+	bool permissionsPassed = CheckPermissions();
 	bool rosterPassed = CheckRoster();
 	bool linksPassed = CheckLinks();
 	bool framesPassed = CheckFrames();
@@ -1385,7 +1429,7 @@ bool SecurityCheck::Run() {
 	bool recoveryPassed = CheckRecovery();
 	bool lockDownPassed = CheckLockDown();
 	bool settingsNamesPassed = CheckSettingsNames(); // Last, since it changes the settings in memory.
-	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && fragmentsPassed && lobbyServerPassed && inputLinesPassed && literalParserPassed && networkRulesPassed && rosterPassed && linksPassed && framesPassed && waitsPassed && recoveryPassed && lockDownPassed && settingsNamesPassed;
+	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && fragmentsPassed && lobbyServerPassed && inputLinesPassed && literalParserPassed && networkRulesPassed && permissionsPassed && rosterPassed && linksPassed && framesPassed && waitsPassed && recoveryPassed && lockDownPassed && settingsNamesPassed;
 	if (allPassed) {
 		std::cerr << "Security check passed." << std::endl;
 	}

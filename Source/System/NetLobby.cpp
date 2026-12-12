@@ -225,12 +225,10 @@ namespace {
 
 	NetLobby::Setup s_LobbySetup; //!< How the hosted game was set up when it was started, before its random techs were settled, for opening the lobby again after it.
 	uint64_t s_MatchID = 0; //!< The number that the host picked for the game being started, which the start sends along for both machines to report the match by.
-	bool s_LastGameWasHosted = false; //!< Whether this machine hosted the game that was last started.
-	std::string s_LastHostName; //!< What the host of the game that this machine last joined is called.
 	bool s_HostReturnIsPending = false; //!< Whether the lobby is to be opened again after the game.
 	bool s_JoinerReturnIsPending = false; //!< Whether this machine is to go back to where games are joined after the game.
-	Clock::time_point s_RejoinUntil; //!< Until when the lobby of the game that just ended is looked for.
-	Clock::time_point s_RestartUntil; //!< Until when the game that just ended is started again by itself once both players are back in its lobby.
+	Clock::time_point s_RestartUntil;
+	uint64_t s_RestartRevision = 0;
 	std::optional<InputScheme> s_LobbyControls;
 	std::string GetOwnControlSchemeText() {
 		return (s_LobbyControls ? *s_LobbyControls : *g_UInputMan.GetControlScheme(0)).ToFixedFields();
@@ -302,7 +300,6 @@ namespace {
 	constexpr auto c_PunchTime = std::chrono::seconds(5); //!< How long the two machines try to reach each other directly before the joiner asks for the relay.
 	constexpr auto c_IntroductionTime = std::chrono::seconds(30); //!< How long the host lets in a machine that the server introduced.
 	constexpr auto c_RelayTimeout = std::chrono::seconds(10); //!< How long a joiner waits for the relay to open, and then for the host through it.
-	constexpr auto c_RejoinInterval = std::chrono::seconds(2); //!< How often the lobby of the online game that just ended is tried, after the game.
 	const std::string c_CantReachServer = "Can't reach the game server. LAN games still work.";
 	const bool s_ForceRelay = [] {
 		const char* force = std::getenv("CCCP_NET_FORCE_RELAY");
@@ -349,10 +346,6 @@ namespace {
 	Clock::time_point s_JoinTime; //!< When joining it started.
 	Clock::time_point s_SessionTime; //!< When the notice came.
 	std::optional<Clock::time_point> s_RelayedTime; //!< When the relay opened, on the machine that joined.
-
-	std::string s_LastGameCode; //!< The code of the online game that was last started, for finding its lobby by after it.
-	NetLobby::Reach s_LastGameReach = NetLobby::Reach::LAN; //!< Who could join the game that was last hosted.
-	Clock::time_point s_LastRejoin; //!< When the lobby of the online game that just ended was last tried.
 
 	bool IsSameAddress(const sockaddr_in& one, const sockaddr_in& other) {
 		return one.sin_addr.s_addr == other.sin_addr.s_addr && one.sin_port == other.sin_port;
@@ -470,14 +463,6 @@ namespace {
 		if (NetLobby::IsHosting() && s_HostedReach != NetLobby::Reach::LAN && s_HostSecret != "-") {
 			SendToServer(s_GameSocket, NetLobbyServer::Unhost(s_HostSecret), false);
 		}
-	}
-
-	/// Gives up joining an online game, though not looking for the lobby of the game that just ended, which may not have opened again yet.
-	void FailJoin(const std::string& error) {
-		Clock::time_point rejoinUntil = s_RejoinUntil;
-		bool isRejoining = Clock::now() < rejoinUntil && s_JoinCode == s_LastGameCode;
-		NetLobby::LeaveBecause(isRejoining ? "" : error);
-		s_RejoinUntil = rejoinUntil;
 	}
 } // namespace
 
@@ -691,7 +676,7 @@ const std::string& NetLobby::GetHostedCode() {
 
 bool NetLobby::IsOnline() {
 	return (s_State == State::Hosting && s_HostedReach != Reach::LAN) || (s_State == State::Joined && !s_JoinCode.empty()) ||
-	       (s_State == State::Playing && !s_LastGameCode.empty());
+	       (s_State == State::Playing && (s_HostedReach != Reach::LAN || !s_JoinCode.empty()));
 }
 
 bool NetLobby::IsRelayed() {
@@ -839,7 +824,10 @@ void NetLobby::Leave() {
 		s_GameSocket = -1;
 	}
 	s_Roster = {};
+	s_Setup = s_Roster.GetSetup();
 	s_Guests = {};
+	s_RestartUntil = {};
+	s_HostReturnIsPending = s_JoinerReturnIsPending = false;
 	s_HostAgreement.clear();
 	s_LastIdentity.clear();
 	s_LocalPlayer = 0;
@@ -871,7 +859,6 @@ void NetLobby::Leave() {
 	s_Starting = false;
 	s_GameIsToStart = false;
 	s_ChangeSinceReady.clear();
-	s_RejoinUntil = {};
 	s_Error.clear();
 }
 
@@ -889,48 +876,67 @@ void NetLobby::SendRequest(const std::string& request) {
 	}
 }
 
-void NetLobby::GameEnded(bool restart, bool rejoin) {
-	if (s_State == State::Playing) {
-		Leave();
-	}
-	// Long enough for the host to open the lobby again and the joiner to find it, and short enough that a lobby joined later doesn't start by itself.
-	s_RestartUntil = restart ? Clock::now() + std::chrono::seconds(60) : Clock::time_point{};
-	if (s_LastGameWasHosted) {
-		s_HostReturnIsPending = true;
-	} else {
-		s_JoinerReturnIsPending = true;
-		// The host has to get back to its menus and open the lobby again first, which takes it about as long as it takes this machine.
-		if (rejoin && !s_Cancelled) {
-			s_RejoinUntil = Clock::now() + std::chrono::seconds(30);
+void NetLobby::ReturnFromMatch(NetLinks&& links, Mask guests) {
+	// Never reset to the first lobby's sequence space. Its delayed messages
+	// are still valid for this session, but cannot belong to this return.
+	links.SetScope(s_MatchID, UINT32_MAX);
+	s_Links.emplace(std::move(links));
+	s_GameSocket = s_Links->Socket();
+	s_State = s_LocalPlayer ? State::Joined : State::Hosting;
+	s_ReturnedAt = Clock::now();
+	s_LastHostRequest.clear();
+	s_LastAnnouncement = {};
+	s_ChangeSinceReady.clear();
+	s_Roster.ready = 0;
+	if (IsHosting()) {
+		for (int slot = 1; slot < 4; ++slot) {
+			if ((s_Roster.occupied & (1 << slot)) && !(guests & (1 << slot))) {
+				RemoveGuest(slot);
+			}
 		}
+		s_Roster.ResetReady();
+		s_HasPeer = guests != 0;
+	}
+	s_Setup = s_LobbySetup = s_Roster.GetSetup();
+}
+
+void NetLobby::GameEnded(bool restart) {
+	if (s_State == State::Playing) {
+		// No link returned. A kick, a voluntary exit or a lost host ends
+		// membership. Never search by name or join code on their behalf.
+		Leave();
+		s_JoinerReturnIsPending = true;
+		return;
+	}
+	s_HostReturnIsPending = IsHosting();
+	s_JoinerReturnIsPending = IsJoined();
+	if (restart && s_Setup.HasPlayersOnTeams()) {
+		s_RestartUntil = Clock::now() + std::chrono::seconds(10);
+		// Guests only confirm P1's first returned snapshot, never the setup
+		// cached before the game or a later revision with a new occupant.
+		s_RestartRevision = IsHosting() ? s_Roster.revision : 0;
 	}
 }
 
 bool NetLobby::TakeHostReturn(Setup& setup, Reach& reach) {
 	setup = s_LobbySetup;
-	reach = s_LastGameReach;
+	reach = s_HostedReach;
 	return std::exchange(s_HostReturnIsPending, false);
 }
 
 bool NetLobby::IsRestarting() {
-	return Clock::now() < s_RestartUntil && s_HasPeer && s_PeerName == s_LastHostName;
+	return Clock::now() < s_RestartUntil && s_HasPeer && s_RestartRevision == s_Roster.revision;
 }
 
 void NetLobby::EndRestart() {
+	if (IsHosting() && s_RestartUntil != Clock::time_point{}) {
+		CancelStart("Restart cancelled. Ready again.");
+	}
 	s_RestartUntil = {};
 }
 
 bool NetLobby::TakeJoinerReturn() {
 	return std::exchange(s_JoinerReturnIsPending, false);
-}
-
-bool NetLobby::IsLobbyToRejoin(const Game& game) {
-	// An online lobby is found again by its code, since names aren't unique online.
-	return s_State == State::Browsing && Clock::now() < s_RejoinUntil && game.HostName == s_LastHostName && !game.Full && !game.Online && s_LastGameCode.empty();
-}
-
-std::string NetLobby::GetHostToRejoin() {
-	return Clock::now() < s_RejoinUntil ? s_LastHostName : "";
 }
 
 void NetLobby::LeaveBecause(const std::string& error) {
@@ -960,6 +966,7 @@ void NetLobby::StartGame(const Setup& setup) {
 	    !MatchesReadySetup(s_Roster.GetSetup(), setup) || !GetDisagreement().empty()) {
 		return;
 	}
+	s_RestartUntil = {};
 	s_LobbySetup = s_Setup;
 	s_Setup = setup;
 	s_Cancelled = false;
@@ -1110,10 +1117,22 @@ void NetLobby::HandleHostSide(const std::string& received, const sockaddr_in& se
 	answer(std::format("{}\n{}", slot, s_Roster.GetPlayer(slot).session));
 }
 
+void NetLobby::Kick(int slot) {
+	if (IsHosting() && !s_Starting && s_Roster.Allows(s_LocalPlayer, MatchAction::Kick, -1, slot)) {
+		s_Links->Dismiss(slot);
+		RemoveGuest(slot);
+	}
+}
+
 void NetLobby::RemoveGuest(int slot) {
 	s_Links->Unbind(slot);
 	s_Guests[slot] = {};
 	s_Roster.Leave(slot);
+	if (IsOnline()) {
+		std::erase_if(s_Introductions, [](const Introduction& intro) { return intro.Peer.Token == s_PeerToken; });
+		s_PeerToken.clear();
+		s_RelayedToken.clear();
+	}
 	s_LastAnnouncement = {};
 	if (s_Starting) {
 		CancelStart("A player left before the match started.");
@@ -1145,6 +1164,7 @@ void NetLobby::HandleRequest(int slot, const std::string& message) {
 	} else if (activity && !s_Setup.Picking) {
 		if (message == std::format("ready {} 0", s_Roster.revision)) {
 			s_Roster.Ready(session, s_Roster.revision, false);
+			EndRestart();
 		} else if (message == std::format("ready {} 1", s_Roster.revision) && player.compatible && s_Roster.GetSetup().HasPlayersOnTeams()) {
 			s_Roster.Ready(session, s_Roster.revision, true);
 		} else if (message.starts_with("team ")) {
@@ -1164,6 +1184,8 @@ void NetLobby::HandleJoinerSide(const std::string& message) {
 	}
 	if (message == "too long") {
 		LeaveBecause("The host's setup or mod list is too long to send.");
+	} else if (message == "removed") {
+		LeaveBecause("The host removed you from the lobby.");
 	} else if (message == "bye") {
 		LeaveBecause(s_PeerName + " closed the game.");
 	} else if (message.starts_with("cancel ")) {
@@ -1188,7 +1210,7 @@ void NetLobby::HandleJoinerSide(const std::string& message) {
 		s_Starting = true;
 		s_PreparingSince = Clock::now();
 		s_Links->ExpectMatch(match);
-	} else if (message.starts_with("snapshot\n") && !s_Starting) {
+	} else if ((message.starts_with("snapshot\n") || message.starts_with("relaunch\n")) && !s_Starting) {
 		const auto end = message.find('\x1d', 9);
 		NetRoster roster;
 		if (end == std::string::npos || !roster.ReadSnapshot(message.substr(9, end - 9)) ||
@@ -1198,6 +1220,9 @@ void NetLobby::HandleJoinerSide(const std::string& message) {
 		if (s_Ready && (s_Roster.revision != roster.revision || s_Roster.GetSetup() != roster.GetSetup())) {
 			s_ChangeSinceReady = DescribeChange(s_Setup, roster.GetSetup());
 			s_Ready = false;
+		}
+		if (!s_HasPeer && message.starts_with("relaunch\n")) {
+			s_RestartRevision = roster.revision;
 		}
 		s_Roster = std::move(roster);
 		s_Setup = s_Roster.GetSetup();
@@ -1248,6 +1273,9 @@ void NetLobby::UpdateRoster() {
 				s_HasPeer = true;
 			}
 		}
+		if (s_RestartUntil != Clock::time_point{} && !IsRestarting()) {
+			EndRestart();
+		}
 		if (s_Starting && (now - s_PreparingSince > c_StartTimeout || s_Roster.revision != s_Setup.Revision)) {
 			CancelStart("The group didn't confirm the setup.");
 		}
@@ -1256,7 +1284,7 @@ void NetLobby::UpdateRoster() {
 		} else {
 			s_Setup = s_Roster.GetSetup();
 			if (complete && s_HasPeer) {
-				const std::string snapshot = "snapshot\n" + s_Roster.Snapshot() + '\x1d' + agreement;
+				const std::string snapshot = (IsRestarting() ? "relaunch\n" : "snapshot\n") + s_Roster.Snapshot() + '\x1d' + agreement;
 				const bool tooLong = snapshot.size() > NetFragments::c_MaxPieces * NetFragments::c_LinkPieceBytes;
 				for (int slot = 1; slot < 4; ++slot) {
 					auto& sent = s_Guests[slot].sent;
@@ -1354,9 +1382,9 @@ void NetLobby::HandleServerMessage(std::string_view datagram, const sockaddr_in&
 			}
 			g_ConsoleMan.PrintString("Lobby: the game server introduced the host.");
 		} else if (reply.What == Kind::NoGame && answersJoin) {
-			FailJoin("No game has the code " + s_JoinCode + ".");
+			LeaveBecause("No game has the code " + s_JoinCode + ".");
 		} else if (reply.What == Kind::Full && answersJoin) {
-			FailJoin(s_PeerName + "'s game is full.");
+			LeaveBecause(s_PeerName + "'s game is full.");
 		} else if (reply.What == Kind::Relayed && s_Session && reply.Token == s_Session->Token && !s_RelayedTime) {
 			s_PeerAddress = sender;
 			s_RelayedTime = now;
@@ -1395,16 +1423,6 @@ void NetLobby::Update() {
 			s_ListingPage = 0;
 			s_Listing.clear();
 			SendToServer(s_ListSocket, NetLobbyServer::List(std::to_string(c_SimVersion), 0), true);
-		}
-		// After an online game the host's lobby is joined again by its code, once it is open again.
-		if (!s_LastGameCode.empty() && now < s_RejoinUntil && now - s_LastRejoin > c_RejoinInterval) {
-			s_LastRejoin = now;
-			Clock::time_point rejoinUntil = s_RejoinUntil;
-			std::string hostName = s_LastHostName;
-			if (JoinByCode(s_LastGameCode)) {
-				s_PeerName = hostName;
-			}
-			s_RejoinUntil = rejoinUntil;
 		}
 	} else if (s_State == State::Hosting) {
 		sockaddr_in sender{};
@@ -1488,7 +1506,7 @@ void NetLobby::Update() {
 				continue;
 			}
 			if (lines[2] == "full" || lines[2] == "version") {
-				FailJoin(lines[2] == "full" ? s_PeerName + "'s game is full." : "This host uses a different multiplayer version.");
+				LeaveBecause(lines[2] == "full" ? s_PeerName + "'s game is full." : "This host uses a different multiplayer version.");
 				return;
 			}
 			int slot;
@@ -1508,7 +1526,7 @@ void NetLobby::Update() {
 		};
 		if (!s_JoinCode.empty() && !s_HasPeer && !s_Session) {
 			if (s_ServerLookupFailed || now - s_JoinTime > c_ServerAnswerTimeout) {
-				FailJoin(c_CantReachServer);
+				LeaveBecause(c_CantReachServer);
 			} else if (s_ServerAddress && now - s_LastSend > c_JoinInterval) {
 				s_LastSend = now;
 				SendToServer(s_GameSocket, NetLobbyServer::Join(s_JoinCode, GetOwnAddress()), true);
@@ -1516,7 +1534,7 @@ void NetLobby::Update() {
 			return;
 		} else if (!s_JoinCode.empty() && !s_HasPeer && !s_RelayedTime) {
 			if (now - s_SessionTime > c_PunchTime + c_RelayTimeout) {
-				FailJoin("Can't connect to " + s_PeerName + ".");
+				LeaveBecause("Can't connect to " + s_PeerName + ".");
 			} else if (now - s_LastSend > c_PunchInterval) {
 				s_LastSend = now;
 				std::string text = joinText();
@@ -1532,7 +1550,7 @@ void NetLobby::Update() {
 			}
 			return;
 		} else if (!s_JoinCode.empty() && !s_HasPeer && now - *s_RelayedTime > c_RelayTimeout) {
-			FailJoin("Can't connect to " + s_PeerName + ".");
+			LeaveBecause("Can't connect to " + s_PeerName + ".");
 			return;
 		} else if ((s_JoinCode.empty() || s_HasPeer) && now - s_PeerLastHeardFrom > c_Timeout && !s_GameIsToStart) {
 			std::string error = s_HasPeer ? "Lost the connection to " + s_PeerName + "." : s_PeerName + " didn't answer.";
@@ -1848,10 +1866,6 @@ bool NetLobby::LaunchGame() {
 	s_Links.reset();
 	NetLockstep::SetRelayed(IsRelayed());
 	NetLockstep::SetPeerName(s_PeerName);
-	s_LastGameWasHosted = s_State == State::Hosting;
-	s_LastHostName = s_PeerName;
-	s_LastGameCode = s_State == State::Hosting ? s_HostedCode : s_JoinCode;
-	s_LastGameReach = s_HostedReach;
 	s_HostReturnIsPending = false;
 	s_JoinerReturnIsPending = false;
 	s_RestartUntil = {};

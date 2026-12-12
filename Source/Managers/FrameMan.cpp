@@ -931,7 +931,17 @@ void FrameMan::Draw() {
 				GetSmallFont()->DrawAligned(&playerGUIBitmap, 4, lineY, chatLines[i], GUIFont::Left);
 			}
 			if (std::string overlayText = NetLockstep::GetOverlayText(); !overlayText.empty()) {
-				GetLargeFont()->DrawAligned(&playerGUIBitmap, drawScreenGUI->w / 2, drawScreenGUI->h / 3, overlayText, GUIFont::Centre);
+				// Pause actions can overlap the editor's item list. Clear that
+				// part of the HUD before shading the scene behind the prompt.
+				const int center = drawScreenGUI->w / 2;
+				const int top = drawScreenGUI->h / 3;
+				const int width = GetLargeFont()->CalculateWidth(overlayText) + 24;
+				const int height = GetLargeFont()->CalculateHeight(overlayText) + 12;
+				playerGUIBitmap.DrawRectangle(center - width / 2, top - 6, width, height, ColorKeys::g_MaskColor, true);
+				rlZDepth(c_GuiDepth);
+				DrawRectangle(center - width / 2, top - 6, width, height, {static_cast<unsigned char>(g_BlackColor), 0, 0, 195});
+				rlZDepth(c_DefaultDrawDepth);
+				GetLargeFont()->DrawAligned(&playerGUIBitmap, center, top, overlayText, GUIFont::Centre);
 			}
 		}
 

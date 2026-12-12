@@ -38,6 +38,8 @@ namespace RTE {
 		/// Test-only command line. Teams and slots are zero based, unused slots have team -1.
 		static void SetTestRoster(const Teams& teams, int slot);
 		static void SetUpTestPlayers(GameActivity& activity);
+		/// UI automation only. Exercise receipt checks with requests the menu refuses to send.
+		static void TestGuestRequests();
 		static bool IsParticipating(int slot);
 
 		/// Sets how many simulation updates this machine's input is held back for, instead of having it adapt to the connection as it goes.

@@ -34,6 +34,8 @@ namespace RTE {
 		/// Session is the guest's nonzero identifier on both ends. Match zero denotes the lobby.
 		bool Bind(int slot, const sockaddr_in& endpoint, uint64_t session, uint64_t match = 0, uint32_t epoch = 0);
 		void Unbind(int slot);
+		/// Retry the final host removal notice up to a short deadline, then revoke the session.
+		void Dismiss(int slot);
 		/// A change discards pending messages and resets sequence numbers on every affected link.
 		void SetScope(uint64_t match, uint32_t epoch);
 		/// Guests may accept the first release from P1 only after validating a rebuild.

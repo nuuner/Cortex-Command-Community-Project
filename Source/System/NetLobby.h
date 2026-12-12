@@ -141,15 +141,13 @@ namespace RTE {
 		static void ReturnFromStart(NetLinks&& links, std::string_view reason);
 		static bool WasCancelled();
 
-		/// Lets the lobby know that the game it started has ended, for both players to get back to it: the host opens it again as it was, and the player who joined looks for it.
-		/// @param restart Whether the game is to start again by itself once both are back, see IsRestarting.
-		/// @param rejoin Whether a guest should try to find the previous lobby automatically.
-		static void GameEnded(bool restart = false, bool rejoin = true);
+		/// Dismiss a guest from the host's lobby.
+		static void Kick(int slot);
 
-		/// Gets whether the game that just ended was restarted and the player from it is back in its lobby: the host then puts them on their team again, they get ready, and the host starts the game, all by themselves.
+		/// Keep the current sessions. Ended matches use a fresh scope within the same connection.
+		static void ReturnFromMatch(NetLinks&& links, Mask guests);
+		static void GameEnded(bool restart = false);
 		static bool IsRestarting();
-
-		/// Stops the restart, on the machine that joined once it got ready, so that its player can still cancel being ready.
 		static void EndRestart();
 
 		/// Takes the setup of the lobby to open again, on the machine that hosted the game that just ended.
@@ -160,12 +158,6 @@ namespace RTE {
 
 		/// Takes whether this machine joined the game that just ended, and so is to go back to where games are joined.
 		static bool TakeJoinerReturn();
-
-		/// Gets whether a game is the lobby of the game that just ended, which the player who joined goes back to by themselves.
-		static bool IsLobbyToRejoin(const Game& game);
-
-		/// Gets what the host is called whose lobby is being looked for after a game, or nothing if none is.
-		static std::string GetHostToRejoin();
 
 		/// Stops being joined to a game, as Leave does, and has GetError give why.
 		static void LeaveBecause(const std::string& error);

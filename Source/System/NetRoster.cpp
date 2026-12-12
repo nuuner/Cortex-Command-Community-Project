@@ -25,6 +25,27 @@ NetRoster::NetRoster() {
 	m_Setup.PlayerTeams.fill(Activity::NoTeam);
 }
 
+bool NetRoster::Allows(int slot, MatchAction action, int pauseOwner, int target) const {
+	auto present = [this](int player) { return player >= 0 && player < Players::MaxPlayerCount && (occupied & (1 << player)); };
+	if (!present(slot)) {
+		return false;
+	}
+	switch (action) {
+		case MatchAction::Pause:
+			return pauseOwner == -1;
+		case MatchAction::Resume:
+			return present(pauseOwner) && (slot == 0 || slot == pauseOwner);
+		case MatchAction::Leave:
+			return true;
+		case MatchAction::End:
+		case MatchAction::Restart:
+			return slot == 0;
+		case MatchAction::Kick:
+			return slot == 0 && target != 0 && present(target);
+	}
+	return false;
+}
+
 void NetRoster::Changed() {
 	m_Setup.Occupied = occupied;
 	m_Setup.Revision = ++revision;
