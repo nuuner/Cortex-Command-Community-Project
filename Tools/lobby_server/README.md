@@ -1,8 +1,49 @@
 # Lobby server
 
 A small UDP server for Cortex Command's online multiplayer. It keeps the list of public games and
-looks up games by invite code. It introduces two players to each other so their NATs let the game
-through (punch-through), and relays their traffic when that fails. Standard library only, no dependencies.
+looks up games by invite code. It introduces up to three guests to one host for direct UDP
+connections and relays individual links when punch-through fails. Standard library only, no dependencies.
+
+## Unreleased multiplayer upgrade
+
+The server and clients use **CCO2 only**. Alpha 22 is the latest published release and uses simulation
+version 21. The new game uses simulation version 22. Everyone in a game must upgrade together.
+An older server cannot introduce the new clients. LAN play can run offline.
+
+A host advertises occupied slots and a capacity of two to four, set by the activity. Code-only games
+stay off the public list. An introduction reserves a slot until the host accepts or releases it, or it
+expires. Guests behind one public IP have separate sessions. A host can mix direct and relayed guests.
+The relay checks the sending side's key and forwards with the receiving side's key. Closing one link
+leaves the others intact. This routing check does not encrypt traffic.
+
+### Manual release order
+
+1. Build the client and service from the same revision. From the repository root, run the checks below.
+   Start with the game's settings file present. For menu tests use a display. Each online fixture starts
+   its own loopback server and disables match reporting.
+2. Schedule the change together. Let existing games finish before stopping the old service. A restart
+   loses the in-memory registrations, codes and relays.
+3. Manually upgrade the single server first. Verify the running version with matching
+   test clients before publishing the game. If the upgrade fails, restore the previous server and
+   keep the previous client release available.
+4. Only after verification, manually push a `multiplayer-alpha-*` tag to publish the matching clients. Ask all players
+   to upgrade and hosts to recreate their lobbies. CI tests alone do not release or deploy anything.
+
+```sh
+cargo test --locked --manifest-path Tools/lobby_server/Cargo.toml
+python3 Tools/test_telemetry_report.py
+python3 Tools/test_multiplayer_matrix.py
+python3 Tools/multiplayer_matrix.py --exe build/CortexCommand --report /tmp/cccp-multiplayer-timing.json
+for route in list code relay mixed; do
+    python3 Tools/duel_lan_test.py --exe build/CortexCommand --group --online "$route" || exit 1
+done
+```
+
+The matrix's `--quick` subset covers group loss, a P2 departure and forced correction. The full run
+also repeats the two-player timing comparison three times. The JSON records each command's arguments,
+delays in simulation updates, per-link waits and input delivery in milliseconds, maximum datagram sizes
+and aggregate host upload in bytes including retries. Use `--trace-dir PATH` to retain each case's
+logs, input and traces. Compare only real-time runs for gameplay latency. The service tests run separately.
 
 ## Run locally
 
@@ -53,13 +94,13 @@ Run it from two different connections (home, phone hotspot). Python standard lib
 If Fly rewrites source ports or drops server-started messages, punch-through cannot work there and
 the server needs another host (the Linux machine section). Relaying still works.
 
-The probe registers a private game named `probe` and removes it again. It contacts only the given server and `stun.l.google.com:19302`.
+The probe registers a private game named `probe` and removes it again. It skips external STUN for loopback servers. Probing a deployed server also contacts `stun.l.google.com:19302`.
 
 ## Limits
 
 | Limit | Value |
 | --- | --- |
-| Datagram size | 1200 bytes |
+| Datagram size | 1200 bytes including the 44-byte relay envelope where applicable |
 | Listed games | 2000 |
 | Listed games per IP | 4 |
 | Requests per IP | 50 per second |
@@ -67,8 +108,8 @@ The probe registers a private game named `probe` and removes it again. It contac
 | Code and secret held | 3 hours |
 | Introductions in flight (including relayed) | 2000 |
 | Introductions per IP | 8 |
-| Introductions per game per IP | 2 |
-| Introduction lapses if not relayed | 30 s |
+| Introductions per game per IP | 3, subject to available slots |
+| Unconfirmed introduction expires, even when relayed | 30 s |
 | Relayed pairs | 200 |
 | Relayed pairs per IP | 4 |
 | Relay rate | 1,000,000 bytes/s per direction (burst: one second's worth) |
@@ -79,6 +120,8 @@ The probe registers a private game named `probe` and removes it again. It contac
 | List pages | 10 (later pages are empty) |
 | Player name | letters and digits only, 32 at most (other characters are removed) |
 | Relay closes after silence | 150 s |
+| `stats` reports per IP | 12 per minute |
+| `stats` reports, all senders together | 20 MB per 24 hours |
 | `desync` pieces per IP (`DESYNC_PER_IP_PER_MIN`) | 600 per minute |
 | `desync` pieces, all senders together (`DESYNC_BYTES_PER_DAY`) | 200 MB per 24 hours |
 
@@ -87,7 +130,8 @@ The probe registers a private game named `probe` and removes it again. It contac
 Player addresses (public and LAN), game names, player names, activity and scene names, and all relayed
 game traffic. Relayed traffic is not encrypted. Logs mask the last two bytes of addresses.
 
-A `stats` request carries match numbers (ping, input delay, waits, desyncs) and no names or chat. The server
+Reports use the same match ID for P1 through P4. Clients can disable match and desync reports with
+`-net-no-stats`. A `stats` request carries match numbers (ping, input delay, waits, desyncs) and no names or chat. The server
 stores each report with the full IP address in an hourly file in `STATS_DIR`. It encrypts these files and
 uploads them to a storage bucket (`STATS_ENDPOINT`, `STATS_BUCKET`). The secrets are `B2_KEY_ID`, `B2_APP_KEY`
 and `STATS_FILE_KEY`. On start the container restores the current hour's file from the bucket.
@@ -98,11 +142,10 @@ with no names or chat.
 
 ## Known limits
 
-- There is no authentication. Someone who can spoof source IP addresses can fill the public list, push held codes out, burn another IP's rate allowance, or use up a victim IP's session allowance with spoofed joins.
-- A former peer who can spoof the other side's address can keep a dead relay pair alive.
+- The service does not verify player identities. Someone who can spoof source IP addresses can fill the public list, push held codes out, burn another IP's rate allowance, or use up a victim IP's session allowance with spoofed joins.
 - Per-IP caps may refuse honest players who share one address behind carrier-grade NAT.
 - Relayed players must keep sending: the relay closes after 150 s of silence.
 - The relay can send up to 2 MB/s (about 170 GB a day) if abused. That is billed egress on a metered host; `RELAY_BYTES_PER_SEC_TOTAL` is the knob.
-- A player whose address changes mid-session keeps getting introduced under the old one until the session ends (30 s, or as long as a relayed pair lives).
-- A third join attempt to the same game from one IP within 30 s (new ports each time) gets no answer.
+- Address changes do not migrate an established session. A player must manually rejoin an open lobby.
+- Pending introductions count against capacity until released or expired.
 - One address staying inside every limit can push all held-but-unlisted codes out in about a quarter of an hour.

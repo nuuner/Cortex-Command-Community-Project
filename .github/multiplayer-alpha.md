@@ -1,11 +1,12 @@
-A test build of two-player games over a LAN or the internet for the Cortex Command Community Project. Tested with Duel and Brain vs Brain. Expect bugs.
+A test build of LAN and online multiplayer for the Cortex Command Community Project. Expect bugs.
 
-## New in alpha 22
+## Unreleased changes since Alpha 22
 
-- Fewer desyncs with mods whose scripts place things above an actor's head, such as The Imporian Armada's syringe.
-- When a desync changed a team's gold, the game repairs it in one go instead of desyncing again a few seconds later.
+Host a game for **two to four people**, one per computer. Guests can leave without stopping the others. The host can remove a guest and has the final say on restarting or ending a match. These controls apply to two-player games too.
 
-Alpha 22 only plays against alpha 22.
+**Everyone needs the new build.** Alpha 22 uses simulation version 21. This build uses version 22 and needs a matching CCO2 lobby server for online play. Upgrade the server and all clients together. Until the server is upgraded, use LAN. It works offline.
+
+Linux tests exercised two-player Duel, Brain vs Brain with 1v2 and 2v2 teams, Skirmish Defense with four teams and Wave Defense with four defenders on team 2 against the preset CPU on team 1. Group menu checks covered launch and return via the host's End action. Other eligible activities and mods may have scripts that fall out of sync or mishandle departures.
 
 ## Install
 
@@ -19,38 +20,67 @@ There is no Intel Mac build.
 
 ## Who can play together
 
-- Both players need this build, the same game resolution and the same mods.
-- Windows only plays Windows. macOS and Linux play each other.
-- LAN: the same local network, not a guest network or a VPN.
-- Online: no VPN needed. Online games need a name (letters and digits, up to 32). A "(relayed)" title means the server passes everything on, unencrypted, with more ping.
-- The server sees both players' IP addresses, and joining an Online game gives each player the other's. Anyone can join a listed game that has room. Only play with people you trust.
-- The Multiplayer screen and Online hosting contact the server (`cccp-mp.fly.dev:27650`). LAN hosting and single player don't. `LobbyServerAddress = -` in `Settings.ini` turns online play off.
+- Use the same build, game resolution and mods. Windows players need other Windows players. macOS and Linux players can play together.
+- For LAN, use the same local network. Guest networks and VPNs may block discovery.
+- Online games need a name of up to 32 letters and digits. Anyone can join a listed game with room. Share a private code only with people you trust.
+- The server sees everyone's IP address. Each guest and host exchange addresses. A relayed connection routes that guest's traffic through the server, unencrypted, and can add delay.
+- The Multiplayer screen and online hosts contact the lobby service (`cccp-mp.fly.dev:27650`). LAN hosting needs no service. Match reports can include your IP address, timing and game state after a desync. Launch with `-net-no-stats` to disable reports. Set `LobbyServerAddress = -` in `Userdata/Settings.ini` to disable online play and reporting.
 
-## Host
+## Start a game
 
-1. Main menu > Scenario Battle. Pick Duel or Brain vs Brain and a scene, then Start Here.
-2. Set Multiplayer to LAN, Online or Online (code only). The code shows in the title.
-3. Put yourself (P1) on a team. When the other player is ready, click Start Game.
+1. **Host** — Main menu > Scenario Battle. Choose an activity and scene, then Start Here. Set Multiplayer to LAN, Online or Online (code only). Share the code shown in the title for a private game.
+2. **Guests** — Main menu > Multiplayer. Check the player count and capacity, select a game and click Join Game, or use Join by code. P1 hosts. Each guest gets the lowest free slot from P2 to P4.
+3. **Everyone** — Pick your own team. Each computer uses its own Player 1 controls and view. Use Controls for mouse and keyboard, keyboard only or gamepad. The host sets the game options and CPU teams. The lowest-numbered player on each human team chooses its tech where available.
+4. **Guests** — Click Ready. A player joining or leaving, a setup change or a controls change clears readiness. Check your team and ready up again.
+5. **Host** — Click Start Game once every guest is ready and the teams are legal. You can leave slots empty. If someone fails to load, the group can retry in the lobby.
 
-## Join
+### Activity limits
 
-1. Main menu > Multiplayer. Select the game and click Join Game, or use Join by code.
-2. Pick the other team and click Ready.
+The list shows the largest group that can fit. A particular setup can still need changes. Humans cannot join a CPU team. The host can move optional CPUs. Locked CPU teams stay in place. To change the scene or activity, press Esc in the host lobby and pick again on the planet. Choose an activity that fits everyone or use Disband Lobby.
 
-Each of you plays with your own Player 1 controls. The Controls button switches between mouse and keyboard, keyboard only and gamepad.
+For mod authors, the same rules apply to all menu-visible activity presets and compatible scenes.
+
+- Hosting requires `MaxPlayerSupport >= 2` and `HumansCanSpectate = 0`. Capacity is at most four, the default for `MaxPlayerSupport`.
+- `MinTeamsRequired` counts occupied teams, including CPUs. `TeamOfPlayer1` and similar fields set defaults.
+- `MaxNetworkPlayersPerTeam` is optional. Team sharing is unrestricted by default. Duel sets it to 1, so its two teams fit two opponents. This limit has no effect on local games.
 
 ## During a game
 
-- Esc pauses for both players. While paused, F9 restarts the match and F10 ends it, for both.
-- After a match, both go back to the lobby for a rematch.
-- To change activity or map, the host presses Esc in the lobby and picks one on the planet. Disband Lobby ends the game for both.
+Press **Enter** for chat. Anyone can pause with **Esc**. The host or the player who paused can resume with Esc. While paused, use these keys and confirm with Enter or cancel with Esc.
+
+| Who | Key | Action |
+| --- | --- | --- |
+| Guest | F10 | Leave the match |
+| Host | F2 / F3 / F4 | Kick P2 / P3 / P4 respectively |
+| Host | F8 | Leave and close the session for everyone |
+| Host | F9 | Restart with the remaining group if the setup is still valid |
+| Host | F10 | End the match and return everyone still connected to the lobby |
+
+In the lobby the host can click **Kick P2**, **Kick P3** or **Kick P4**, then **Confirm**. A kicked player can manually rejoin an open lobby. There are no spectators, mid-match joins, reconnections or host transfers.
+
+When a guest leaves, gets kicked or times out, the other players keep their slots. Teammates keep the team's units, brains and funds. A team losing its last human is eliminated and its deliveries are cancelled. CPU teams stay in play. The activity decides when the match is over. When it finishes, connected players return to the lobby and guests can ready up for a rematch. Losing the host ends the session.
 
 ## Problems
 
-- **The game isn't in the list:** check you're on the same network, and allow Cortex Command through the firewall.
-- **The lobby says you differ:** change that setting on one side. If it names a mod, copy that mod's folder from one player to the other.
-- **Lag on a Mac over Wi-Fi:** run `sudo ifconfig awdl0 down` (lasts until Wi-Fi restarts), or use a cable.
-- **Bugs:** both players send `LogMultiplayerHost.txt` or `LogMultiplayerJoiner.txt`, `LogConsole.txt`, and `AbortLog.txt` after a crash, all from the game folder.
+- **Missing game** — Check the build, network and firewall. For online games check the server version too.
+- **Lobby mismatch** — Match the named setting or copy the same version of the named mod to each computer.
+- **Lag** — Try a wired connection and choose a host with enough upload for every guest. Input travels through the host. The slowest connection affects everyone. In three Linux Duel tests with 50 ms one-way latency, up to 10 ms jitter and 3% loss, the shared input delay averaged about 9 updates versus 5 in Alpha 21. That adds about 67 ms at 60 updates per second.
+- **Mac Wi-Fi** — A cable can help. The earlier alpha workaround, `sudo ifconfig awdl0 down`, disables the Apple wireless direct link interface until Wi-Fi restarts.
+- **Bug reports** — Collect each player's log from the game folder, plus `LogConsole.txt` and, after a crash, `AbortLog.txt`. Include the activity, scene and slots.
+
+| Player | Log |
+| --- | --- |
+| P1 | `LogMultiplayerHost.txt` |
+| P2 | `LogMultiplayerJoiner.txt` |
+| P3 | `LogMultiplayerP3.txt` |
+| P4 | `LogMultiplayerP4.txt` |
+
+## New in alpha 22
+
+- Fewer desyncs with mods whose scripts place things above an actor's head, such as The Imporian Armada's syringe.
+- When a desync changed a team's gold, the game repairs it in one go instead of desyncing again a few seconds later.
+
+Alpha 22 only plays against alpha 22.
 
 ## Earlier alphas
 
