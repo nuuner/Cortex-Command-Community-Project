@@ -1,6 +1,6 @@
 # Two to four players in multiplayer
 
-Design for the multiplayer branch, 12 December 2026. Baseline is Alpha 21 (`6de684ca2`).
+Design for the multiplayer branch, 12 December 2026. Development started from Alpha 21 (`6de684ca2`). Alpha 22 (`939056dbe`) was released during implementation. Include its fixes and the subsequent release workflow update (`fa17f36bc`).
 
 ## Goal and scope
 
@@ -82,21 +82,21 @@ If a guest drops during recovery, complete recovery for survivors and apply remo
 
 NetLobbyServer and the Rust server in Tools/lobby_server must support up to three independent guest sessions under one game code. Reserve capacity atomically while introducing guests, expire failed reservations and let the host make the final admission decision. Keep private games unlisted. A host socket must handle multiple remote addresses and distinguish multiple relays sharing a server address. Use a session identifier and per-link credentials for relay routing. The current relay lookup by sender address alone is insufficient. Support any combination of direct and relayed links. A failed link must not tear down the others. LAN hosting stays independent of the service.
 
-Bump the multiplayer compatibility version and distinguish the new server protocol. Reject mismatched games clearly. Keep the existing server protocol available for Alpha 21 clients in a separate protocol namespace during rollout. Update the server, reports and desync evidence handling to accept P1 through P4 with the same match ID. Allow three guests behind the same public IP, identified by separate sessions. For the new protocol, raise the per-game introduction cap per IP from two to three. Test this case through the relay. Keep reporting opt-outs, all other rate limits and data boundaries. Update release and troubleshooting notes. No live deployment is part of design approval.
+Bump the multiplayer compatibility version and distinguish the new server protocol. Reject mismatched games clearly. Use only the current server protocol (`CCO2`). Alpha 22 already uses simulation version 21, so this build uses 22. Require matching clients and update the service and game together. Update the server, reports and desync evidence handling to accept P1 through P4 with the same match ID. Allow three guests behind the same public IP, identified by separate sessions. For the new protocol, raise the per-game introduction cap per IP from two to three. Test this case through the relay. Keep reporting opt-outs, all other rate limits and data boundaries. Update release and troubleshooting notes. No live deployment is part of design approval.
 
 ## Verification and release criteria
 
 Extend Tools/lockstep_test.py and the existing network CI checks to run two, three and four independent processes, compare deterministic traces across every survivor and label logs by slot. Cover the following before release.
 
 1. Complete ordinary two-player Duel, three-player 1v2 and four-player 2v2 Brain vs Brain matches, plus a four-team Skirmish Defense game. Check compatible co-op play against CPU. Verify gamepad and mouse controls, fog, menus, chat, individual views and a rematch.
-2. Test a renamed copy of Duel, a mod with a three-player limit, team sharing on a two-team preset and an unrestricted four-player preset. Verify matching list, admission and start limits. Exercise LAN, public listings and private codes against a local test server. Cover competing joins for the last slot, full games, manual rejoining after a kick, slot reuse, setup changes, missing content, a failed launch, mixed relay routes and incompatible versions. Check old two-player clients against their server protocol.
+2. Test a renamed copy of Duel, a mod with a three-player limit, team sharing on a two-team preset and an unrestricted four-player preset. Verify matching list, admission and start limits. Exercise LAN, public listings and private codes against a local test server. Cover competing joins for the last slot, full games, manual rejoining after a kick, slot reuse, setup changes, missing content, a failed launch, mixed relay routes and incompatible versions. Confirm that a game advertising a different build cannot be joined.
 3. Exercise pause ownership and host override, guest attempts at restricted actions, restart, kick, quit, timeout and host loss. Drop P2 with P3 and P4 still active. Verify teammate control and brain survival, elimination of the last human on a team, CPU survival, simultaneous departures, no stranded edit or pause state and no stale inputs after removal.
 4. Force a single guest and multiple guests out of sync. Test fog correction, full rebuild, loss during recovery and a failed recovery. Confirm equal hashes after recovery and continued progress. Repeat under simulated loss, latency, jitter, low bandwidth and one slow machine. Check that recovery traffic cannot starve keepalives.
 5. Compare two-player input delay and stalls against Alpha 21 under identical conditions. Report guest-to-guest latency, per-link waits and aggregate host upload at three and four players. Investigate regressions before release. Check existing determinism, server, malformed-message and local play tests.
 
-## Proposed defaults for review
+## Approved defaults
 
-The optional per-team setting for preserving Duel’s opposing-team rule, shared tech ownership, readiness resets, handling of a smaller activity, removal of an abandoned team's actors and pending deliveries, manual rejoining after a kick, shared-IP support and Alpha 21 server coexistence are design proposals. The user selected the four-player ceiling, host-mediated lockstep, match controls and the rules for continuing after departures.
+The optional per-team setting for preserving Duel’s opposing-team rule, shared tech ownership, readiness resets, handling of a smaller activity, removal of an abandoned team's actors and pending deliveries, manual rejoining after a kick and shared-IP support are approved. Supporting previous client versions is out of scope. The user selected the four-player ceiling, host-mediated lockstep, match controls and the rules for continuing after departures.
 
 ## Left to the builder
 

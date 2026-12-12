@@ -8,16 +8,16 @@
 
 **Tech Stack:** C++20, SDL3, UDP, INI activity presets, Lua, Meson, MSBuild, Rust 2021 standard library, Python 3.
 
-**Spec:** [Approved multiplayer design](../specs/2026-12-12-multiplayer-lockstep-design.md) at `8b1d913b9`. Read both documents before execution.
+**Spec:** [Approved multiplayer design](../specs/2026-12-12-multiplayer-lockstep-design.md), updated after Alpha 22. Read both documents before execution.
 
 ## Global Constraints
 
-- Use the `multiplayer` worktree. Keep local play, saved controls and the old two-process command line working. Preserve Alpha 21 pair behavior while integrating new components, apart from approved changes to permissions and departures. No changes to the legacy streaming server.
+- Use the `multiplayer` worktree. Keep local play, saved controls and the old two-process command line working. Preserve the two-player experience within the current build, including the approved changes to permissions and departures. No changes to the legacy streaming server.
 - One human per machine. Two to four starters. Stable slots P1–P4, P1 hosts. No spectators, extra seats, live joins, reconnection, migration or replacement AI commander.
 - Require the same simulation build, resolution and mod agreement. Windows pairs with Windows. Linux and macOS can mix. LAN hosting must work offline.
 - Use preset rules for all activities, including mods. Require `MaxPlayerSupport >= 2` and `HumansCanSpectate = 0`. Treat `MaxNetworkPlayersPerTeam` as optional and network-only.
 - Maintain bounded parsing and memory, the 1,200-byte datagram ceiling including relay overhead, correction validation, opt-outs and existing quotas except the new three-guest introduction allowance.
-- Preserve Alpha 21 service support. Test online against loopback only. No live deployment.
+- Support only the current multiplayer protocol. Alpha 22 is the latest published release and uses simulation version 21. Use version 22 after task 11a. Test online against loopback only. No live deployment.
 
 ## Review Focus
 
@@ -99,7 +99,7 @@ expect("reset", !roster.CanStart(brain) && roster.ready == 0);
 - [ ] Run `check_game`. Expect missing roster.
 - [ ] Store session, name, device, scheme, team, compatibility and acknowledged revision per slot. Assign lowest free slot. Deduplicate retries by session. Validate ownership of team and tech requests. P1 wins tech ownership on their team, else lowest teammate.
 - [ ] Increment revision and clear guest readiness once per effective membership, setup or control change. Reject an activity swap below occupancy without changing the prior setup. CanStart requires all current guests ready and compatible plus legal assignments.
-- [ ] Extend `Setup::ToText`, `FromText` and `Check` with bounded versioned fields. Round-trip sparse slots and multiple CPUs. Preserve existing legacy decoding checks. Keep the two-seat adapter until task 9.
+- [ ] Extend `Setup::ToText`, `FromText` and `Check` with bounded versioned fields. Round-trip sparse slots and multiple CPUs. Use the current setup format in network play. Keep the two-seat adapter until task 9.
 - [ ] Repeat `check_game`. Verify a repeated ready message leaves revision unchanged, changing a scheme invalidates readiness, and no empty seat blocks start.
 - [ ] Commit as `Track four stable seats and bind readiness to setup revisions`.
 
@@ -263,7 +263,7 @@ assert len({p.match_id for p in launched}) == 1 and len(launched) == 4
 - [ ] Run `check_menu --group`. Expect unknown group option or only one guest.
 - [ ] Extend `lanstate` observations with slots, teams, revision, readiness, route and launch status. Stage one isolated directory per player. Drive ordinary clicks through the scenario grid with barriers between joins. Capture per-screen screenshots. Use a separate cancellation fixture for a load timeout.
 - [ ] Bind lobby requests and compatibility checks to task 2 sessions. Announce occupied/capacity counts. Show names, devices, team selection, compatibility reasons, readiness and free slots. Recompute legal controls on every revision. Preserve setup on invalid switches. Reject incompatible simulation versions clearly.
-- [ ] Bump `NetLobby::c_SimVersion` from 20 to 21. Freeze admissions on Start. Repeat prepare, confirm and loaded messages by match and revision, unlist and release tick one only after everyone's initial state matches. Abort all participants to an unready lobby on departure, mismatch or timeout before release.
+- [ ] Bump `NetLobby::c_SimVersion` from 20 to 21 initially. Task 11a moves it to 22 after the concurrent Alpha 22 release. Freeze admissions on Start. Repeat prepare, confirm and loaded messages by match and revision, unlist and release tick one only after everyone's initial state matches. Abort all participants to an unready lobby on departure, mismatch or timeout before release.
 - [ ] In `NetLobby::LaunchGame` add occupied players and each enabled CPU team in order, hand off the open socket and links without connecting the host to one address, and remove the temporary menu adapter. Exercise mismatched mods, resolution and platform compatibility through existing agreement checks.
 - [ ] Repeat `check_menu --group`. Verify all four views and schemes map correctly. Run `check_menu --change-setup` as the two-player regression.
 - [ ] Commit as `Launch revisioned LAN lobbies with up to four people`.
@@ -292,15 +292,15 @@ expect("override", roster.Allows(0,MatchAction::Resume,2,-1));
 - [ ] Repeat `check_game` and `check_menu --group --chat`. Verify `check_menu --chat` and the group test complete without a stranded pause, stale occupant or unintended restart.
 - [ ] Commit as `Enforce host controls and return surviving players to their lobby`.
 
-## Milestone 3 — Online compatibility and release checks
+## Milestone 3 — Online play and release checks
 
-Use a separate `CCO2` protocol for the new build. Keep the existing `CCO1` parser, client fixtures and old relay behavior available for Alpha 21 on the server. Extend the existing bounded text grammar with occupancy and capacity after the old Full field, and session-token lists for host admission updates. Use the server's existing per-side keys. The relay envelope carries a session token and the sender's key to the service, which replaces that key with the recipient's key on forwarding. Include the envelope in the packet budget. Never expose a participant's private key to another player.
+Use one current protocol, `CCO2`, for the client and server. Older clients need to upgrade. Extend the existing bounded text grammar with occupancy and capacity after the old Full field, and session-token lists for host admission updates. Use the server's existing per-side keys. The relay envelope carries a session token and the sender's key to the service, which replaces that key with the recipient's key on forwarding. Include the envelope in the packet budget. Never expose a participant's private key to another player.
 
 ### Task 11 — Online admission
 
 **Files** Modify and test `Tools/lobby_server/src/proto.rs`, `Tools/lobby_server/src/state.rs`, `Tools/lobby_server/tests/udp.rs`.
 
-**Interfaces** Keep `State::handle(&mut self, now: Duration, from: SocketAddrV4, datagram: &[u8]) -> Out`. Add `proto::parse_v2(datagram: &[u8]) -> Option<RequestV2>` and `State::session_slot_v2(&self, from: SocketAddrV4, code: &str) -> bool`.
+**Interfaces** Keep `State::handle(&mut self, now: Duration, from: SocketAddrV4, datagram: &[u8]) -> Out`. Update `proto::parse(datagram: &[u8]) -> Option<Request>` and `State::session_slot(&self, from: SocketAddrV4, code: &str) -> bool`.
 
 - [ ] Write the failing online admission test.
 
@@ -309,21 +309,34 @@ Use a separate `CCO2` protocol for the new build. Keep the existing `CCO1` parse
 assert_eq!(occupied + pending, 4);
 assert_eq!(first_token, retry_token);
 assert_eq!(last_reply, format!("CCO2 full\n{code}").into_bytes());
-assert!(state.session_slot_v2(late_guest, &code)); // after pending lease expires
+assert!(state.session_slot(late_guest, &code)); // after pending lease expires
 ```
 
 - [ ] Run `check_service`. Expect missing v2 admission.
-- [ ] Dispatch v2 before the legacy raw relay fallback. Validate counts, fit list pages to response budget, isolate versions and private listings, retain code ownership through unlisting and reuse the configured introduction expiry.
+- [ ] Parse only the current protocol. Validate counts, fit list pages to response budget, isolate versions and private listings, retain code ownership through unlisting and reuse the configured introduction expiry.
 - [ ] Count unique occupied and reserved seats once, including the host. Serialize joins at the server. Host refresh confirms accepted session tokens, releases rejected or departed ones and ignores stale revisions. Expire unconfirmed reservations. Cap new introductions at three guests per game per IP.
-- [ ] Add UDP tests for simultaneous last-seat joins, duplicate notices, expiry, private codes, mismatch, capacity shrinking and Alpha 21 host/list/join alongside v2.
-- [ ] Repeat `check_service`. Verify only one guest wins the last seat and old protocol tests still pass.
+- [ ] Add UDP tests for simultaneous last-seat joins, duplicate notices, expiry, private codes, mismatch, capacity shrinking and rejection of obsolete requests.
+- [ ] Repeat `check_service`. Verify only one guest wins the last seat and the current protocol enforces quotas and private listings.
 - [ ] Commit as `Reserve versioned lobby seats under a shared invite code`.
+
+### Task 11a — Incorporate the Alpha 22 release
+
+**Files** Integrate the incoming changes between `6de684ca2` and `fa17f36bc` into the multiplayer worktree, preserving both branches' work. Resolve the recovery changes in `Source/System/NetLockstep.{h,cpp}`, bump `Source/System/NetLobby.h`, and reconcile `Source/Main.cpp`, `Tools/lockstep_test.py` and `Tools/duel_lan_test.py`. Preserve the incoming actor, diagnostics, documentation and workflow edits.
+
+**Interfaces** Keep Alpha 22's `-net-force-gold-desync` and Python `--force-gold-desync UPDATE` on all paths. Use `--desync-slots` for the targeted guests. Set `NetLobby::c_SimVersion` to 22. No clients from previous builds are supported.
+
+- [ ] Run `git diff --stat 6de684ca2..fa17f36bc`. Confirm Alpha 22 tag `939056dbe` is an ancestor. Work only on the local multiplayer topic branch. Run `git merge --no-ff --no-commit fa17f36bc` with a clean index. Resolve each conflict without discarding local input, diagnostics or recovery work.
+- [ ] Write the group regression before adapting the implementation. Require `assert all(post and post == traces[0] for post in traces)` on the post-rebuild segment and verify one common rebuild when guest gold differs.
+- [ ] Run `check_lockstep --players 4 --teams 1 2 3 4 --activity GAScripted "Skirmish Defense" "Ketanot Hills" --force-gold-desync 301 --desync-slots 3 --updates 900`. Verify failure on a missing gold hook or missing rebuild.
+- [ ] Carry over the deterministic HUD position, readable particle logging and telemetry notes. Apply the gold mismatch check to host-mediated recovery as well as the existing pair test path. Trigger the shared rebuild directly when object correction cannot fix funds. Keep the new activity property and group protocol intact.
+- [ ] Repeat the four-player command, `check_lockstep --force-gold-desync 301 --updates 900`, `check_game`, `python3 Tools/test_telemetry_report.py` and `check_menu --chat`. Require matching survivors, a single rebuild on gold divergence and a working HUD probe. Verify `git diff --cached --check` and the merge index, including the Alpha 22 release page and macOS workflow.
+- [ ] Commit the local integration as `Integrate Alpha 22 fixes into multiplayer lockstep`. No release, tag, remote push or live deployment.
 
 ### Task 12 — Independent online relays
 
 **Files** Modify and test `Tools/lobby_server/src/state.rs`, `Tools/lobby_server/src/proto.rs`, `Tools/lobby_server/tests/udp.rs`.
 
-**Interfaces** `State::forward_v2(&mut self, now: Duration, from: SocketAddrV4, datagram: &[u8], out: &mut Out)` consumes task 11 sessions. Relay payloads use `CCO2 data` followed by newline-delimited token and key then binary payload.
+**Interfaces** `State::forward(&mut self, now: Duration, from: SocketAddrV4, datagram: &[u8], out: &mut Out)` consumes task 11 sessions. Relay payloads use `CCO2 data` followed by newline-delimited token and key then binary payload.
 
 - [ ] Write the failing independent online relays test.
 
@@ -336,9 +349,9 @@ assert!(wire_sizes.iter().all(|n| *n <= 1200));
 ```
 
 - [ ] Run `check_service`. Expect host address cannot distinguish simultaneous relays.
-- [ ] Key new routes by session token and direction. Validate endpoint and its own key, replace credentials for delivery and enforce existing relay byte and pair budgets. Charge data to relay budgets separately from lobby control requests. Retain the old address-only path exclusively for legacy pairs.
+- [ ] Key new routes by session token and direction. Validate endpoint and its own key, replace credentials for delivery and enforce existing relay byte and pair budgets. Charge data to relay budgets separately from lobby control requests. Remove the address-only forwarding path.
 - [ ] Remove routes and accounting independently on timeout, refusal or teardown. Check direct peers stay connected when a relayed peer disconnects. Exercise both directions through the real loopback UDP binary.
-- [ ] Repeat `check_service`. Verify three isolated data streams, valid legacy forwarding and unchanged rate-limit tests.
+- [ ] Repeat `check_service`. Verify three isolated data streams, rejection of unframed data and unchanged rate-limit tests.
 - [ ] Commit as `Route concurrent relays independently for one host socket`.
 
 ### Task 13 — Online game integration
@@ -406,13 +419,13 @@ assert all(any(flag in run for run in runs) for flag in
 - [ ] Run `python3 Tools/test_multiplayer_matrix.py`. Expect missing matrix.
 - [ ] Keep existing Windows coverage. Add three-player and four-player Skirmish with 3% loss, a P2 dropout and a forced recovery to the quick suite. Run the server suite separately. Preserve log and trace artifacts per slot on failure.
 - [ ] Include the delay spike from task 6, 20 ms host slowdown, 250 ms latency with input burst at 300 and rebuild at 302, `--bandwidth 64`, `--delay 5`, fog and CPU co-op using Wave Defense on Ketanot Hills with all humans on team 2 and its preset CPU on team 1 in the full matrix. Run each comparable pair case with the same seeds and settings as the baseline. Fail on missing evidence, divergence after recovery, timeout or excessive datagram size.
-- [ ] Document the new limits, menu actions, kicking, activity settings, compatible builds, guest logs and service upgrade order. Distinguish modes exercised from modes merely eligible. Keep the release and deployment steps manual.
+- [ ] Document the new limits, menu actions, kicking, activity settings, the need to upgrade clients and the lobby server together, guest logs and service upgrade order. Retain the Alpha 22 history and describe the new changes as unreleased. Distinguish modes exercised from modes merely eligible. Keep the release and deployment steps manual.
 - [ ] Repeat `python3 Tools/test_multiplayer_matrix.py`. Verify the matrix assertions pass and complete the acceptance checks below before the commit.
 - [ ] Commit as `Exercise and document multiplayer for two to four players` after the following checks pass.
 
 ### Task 15 acceptance checks
 
-- [ ] Run `check_game && check_service && python3 Tools/test_telemetry_report.py`. Require zero failures and both protocol suites executed.
+- [ ] Run `check_game && check_service && python3 Tools/test_telemetry_report.py`. Require zero failures in the current client and server suites.
 - [ ] Run `python3 Tools/determinism_test.py --exe build/CortexCommand`. Require matching traces. Launch a local scenario with multiple controllers and verify unchanged placement, including the absence of network-only limits.
 - [ ] Run `python3 Tools/multiplayer_matrix.py --exe build/CortexCommand --report /tmp/cccp-multiplayer-timing.json`. Check the 2/3/4 process counts, per-slot waits, end-to-end guest timing and host upload. Compare three repetitions of the baseline pair command with the recorded baseline. Investigate repeatable increases in delay or stalls before release.
 - [ ] Replay existing malformed-message fixtures from the root. Require exit status zero and a nonzero replay count per target.
@@ -424,4 +437,4 @@ done
 ```
 
 - [ ] Finish two-player Duel, 1v2 and 2v2 Brain vs Brain, four-team Skirmish Defense and co-op Wave Defense through the menus. Use separate mouse and gamepad clients. Check local views, fog, purchases, chat, input feedback, automatic lobby returns and control restoration. Capture results per platform combination. Record unavailable environments as unverified.
-- [ ] Repeat group launch through each local server route from task 13. Check the original two-process public and code fixtures and the Alpha 21 UDP regression. Verify no real lobby, telemetry or deployment endpoint was contacted.
+- [ ] Repeat group launch through each local server route from task 13. Check two-process public and code fixtures on the same build and verify mismatched builds cannot join. Verify no real lobby, telemetry or deployment endpoint was contacted.
