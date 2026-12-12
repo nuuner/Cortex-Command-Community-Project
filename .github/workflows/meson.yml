@@ -64,6 +64,10 @@ on:
         type: string
         required: false
         default: "11.1"
+      skip_macos_x86: # MacPorts has no SDL3 for the Intel cross-build, so callers that publish can leave it out
+        type: boolean
+        required: false
+        default: false
 
 jobs:
   build-linux:
@@ -226,6 +230,7 @@ jobs:
           if-no-files-found: error
 
   build-macos-x86:
+    if: ${{ !inputs.skip_macos_x86 }}
     # Kept on the Ubuntu that the cached osxcross toolchain was built on, since its cache key has no Ubuntu version
     runs-on: ubuntu-24.04
     name: MacOS Build (x86_64)
