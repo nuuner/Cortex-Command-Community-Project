@@ -1,12 +1,12 @@
 A test build of LAN and online multiplayer for the Cortex Command Community Project. Expect bugs.
 
-## Unreleased changes since Alpha 22
+## New in Alpha 23
 
 Host a game for **two to four people**, one per computer. Guests can leave without stopping the others. The host can remove a guest and has the final say on restarting or ending a match. These controls apply to two-player games too.
 
-**Everyone needs the new build.** Alpha 22 uses simulation version 21. This build uses version 22 and needs a matching CCO2 lobby server for online play. Upgrade the server and all clients together. Until the server is upgraded, use LAN. It works offline.
+**All players need Alpha 23.** Online play also requires an updated lobby server (CCO2). If your server still runs the Alpha 22 protocol, use LAN or a matching self-hosted server. LAN works offline.
 
-Linux tests exercised two-player Duel, Brain vs Brain with 1v2 and 2v2 teams, Skirmish Defense with four teams and Wave Defense with four defenders on team 2 against the preset CPU on team 1. Group menu checks covered launch and return via the host's End action. Other eligible activities and mods may have scripts that fall out of sync or mishandle departures.
+Linux tests covered two-player Duel, 1v2 and 2v2 Brain vs Brain, four-team Skirmish Defense and four-player Wave Defense against the CPU. We also tested guest purchases, a scripted victory and returning to the lobby. Other eligible activities and mods may have scripts that fall out of sync or mishandle departures.
 
 ## Install
 
@@ -68,7 +68,7 @@ When a guest leaves, gets kicked or times out, the other players keep their slot
 
 - **Missing game** — Check the build, network and firewall. For online games check the server version too.
 - **Lobby mismatch** — Match the named setting or copy the same version of the named mod to each computer.
-- **Lag** — Try a wired connection and choose a host with enough upload for every guest. Input travels through the host. The slowest connection affects everyone. In three Linux Duel tests with 50 ms one-way latency, up to 10 ms jitter and 3% loss, the shared input delay averaged about 9 updates versus 5 in Alpha 21. That adds about 67 ms at 60 updates per second.
+- **Lag** — Try a wired connection and choose a host with enough upload for every guest. Input travels through the host. The slowest connection affects everyone. In three Linux Duel tests with 50 ms one-way latency, up to 10 ms jitter and 3% loss, the shared input delay averaged 9.0–9.4 updates versus 5 in Alpha 21. That adds about 67–73 ms at 60 updates per second.
 - **Mac Wi-Fi** — A cable can help. The earlier alpha workaround, `sudo ifconfig awdl0 down`, disables the Apple wireless direct link interface until Wi-Fi restarts.
 - **Bug reports** — Collect each player's log from the game folder, plus `LogConsole.txt` and, after a crash, `AbortLog.txt`. Include the activity, scene and slots.
 
@@ -79,15 +79,9 @@ When a guest leaves, gets kicked or times out, the other players keep their slot
 | P3 | `LogMultiplayerP3.txt` |
 | P4 | `LogMultiplayerP4.txt` |
 
-## New in alpha 22
-
-- Fewer desyncs with mods whose scripts place things above an actor's head, such as The Imporian Armada's syringe.
-- When a desync changed a team's gold, the game repairs it in one go instead of desyncing again a few seconds later.
-
-Alpha 22 only plays against alpha 22.
-
 ## Earlier alphas
 
+- Alpha 22 reduced desyncs when mods position objects above actors and fixed repeated desyncs caused by differences in team gold.
 - Alpha 21: restart a match for both players (Esc, F9, Enter), chat background and sound, the reason the game waits, and the reason a match ended.
 - Alpha 20: Fog of War no longer covers your own bunker on wrapping maps, fewer desyncs with AI, the lobby names a mod whose copy differs, and buy menu fixes.
 - Alpha 19: the other player waits in your game while you pick another activity or map, big maps run faster, and desyncs send the game's state to the server.

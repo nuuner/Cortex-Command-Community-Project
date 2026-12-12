@@ -4,11 +4,11 @@ A small UDP server for Cortex Command's online multiplayer. It keeps the list of
 looks up games by invite code. It introduces up to three guests to one host for direct UDP
 connections and relays individual links when punch-through fails. Standard library only, no dependencies.
 
-## Unreleased multiplayer upgrade
+## Multiplayer Alpha 23
 
-The server and clients use **CCO2 only**. Alpha 22 is the latest published release and uses simulation
-version 21. The new game uses simulation version 22. Everyone in a game must upgrade together.
-An older server cannot introduce the new clients. LAN play can run offline.
+Alpha 23 uses simulation version 22 and **CCO2 only**. All players and the lobby server must
+upgrade together. Alpha 22 uses simulation version 21 and cannot join Alpha 23 games.
+LAN play can run offline.
 
 A host advertises occupied slots and a capacity of two to four, set by the activity. Code-only games
 stay off the public list. An introduction reserves a slot until the host accepts or releases it, or it
