@@ -2,6 +2,7 @@
 #include "NetFragments.h"
 
 #include <algorithm>
+#include <bit>
 #include <charconv>
 #include <format>
 #include <random>
@@ -141,12 +142,16 @@ std::optional<NetLinks> NetMatch::ConnectTest(int socket, const std::string& add
 	return links;
 }
 
-NetMatch::NetMatch(NetLinks&& links, Mask active, int local):
-    m_Links(std::move(links)), m_Frames(active, 1), m_Local(local), m_Peers(local ? 1 : active & ~1) {}
+NetMatch::NetMatch(NetLinks&& links, Mask active, int local, uint64_t match):
+    m_Links(std::move(links)), m_Frames(active, 1), m_Local(local), m_ControlPeers(local ? 1 : active & ~1), m_InputPeers(active & ~(1 << local)) {
+	if (std::popcount(active) == 2) {
+		m_Mesh.emplace(local, active, match);
+	}
+}
 
 void NetMatch::Broadcast(std::string_view text) {
 	for (int slot = 0; slot < 4; ++slot) {
-		if (m_Peers & (1 << slot)) {
+		if (m_ControlPeers & (1 << slot)) {
 			m_Outgoing[slot].emplace_back(Channel::Control, text);
 		}
 	}
@@ -154,24 +159,62 @@ void NetMatch::Broadcast(std::string_view text) {
 
 void NetMatch::Loaded(uint64_t agreement) {
 	m_Agreement = std::format("loaded {:016x}", agreement);
-	Broadcast(m_Agreement);
+	// Queue the local agreement before processing a peer's possible mismatch.
+	for (int slot = 0; slot < 4; ++slot) {
+		if ((m_ControlPeers & (1 << slot)) && !m_Links.Send(slot, m_Agreement, Channel::Control)) {
+			m_Outgoing[slot].emplace_back(Channel::Control, m_Agreement);
+		}
+	}
+}
+
+void NetMatch::Start(Tick delay) {
+	if (delay < 1 || delay > 30 || (m_InitialDelay && delay != m_InitialDelay)) {
+		m_Error = "Invalid initial input delay.";
+	} else if (!m_InitialDelay) {
+		m_InitialDelay = m_Target = m_Delay = delay;
+		m_CancelRequestedAt.reset();
+		m_LastProgress = Clock::now();
+		if (!m_Local) {
+			Broadcast(std::format("start {:x} {:02}", m_InputPeers | 1, delay));
+		}
+	}
 }
 
 void NetMatch::Submit(Tick inputTick, const Lines& lines, Tick update, uint64_t hash, bool slow) {
+	if (m_Mesh && !ReleasedForPlay()) {
+		return;
+	}
 	m_Update = update;
-	m_Hashes[m_Local][update] = hash;
+	m_Hashes[m_Local][update] = {hash, m_LastDigest};
 	m_Slow[m_Local] = slow;
-	Broadcast(std::format("hash {:016x} {:016x}{}", update, hash, slow ? '1' : '0'));
+	Broadcast(std::format("hash {:016x} {:016x}{}{:016x}", update, hash, slow ? '1' : '0', m_LastDigest));
 	SubmitLines(inputTick, lines);
 }
 
 void NetMatch::SubmitLines(Tick inputTick, const Lines& lines) {
-	// Complete even the quiet ticks between the last decision and this input.
+	// Fill the initial delay and any gaps left by delay growth.
 	while (m_Submitted < inputTick) {
 		++m_Submitted;
 		const Lines empty;
 		const auto& input = m_Submitted == inputTick ? lines : empty;
-		if (m_Local == 0) {
+		if (m_Mesh) {
+			Contribution contribution{m_Submitted, input};
+			if (!m_Local) {
+				m_Target = m_Rule.GetNextDelay(m_Submitted, m_Target, m_Wanted);
+				contribution.delay = m_Target;
+				const auto slow = std::find(m_Slow.begin(), m_Slow.end(), true);
+				contribution.slowSlot = slow == m_Slow.end() ? -1 : static_cast<int>(slow - m_Slow.begin());
+			}
+			if (m_Frames.Submit(m_Local, contribution)) {
+				const auto record = NetFrames::Encode(contribution);
+				for (int slot = 0; slot < 4; ++slot) {
+					if (m_InputPeers & (1 << slot)) {
+						m_Outgoing[slot].emplace_back(Channel::Input, record);
+					}
+				}
+				continue;
+			}
+		} else if (m_Local == 0) {
 			if (m_Frames.Submit(0, m_Submitted, input)) {
 				continue;
 			}
@@ -195,7 +238,7 @@ bool NetMatch::AtBoundary() const {
 	// Every submitted hash at this tick precedes the correction. Drain even
 	// those of the matching guests before determining the final mismatch mask.
 	return m_Boundary && m_Update == m_Boundary && m_Ready.empty() &&
-	       (!m_Peers || m_Compared[m_Local] == m_Update);
+	       (!m_ControlPeers || m_Compared[m_Local] == m_Update);
 }
 
 void NetMatch::NoteProgress() {
@@ -205,7 +248,7 @@ void NetMatch::NoteProgress() {
 	// another guest. Only real transfer progress warrants extending it.
 	if (!m_Local && m_Boundary && now - m_LastNotice >= std::chrono::seconds(1)) {
 		for (int slot = 1; slot < 4; ++slot) {
-			if ((m_Peers & (1 << slot)) && m_Outgoing[slot].empty()) {
+			if ((m_ControlPeers & (1 << slot)) && m_Outgoing[slot].empty()) {
 				m_Outgoing[slot].emplace_back(Channel::Control, "recovering");
 			}
 		}
@@ -227,7 +270,7 @@ void NetMatch::Resume(uint64_t match, int epoch, const std::map<Tick, Lines>& pe
 		m_Outgoing = {};
 		m_Hashes = {};
 		m_Finished = 0;
-		m_Frames.ResetPending();
+		m_Frames.ResetPending(epoch);
 		m_Through.fill(m_Boundary - 1);
 		m_Submitted = m_Boundary - 1;
 		m_IncomingTiming.reset();
@@ -264,20 +307,24 @@ void NetMatch::AbortRecovery() {
 }
 
 void NetMatch::DropGuest(int slot, std::string_view reason) {
-	if (m_Local || slot < 1 || slot >= 4 || !(m_Peers & (1 << slot))) {
+	if (m_Local || slot < 1 || slot >= 4 || !(m_ControlPeers & (1 << slot))) {
 		return;
 	}
-	if (m_Frames.Next() == 1) {
+	if (!ReleasedForPlay()) {
 		m_Error = std::format("P{} left before the match started.", slot + 1);
 		return;
 	}
 
 	// Disconnect immediately, but leave every already committed decision in the
 	// ready and retransmission queues of the remaining peers.
-	m_Frames.Remove(slot);
-	m_Peers &= ~(1 << slot);
-	m_Loaded &= m_Peers;
-	m_Finished &= m_Peers;
+	m_Frames.Remove(slot, reason);
+	m_InputPeers &= ~(1 << slot);
+	if (m_Mesh) {
+		m_Mesh->Remove(slot);
+	}
+	m_ControlPeers &= ~(1 << slot);
+	m_Loaded &= m_ControlPeers;
+	m_Finished &= m_ControlPeers;
 	m_Slow[slot] = false;
 	m_Outgoing[slot].clear();
 	m_Hashes[slot].clear();
@@ -294,7 +341,7 @@ void NetMatch::DropGuest(int slot, std::string_view reason) {
 }
 
 bool NetMatch::RequestLoadCancellation() {
-	if (!m_Local || m_Agreement.empty() || m_Frames.Next() != 1) {
+	if (!m_Local || m_Agreement.empty() || ReleasedForPlay()) {
 		return false;
 	}
 	if (!m_CancelRequestedAt) {
@@ -317,15 +364,16 @@ void NetMatch::Control(const NetLinks::Packet& packet) {
 	const int slot = packet.slot;
 	const std::string_view text = packet.payload;
 	if (!m_Local && text == "failed") {
-		// Once P1 has committed the first decision, a crossed cancellation
-		// request can neither revoke it nor count as a state hash.
-		if (m_Frames.Next() == 1) {
+		// A crossed cancellation cannot revoke a launch released by P1.
+		if (!ReleasedForPlay()) {
 			m_Error = std::format("P{} could not load the game.", slot + 1);
 		}
 		return;
 	}
-	if (m_Local && m_Frames.Next() == 1 && text.starts_with("cancel ")) {
-		m_Error = text.substr(7, 120);
+	if (m_Local && text.starts_with("cancel ")) {
+		if (!ReleasedForPlay()) {
+			m_Error = text.substr(7, 120);
+		}
 		return;
 	}
 	if (text == "leave") {
@@ -342,6 +390,12 @@ void NetMatch::Control(const NetLinks::Packet& packet) {
 		m_Error = "The host removed you from the game.";
 		return;
 	}
+	if (m_Mesh && text.starts_with("paths ")) {
+		if (!m_Mesh->Report(packet)) {
+			m_Error = "Invalid path report.";
+		}
+		return;
+	}
 	if (!(m_Loaded & (1 << slot))) {
 		if (text == m_Agreement) {
 			m_Loaded |= 1 << slot;
@@ -349,6 +403,20 @@ void NetMatch::Control(const NetLinks::Packet& packet) {
 		} else {
 			m_Error = std::format("P{} has different game settings, content or initial state.", slot + 1);
 		}
+		return;
+	}
+	if (m_Mesh && m_Local && text.starts_with("start ")) {
+		const auto roster = m_InputPeers | (1 << m_Local);
+		if (text.size() != 10 || !text.starts_with(std::format("start {:x} ", roster)) ||
+		    text[8] < '0' || text[8] > '3' || text[9] < '0' || text[9] > '9') {
+			m_Error = "Invalid launch release.";
+		} else {
+			Start((text[8] - '0') * 10 + text[9] - '0');
+		}
+		return;
+	}
+	if (m_Mesh && !ReleasedForPlay()) {
+		m_Error = "Unexpected control before launch.";
 		return;
 	}
 	if (m_Local && text.starts_with("freeze ")) {
@@ -363,6 +431,10 @@ void NetMatch::Control(const NetLinks::Packet& packet) {
 	}
 	if (m_Local && m_Boundary && text == "recovering") {
 		NoteProgress();
+		return;
+	}
+	if (m_Local && text == "conflict") {
+		m_Error = "Input digest mismatch reported by the host.";
 		return;
 	}
 	if (m_Local && text == "abort") {
@@ -382,7 +454,21 @@ void NetMatch::Control(const NetLinks::Packet& packet) {
 		}
 		return;
 	}
-	if (text == "done" && !m_AwaitingReturn) {
+	if (text.starts_with("done ") && !m_AwaitingReturn) {
+		uint64_t tick, digest;
+		if (text.size() != 38 || text[21] != ' ' || !ReadHex(text.substr(5, 16), tick) || !ReadHex(text.substr(22), digest) ||
+		    tick != static_cast<uint64_t>(m_Update)) {
+			m_Error = "Invalid final update.";
+			return;
+		}
+		// A faster guest may be done before P1 consumes the final input.
+		// P1 compares once it enters Finish. Its reply reaches an already
+		// finished guest and can be compared immediately.
+		if ((m_Local && digest != m_LastDigest) || ((m_Finished & (1 << slot)) && m_FinalDigest[slot] != digest)) {
+			InputConflict(slot, m_Update);
+			return;
+		}
+		m_FinalDigest[slot] = digest;
 		if (!(m_Finished & (1 << slot))) {
 			m_LastProgress = Clock::now();
 			m_Finished |= 1 << slot;
@@ -391,33 +477,51 @@ void NetMatch::Control(const NetLinks::Packet& packet) {
 	}
 	// A missing or duplicate hash must never shift later comparisons by one tick.
 	auto& hashes = m_Hashes[slot];
-	uint64_t tick, hash;
-	if (!text.starts_with("hash ") || text.size() != 39 || text[21] != ' ' || (text.back() != '0' && text.back() != '1') ||
+	uint64_t tick, hash, digest;
+	if (!text.starts_with("hash ") || text.size() != 55 || text[21] != ' ' || (text[38] != '0' && text[38] != '1') ||
+	    !ReadHex(text.substr(39), digest) ||
 	    !ReadHex(text.substr(5, 16), tick) || !ReadHex(text.substr(22, 16), hash) ||
 	    hashes.size() >= c_Window || tick != static_cast<uint64_t>(m_Compared[slot]) + hashes.size() + 1) {
 		m_Error = std::format("Invalid state hash from P{}.", slot + 1);
 		return;
 	}
-	m_Slow[slot] = text.back() == '1';
-	hashes.emplace(static_cast<Tick>(tick), hash);
+	m_Slow[slot] = text[38] == '1';
+	hashes.emplace(static_cast<Tick>(tick), Checkpoint{hash, digest});
+}
+
+void NetMatch::InputConflict(int slot, Tick tick) {
+	m_Error = std::format("Input digest mismatch with P{} at update {}.", slot + 1, tick);
+	if (!m_Local) {
+		Broadcast("conflict");
+	}
+	// The host may have supplied its hash before the guest flushed its own.
+	// Keep that evidence and P1's stop notice moving through the control link.
+	for (auto end = Clock::now() + std::chrono::milliseconds(200); Clock::now() < end;) {
+		FlushOutgoing();
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
 }
 
 void NetMatch::Compare() {
 	auto& own = m_Hashes[m_Local];
 	Tick through = m_Update;
 	for (int slot = 0; slot < 4; ++slot) {
-		if (!(m_Peers & (1 << slot))) {
+		if (!(m_ControlPeers & (1 << slot))) {
 			continue;
 		}
 		auto& hashes = m_Hashes[slot];
 		while (!hashes.empty() && hashes.begin()->first <= m_Update) {
 			const auto [tick, hash] = *hashes.begin();
-			if (own.at(tick) != hash) {
+			if (own.at(tick).inputs != hash.inputs) {
+				InputConflict(slot, tick - 1);
+				return;
+			}
+			if (own.at(tick).state != hash.state) {
 				if (m_Unmatched.insert(tick).second) {
 					++m_DifferingUpdates;
 				}
 				if (m_Mismatch && !(m_Divergent & (1 << slot))) {
-					m_Mismatch(slot, tick, own.at(tick), hash);
+					m_Mismatch(slot, tick, own.at(tick).state, hash.state);
 				}
 				m_Divergent |= 1 << slot;
 				Freeze();
@@ -430,7 +534,7 @@ void NetMatch::Compare() {
 	}
 	m_Unmatched.erase(m_Unmatched.begin(), m_Unmatched.upper_bound(through));
 	own.erase(own.begin(), own.upper_bound(through));
-	if (m_Peers) {
+	if (m_ControlPeers) {
 		m_Compared[m_Local] = through;
 	}
 }
@@ -483,12 +587,19 @@ void NetMatch::ReceiveDecision(std::string_view packet) {
 }
 
 void NetMatch::Pump() {
-	m_Links.Pump();
+	if (m_Mesh && !m_AwaitingReturn) {
+		m_Mesh->Pump(m_Links);
+		if (m_Agreement.empty()) {
+			return; // Leave the scoped queues intact until our own load completes.
+		}
+	} else {
+		m_Links.Pump();
+	}
 	if (m_AwaitingReturn && !m_Links.AwaitingRelease()) {
 		// NetLinks accepted P1's exact release. Leave any later messages
 		// from the same datagram batch for the returned lobby.
 		m_Links.Take(Channel::Control);
-		m_Finished = m_Peers;
+		m_Finished = m_ControlPeers;
 		return;
 	}
 	while (auto packet = m_Links.Take(Channel::Control)) {
@@ -502,13 +613,18 @@ void NetMatch::Pump() {
 		return;
 	}
 	while (auto packet = m_Links.Take(Channel::Input)) {
-		if (m_Local == 0) {
+		if (m_Mesh || m_Local == 0) {
 			Tick tick;
-			if (!m_Frames.SubmitInput(*packet, &tick) || tick != m_Through[packet->slot] + 1) {
-				m_Error = std::format("Invalid input from P{}.", packet->slot + 1);
+			auto& through = m_Through[packet->slot];
+			if (!(m_InputPeers & (1 << packet->slot)) ||
+			    !(m_Mesh ? m_Frames.Accept(*packet, &tick) : m_Frames.SubmitInput(*packet, &tick)) || tick > through + 1) {
+				m_Error = std::format("Invalid or conflicting input from P{}.", packet->slot + 1);
 				return;
 			}
-			m_Through[packet->slot] = tick;
+			if (tick <= through) {
+				continue;
+			}
+			through = tick;
 			if (m_Log) {
 				m_Log(tick, packet->slot);
 			}
@@ -520,7 +636,10 @@ void NetMatch::Pump() {
 			}
 		}
 	}
-	if (m_Local == 0 && m_Loaded == m_Peers && !m_Boundary) {
+	if (m_Mesh && !m_Local && !ReleasedForPlay() && m_Error.empty() && m_Loaded == m_ControlPeers && m_Mesh->Confirmed()) {
+		Start(m_Wanted);
+	}
+	if (!m_Mesh && m_Local == 0 && m_Loaded == m_ControlPeers && !m_Boundary) {
 		while (auto frame = m_Frames.Commit()) {
 			// Several future decisions may be sent together. Count the rule's
 			// hold and shrink steps in decision ticks, never in pump calls.
@@ -529,7 +648,7 @@ void NetMatch::Pump() {
 			const int slowSlot = slow == m_Slow.end() ? -1 : static_cast<int>(slow - m_Slow.begin());
 			const auto records = PackDecision(*frame, m_Target, slowSlot);
 			for (int slot = 1; slot < 4; ++slot) {
-				if (m_Peers & (1 << slot)) {
+				if (m_ControlPeers & (1 << slot)) {
 					for (const auto& record: records) {
 						m_Outgoing[slot].emplace_back(Channel::Input, record);
 					}
@@ -539,6 +658,10 @@ void NetMatch::Pump() {
 			m_LastProgress = Clock::now();
 		}
 	}
+	FlushOutgoing();
+}
+
+void NetMatch::FlushOutgoing() {
 	// A send window can fill between any two parts. Retry from that exact part
 	// without withholding ready records from other links or awaiting another tick.
 	for (int slot = 0; slot < 4; ++slot) {
@@ -553,7 +676,20 @@ void NetMatch::Pump() {
 }
 
 std::optional<Frame> NetMatch::Take() {
-	if ((m_Boundary && m_Update >= m_Boundary) || m_Loaded != m_Peers || m_Ready.empty() || m_Hashes[m_Local].size() >= c_Window ||
+	if (m_Mesh) {
+		if (!ReleasedForPlay() || !m_Error.empty() || (m_Boundary && m_Frames.Next() >= m_Boundary) ||
+		    m_Hashes[m_Local].size() >= c_Window || std::any_of(m_Outgoing.begin(), m_Outgoing.end(), [](const auto& queue) { return queue.size() >= c_Window; })) {
+			return {};
+		}
+		auto frame = m_Frames.Commit();
+		if (frame) {
+			m_LastDigest = NetFrames::Digest(*frame);
+			m_Delay = frame->delay;
+			m_SlowSlot = frame->slowSlot;
+		}
+		return frame;
+	}
+	if ((m_Boundary && m_Update >= m_Boundary) || m_Loaded != m_ControlPeers || m_Ready.empty() || m_Hashes[m_Local].size() >= c_Window ||
 	    std::any_of(m_Outgoing.begin(), m_Outgoing.end(), [](const auto& queue) { return !queue.empty(); })) {
 		return {};
 	}
@@ -572,10 +708,10 @@ std::optional<Frame> NetMatch::Take() {
 
 int NetMatch::WaitingFor() const {
 	if (m_Local) {
-		return 0; // Every authoritative decision arrives through P1.
+		return 0; // Duel input and all guest control waits are on P1.
 	}
 	for (int slot = 1; slot < 4; ++slot) {
-		if ((m_Peers & (1 << slot)) && (!(m_Loaded & (1 << slot)) || m_Through[slot] < m_Update ||
+		if ((m_ControlPeers & (1 << slot)) && (!(m_Loaded & (1 << slot)) || m_Through[slot] < m_Update ||
 		    !m_Outgoing[slot].empty() || (m_Boundary == m_Update && m_Compared[slot] < m_Update) || m_Update - m_Compared[slot] >= c_Window)) {
 			return slot;
 		}
@@ -586,7 +722,7 @@ int NetMatch::WaitingFor() const {
 NetMatch::Wait NetMatch::WaitStatus(Clock::time_point start, Clock::time_point now, std::chrono::seconds silenceLimit) const {
 	Wait wait{-1, now, false, false};
 	for (int slot = 0; slot < 4; ++slot) {
-		if (m_Peers & (1 << slot)) {
+		if (m_ControlPeers & (1 << slot)) {
 			const auto heard = m_Links.LastHeard(slot);
 			if (wait.slot == -1 || heard < wait.heard) {
 				wait.slot = slot;
@@ -599,7 +735,7 @@ NetMatch::Wait NetMatch::WaitStatus(Clock::time_point start, Clock::time_point n
 	// Heartbeats do not prove that the host can still make a decision.
 	const auto progressLimit = std::chrono::seconds(m_Local ? 130 : 120);
 	wait.stalled = now - std::max(start, m_LastProgress.value_or(start)) > progressLimit;
-	if (m_CancelRequestedAt && m_Frames.Next() == 1 && now - *m_CancelRequestedAt >= std::chrono::seconds(10)) {
+	if (m_CancelRequestedAt && !ReleasedForPlay() && now - *m_CancelRequestedAt >= std::chrono::seconds(10)) {
 		wait.stalled = true;
 	}
 	return wait;
@@ -609,7 +745,7 @@ void NetMatch::Finish(uint64_t returnMatch) {
 	// Keep retransmitting until the slowest player reached the same final tick.
 	const auto start = Clock::now();
 	bool sent = false;
-	while (m_Peers && m_Error.empty() && (!sent || m_Finished != m_Peers)) {
+	while (m_ControlPeers && m_Error.empty() && (!sent || m_Finished != m_ControlPeers)) {
 		const auto wait = WaitStatus(start, Clock::now(), std::chrono::seconds(10));
 		if (!m_Local && wait.silent) {
 			DropGuest(wait.slot, "timed out");
@@ -627,13 +763,19 @@ void NetMatch::Finish(uint64_t returnMatch) {
 		// P1 releases the group together. An early guest switching back
 		// to the lobby would otherwise time out while P1 waits for a
 		// missing final confirmation in the old scope.
-		if (!sent && m_Compared[m_Local] == m_Update && (m_Local || m_Finished == m_Peers)) {
+		if (!sent && m_Compared[m_Local] == m_Update && (m_Local || m_Finished == m_ControlPeers)) {
+			for (int slot = 1; slot < 4; ++slot) {
+				if ((m_Finished & (1 << slot)) && m_FinalDigest[slot] != m_LastDigest) {
+					InputConflict(slot, m_Update);
+					return;
+				}
+			}
 			if (returnMatch && !m_Local) {
 				// Send the release as sequence one in the new scope. The
 				// lobby keeps retrying it until each survivor acknowledges.
 				m_Links.SetScope(returnMatch, NetLinks::c_ReturnEpoch);
 				for (int slot = 1; slot < 4; ++slot) {
-					if (m_Peers & (1 << slot)) {
+					if (m_ControlPeers & (1 << slot)) {
 						m_Links.Send(slot, "return", Channel::Control);
 					}
 				}
@@ -645,7 +787,7 @@ void NetMatch::Finish(uint64_t returnMatch) {
 				m_AwaitingReturn = true;
 				m_Links.ExpectReturn();
 			}
-			Broadcast("done");
+			Broadcast(std::format("done {:016x} {:016x}", m_Update, m_LastDigest));
 			sent = true;
 		}
 		Pump();

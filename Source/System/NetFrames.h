@@ -42,7 +42,7 @@ namespace RTE {
 
 		/// Submit local input or accept its wire equivalent from the packet's bound slot.
 		bool Submit(int slot, Contribution input);
-		bool Accept(const NetLinks::Packet& packet);
+		bool Accept(const NetLinks::Packet& packet, Tick* accepted = nullptr);
 		static std::string Encode(const Contribution& input);
 
 		void Remove(int slot, std::string_view reason = {});

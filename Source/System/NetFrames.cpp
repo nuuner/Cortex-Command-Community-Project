@@ -107,7 +107,7 @@ std::string NetFrames::Encode(const Contribution& input) {
 	return record;
 }
 
-bool NetFrames::Accept(const NetLinks::Packet& packet) {
+bool NetFrames::Accept(const NetLinks::Packet& packet, Tick* accepted) {
 	std::string_view record = packet.payload;
 	uint8_t kind, delay, slow;
 	uint64_t tick;
@@ -116,7 +116,13 @@ bool NetFrames::Accept(const NetLinks::Packet& packet) {
 	    !Read(record, delay) || !Read(record, slow) || !ReadLines(record, lines)) {
 		return false;
 	}
-	return Submit(packet.slot, {static_cast<Tick>(tick), std::move(lines), delay, slow - 1});
+	if (!Submit(packet.slot, {static_cast<Tick>(tick), std::move(lines), delay, slow - 1})) {
+		return false;
+	}
+	if (accepted) {
+		*accepted = static_cast<Tick>(tick);
+	}
+	return true;
 }
 
 bool NetFrames::Submit(int slot, Contribution input) {

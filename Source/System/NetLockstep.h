@@ -146,6 +146,9 @@ namespace RTE {
 		/// @return The lines of each simulation update that is yet to apply some, in the order they will. What came in since the last update is the last entry. Empty when lockstep isn't active.
 		static std::vector<std::vector<std::string>> GetPendingLocalLines();
 
+		/// Coalesce queued device events. Keep them pending if the target tick is already complete.
+		static std::vector<std::string> SampleLines(std::vector<std::string>& pending, bool hold);
+
 		/// Lays out pending input one entry per simulation update, with an empty one for each update that got no input.
 		/// @param inputLines The lines still to be applied, by the update they go to.
 		/// @param firstUpdate The first update still to be applied.
@@ -298,6 +301,7 @@ namespace RTE {
 		/// Measures how long the connection takes, and fits the input delay of this machine to it. Each machine does this for its own input, without the other having to agree.
 		/// @return The line that asks the other machine to answer for the measurement, when it is time for one.
 		static std::string AdaptInputDelay();
+		static void NoteStall();
 
 		/// Does what a wait for the other machine does each time round, besides receiving: says in the log what it is still waiting on, ends the game when the other machine is gone or this player leaves, and keeps the window alive with a message once the wait is long enough to notice.
 		/// @param waitStart When the wait began.
@@ -307,6 +311,7 @@ namespace RTE {
 		static bool KeepWaiting(std::chrono::steady_clock::time_point waitStart, std::chrono::steady_clock::time_point& lastWaitDraw, std::chrono::steady_clock::time_point& lastProgressLog);
 
 		/// Waits for and installs the host's decision. Pending visual feedback stays separate.
+		static bool AwaitLaunch();
 		static bool AwaitFrame(Tick inputUpdate, std::vector<std::string> lines);
 
 		/// Measures the ping while the two machines wait for each other at the start of a game, sets the first input delay from it, and has both send their first input at about the same moment, so that they start in step.

@@ -927,6 +927,7 @@ void NetLobby::ReturnFromMatch(NetLinks&& links, Mask guests) {
 	// are still valid for this session, but cannot belong to this return.
 	// A normal finish already queued the release in this scope. Setting
 	// the same scope preserves that queue and any early lobby snapshots.
+	links.RemovePairs();
 	links.SetScope(s_MatchID, NetLinks::c_ReturnEpoch);
 	s_Links.emplace(std::move(links));
 	s_GameSocket = s_Links->Socket();
@@ -1060,6 +1061,7 @@ void NetLobby::CancelStart(std::string_view reason) {
 }
 
 void NetLobby::ReturnFromStart(NetLinks&& links, std::string_view reason) {
+	links.RemovePairs();
 	// Keep the same sessions and ordered queues: a guest still in its loader
 	// will receive the cancellation before the next unready snapshot.
 	s_Links.emplace(std::move(links));

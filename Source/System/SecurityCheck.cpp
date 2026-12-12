@@ -746,7 +746,9 @@ static bool CheckMeshFrames() {
 	expect("future window", send(0, {150, {}, 30}) && !send(0, {151, {}, 1}));
 	expect("local validation", !q.Submit(3, host) && !q.Submit(0, chat) && !q.Submit(2, {31, Lines(1001)}));
 	expect("host", q.Submit(0, host) && send(0, host));
-	expect("duplicate", send(3, chat) && send(3, chat));
+	Tick accepted = -1;
+	expect("reject malformed receipt", !q.Accept({3, "bad"}, &accepted) && accepted == -1);
+	expect("duplicate", q.Accept({3, NetFrames::Encode(chat)}, &accepted) && accepted == 31 && send(3, chat));
 	expect("conflicts", !send(3, {31, {"chat different"}}) && !send(0, {31, {"move"}, 6, 3}));
 	expect("incomplete", !q.Commit());
 	const auto empty = NetFrames::Encode(Contribution{31, {}});
@@ -836,7 +838,7 @@ static bool CheckMatchWaits() {
 	expect("transfer", guest.Send(0, NetFrames::EncodeInput(1, {std::string(5000, 'a')})));
 	guest.Pump();
 	expect("received", links.LastHeard(1) > silentSince);
-	NetMatch match(std::move(links), 7, 0);
+	NetMatch match(std::move(links), 7, 0, 0);
 	const auto start = silentSince - 130s;
 	expect("live links can stall", match.WaitStatus(start, Clock::now(), 10s).stalled);
 	match.Pump();
@@ -854,7 +856,7 @@ static bool CheckMatchWaits() {
 		expect("bind first loader", host.Bind(1, address, 11) && p2.Bind(0, address, 11));
 		address.sin_port = htons(34568);
 		expect("bind last loader", host.Bind(2, address, 22) && p3.Bind(0, address, 22));
-		NetMatch launch(std::move(host), 7, 0);
+		NetMatch launch(std::move(host), 7, 0, 0);
 		p2.SetSender([&](int, const sockaddr_in&, std::string_view wire) { return launch.Links().Accept(1, wire); });
 		p3.SetSender([&](int, const sockaddr_in&, std::string_view wire) { return launch.Links().Accept(2, wire); });
 		launch.Loaded(42);
@@ -865,7 +867,7 @@ static bool CheckMatchWaits() {
 			link.Flush();
 			launch.Pump();
 		};
-		NetMatch early(std::move(p2), 7, 1);
+		NetMatch early(std::move(p2), 7, 1, 0);
 		early.Loaded(42);
 		early.Submit(1, {}, 1, 23, false);
 		early.Pump();
@@ -887,6 +889,85 @@ static bool CheckMatchWaits() {
 		expect("failure before commitment", late || (!frame && launch.Next() == 1 && launch.Error().find("could not load") != std::string::npos));
 		expect("failure after commitment", !late || (frame && frame->tick == 1 && launch.Error().empty()));
 	}
+	// The input and control channels may overtake each other. Hold just the
+	// start release, then consume P1's first input without returning P2's.
+	enum class Fault { Load, Hash, Final };
+	for (auto fault: {Fault::Load, Fault::Hash, Fault::Final}) {
+		const bool mismatch = fault == Fault::Load;
+		NetLinks hostLink(0, NetSocket::OpenUDP()), guestLink(1, NetSocket::OpenUDP());
+		expect("Duel bind", hostLink.Bind(1, address, 11, 42) && guestLink.Bind(0, address, 11, 42));
+		NetMatch host(std::move(hostLink), 3, 0, 42), player(std::move(guestLink), 3, 1, 42);
+		std::string release;
+		bool hold = true;
+		host.Links().SetSender([&](int, const sockaddr_in&, std::string_view wire) {
+			if (hold && wire.ends_with("start 3 05")) {
+				release = wire;
+			} else {
+				player.Links().Accept(0, wire);
+			}
+			return true;
+		});
+		player.Links().SetSender([&](int, const sockaddr_in&, std::string_view wire) {
+			host.Links().Accept(1, wire);
+			return true;
+		});
+		host.SetTarget(5);
+		host.Loaded(42);
+		player.Loaded(mismatch ? 43 : 42);
+		for (int i = 0; i < 8; ++i) {
+			host.Pump();
+			player.Pump();
+		}
+		if (mismatch) {
+			expect("different load cancels", !host.ReleasedForPlay() && !host.Error().empty() && !player.ReleasedForPlay());
+			continue;
+		}
+		expect("release before Submit", host.ReleasedForPlay() && !release.empty() && !player.ReleasedForPlay());
+		host.Submit(1, {"host"}, 1, 77, false);
+		host.Pump();
+		player.Pump();
+		expect("no early Take", !player.Take() && player.Next() == 1 && player.RequestLoadCancellation());
+		player.Pump();
+		host.Pump();
+		expect("crossed cancellation", host.Error().empty() && host.ReleasedForPlay());
+		hold = false;
+		expect("deliver release", player.Links().Accept(0, release));
+		player.Pump();
+		expect("release applies delay", player.ReleasedForPlay() && player.Delay() == 5 && !player.RequestLoadCancellation());
+		const Lines own{"guest"};
+		player.Submit(1, own, 1, 77, false);
+		const auto first = player.Take();
+		expect("own input without echo", first && first->inputs[1] == own && first->inputs[0] == Lines{"host"});
+		expect("repeat release", host.Links().Send(1, "start 3 05", NetLinks::Channel::Control));
+		host.Pump();
+		player.Pump();
+		expect("idempotent release", player.Error().empty() && player.Next() == 2 && !player.Take());
+		host.Pump();
+		if (!first) {
+			continue;
+		}
+		auto altered = *first;
+		altered.inputs[1].emplace_back("Say\thello");
+		const auto digest = NetFrames::Digest(altered);
+		if (fault == Fault::Hash) {
+			expect("consume first", host.Take().has_value());
+			host.Submit(2, {}, 2, 77, false);
+			expect("different preceding input", player.Links().Send(0, std::format("hash {:016x} {:016x}0{:016x}", 2, 77, digest), NetLinks::Channel::Control));
+			player.Pump();
+			host.Pump();
+		} else {
+			expect("different final input", player.Links().Send(0, std::format("done {:016x} {:016x}", 1, digest), NetLinks::Channel::Control));
+			player.Pump();
+			host.Pump();
+			expect("finish can overtake final Take", host.Error().empty() && host.Take().has_value());
+			host.Finish(0);
+		}
+		expect("input conflict distinct from simulation mismatch", host.Error().starts_with("Input digest mismatch") && !host.DifferingUpdates());
+	}
+	Lines mouse{"m 0 20 30 1 2"};
+	expect("delay shrink retains mouse", NetLockstep::SampleLines(mouse, true).empty() && mouse.size() == 1);
+	mouse.emplace_back("m 0 23 34 3 4");
+	expect("delayed mouse applied once", NetLockstep::SampleLines(mouse, false) == Lines{"m 0 23 34 4 6"} && mouse.empty());
 	return allPassed;
 }
 
@@ -1314,7 +1395,7 @@ static bool CheckLinks() {
 	// heartbeat nor repeated Leave confirmations may prolong a guest's wait.
 	{
 		using namespace std::chrono_literals;
-		NetMatch waiting(std::move(launch), 9, 3);
+		NetMatch waiting(std::move(launch), 9, 3, 91);
 		waiting.Loaded(42);
 		const auto start = NetLinks::Clock::now();
 		const auto heartbeat = wire(0, 17, 0, 0, 0, "", Channel::Control, 0, 3, 91, 0);
@@ -1561,9 +1642,15 @@ static bool CheckLinks() {
 	host.SetSender({});
 	host.SetScope(42, 4);
 	expect("return binding", second.Bind(0, hostAddress, 44, 42, 4));
-	NetMatch p1(std::move(host), roster.occupied, 0), p3(std::move(second), roster.occupied, 2);
+	NetMatch p1(std::move(host), roster.occupied, 0, 42), p3(std::move(second), roster.occupied, 2, 42);
 	for (auto* match: {&p1, &p3}) {
 		match->Loaded(42);
+	}
+	for (int i = 0; i < 10 && !p3.ReleasedForPlay(); ++i) {
+		p1.Pump();
+		p3.Pump();
+	}
+	for (auto* match: {&p1, &p3}) {
 		match->Submit(1, {}, 1, 23, false);
 	}
 	for (int i = 0; i < 4; ++i) {
@@ -1576,7 +1663,7 @@ static bool CheckLinks() {
 	}
 	int releasesLost = 0;
 	p1.Links().SetSender([&](int, const sockaddr_in&, std::string_view bytes) {
-		releasesLost += bytes.ends_with("return") || bytes.ends_with("done");
+		releasesLost += bytes.ends_with("return") || bytes.find("done ") != std::string_view::npos;
 		return true;
 	});
 	std::thread finishing([&] { p3.Finish(42); });

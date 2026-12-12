@@ -14,6 +14,7 @@ namespace RTE {
 	class InputDelayRule {
 
 	public:
+		static constexpr Tick c_StartupDelay = 5; //!< Conservative mesh target until every direction has a recent measurement.
 		static constexpr long long c_PingInterval = 10; //!< How many simulation updates there are between measurements of how long the connection takes.
 		static constexpr size_t c_PingSampleCount = 6; //!< How many of the latest measurements the delay goes by: a second of them, so that a lag spike stops counting soon after it ends.
 		static constexpr long long c_ShrinkHoldUpdates = 30; //!< How many simulation updates the wanted delay has to stay lower for before the delay starts coming down.

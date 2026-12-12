@@ -245,6 +245,8 @@ def check_recovery(options, logs, records, stopped):
             assert all(e == epoch and int(t) >= int(boundary) for e, t, _ in received)
             last = int(re.search(r"ran (\d+) updates", log)[1])
             for sender in range(2 if slot == 1 else 1, options.players + 1):
+                if options.players == 2 and sender == slot:
+                    continue
                 ticks = [int(t) for _, t, player in received if int(player) == sender and int(t) <= last]
                 expected_ticks = [] if sender in stopped else list(range(int(boundary), last + 1))
                 assert ticks == expected_ticks, f"Wrong replay for P{sender} at P{slot}"
@@ -515,6 +517,8 @@ def main():
                 failed = True
             if explicit_roster:
                 group_logs.append(last_game)
+                if options.players == 2 and name == "joiner":
+                    assert not re.search(r"Lockstep receive: \d+ \d+ P2 ", last_game), "Guest received its own input"
                 if names.index(name) + 1 in stopped or 1 in stopped:
                     continue
                 if DELAY.findall(last_game) != DELAY.findall(group_logs[0]):
@@ -587,7 +591,9 @@ def main():
         if explicit_roster and not failed and not stopped:
             paths = delivery_times(group_logs)
             expected = {(origin, destination) for origin in range(1, options.players + 1)
-                        for destination in range(1, options.players + 1) if (origin, destination) != (1, 1)}
+                        for destination in range(1, options.players + 1) if origin != destination}
+            if options.players > 2:  # Transitional group decisions still echo guest inputs.
+                expected.update((guest, guest) for guest in guests)
             if options.updates > 30 and (set(paths) != expected or any(min(samples) < 0 for samples in paths.values())):
                 print("Missing or negative input delivery timings.")
                 failed = True

@@ -22,6 +22,7 @@ sources += files(
 'DeterminismChecker.cpp',
 'InputRecorder.cpp',
 'NetMatch.cpp',
+'NetMesh.cpp',
 'NetRecovery.cpp',
 'NetFrames.cpp',
 'NetLinks.cpp',
