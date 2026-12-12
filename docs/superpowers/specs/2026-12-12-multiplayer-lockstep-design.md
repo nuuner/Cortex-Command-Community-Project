@@ -22,7 +22,17 @@ Use the existing scenario team grid and CPU column. Show each occupied slot's nu
 
 The host is P1. Assign arrivals the lowest free slot P2 through P4. A lobby departure frees its slot without moving other players. Each person picks their own team. The host controls the activity, map, game settings and CPU placements. Preserve locked teams and CPU exclusions. Serialize every enabled CPU team from the grid and apply them in team order as local play does. The current single CPU team field can lose selections. For a shared team the host controls tech on their team, otherwise the lowest occupied slot on that team controls it. All settings still pass through the host's validation.
 
-Derive capacity from the engine's four slots, the activity's maximum human players and mode restrictions. Keep the current hosting eligibility check. Brain vs Brain supports two sides, including 1v2 and 2v2. Skirmish Defense offers four teams. Keep Duel at two opposing players because its preset exposes only two teams and its victory check counts individual survivors. Do not silently drop players when switching activities. Block selection of an activity that cannot fit the current group, explain why and keep the previous setup.
+### Activity eligibility and player limits
+
+Discover built-in and modded activities through the same menu-visible GameActivity presets and compatible scenes as Scenario Battle. Keep the existing hosting filter for this release. It requires `MaxPlayerSupport >= 2` and `HumansCanSpectate = 0`. The latter currently excludes even activities where spectating is optional. Hosting eligibility does not guarantee that an activity's scripts are deterministic.
+
+Use the loaded preset for capacity, with no activity names in lobby logic. The upper bound is the smaller of the engine's four slots and `MaxPlayerSupport`, which defaults to four. `MinTeamsRequired` counts occupied teams, including CPU teams. Two teams can support four humans. Player defaults such as `TeamOfPlayer1` and `TeamOfPlayer2` do not set a human limit.
+
+Replace the existing `DuelTeamsConflict` name check with a proposed optional activity property, `MaxNetworkPlayersPerTeam`. It defaults to unrestricted team sharing and has no effect on local play. Set it to one in Duel's preset to express the existing multiplayer rule that each human needs a separate team. With two eligible teams this permits two players. A preset with four eligible teams and the same rule could host four. Brain vs Brain allows 1v2 and 2v2 on two teams. Skirmish Defense offers four teams.
+
+Derive the advertised capacity from the largest legal human assignment under these constraints, including active teams and locked CPU placements. Allow changes to optional CPU assignments before starting. Check actual placements separately at start. Share the same rules across host and guest menus, admission, setup validation and launch. Read limits from local presets on each machine. During setup, explain which assignment or limit prevents starting. A game with no legal two-human assignment cannot be hosted.
+
+Do not silently drop players when switching activities. Block selection of an activity that cannot fit the current group, explain why and keep the previous setup.
 
 The host publishes a revisioned roster and setup. A join, departure or change to shared configuration or controls invalidates previous readiness. Readiness itself does not change the revision. Guests acknowledge the exact revision and mark themselves ready. Start is the host's confirmation. Require at least two people, every occupied slot assigned, legal teams and activity settings, compatible content and every guest ready. Empty slots never block start.
 
@@ -79,14 +89,14 @@ Bump the multiplayer compatibility version and distinguish the new server protoc
 Extend Tools/lockstep_test.py and the existing network CI checks to run two, three and four independent processes, compare deterministic traces across every survivor and label logs by slot. Cover the following before release.
 
 1. Complete ordinary two-player Duel, three-player 1v2 and four-player 2v2 Brain vs Brain matches, plus a four-team Skirmish Defense game. Check compatible co-op play against CPU. Verify gamepad and mouse controls, fog, menus, chat, individual views and a rematch.
-2. Exercise LAN, public listings and private codes against a local test server. Cover competing joins for the last slot, full games, manual rejoining after a kick, slot reuse, setup changes, missing content, a failed launch, mixed relay routes and incompatible versions. Check old two-player clients against their server protocol.
+2. Test a renamed copy of Duel, a mod with a three-player limit, team sharing on a two-team preset and an unrestricted four-player preset. Verify matching list, admission and start limits. Exercise LAN, public listings and private codes against a local test server. Cover competing joins for the last slot, full games, manual rejoining after a kick, slot reuse, setup changes, missing content, a failed launch, mixed relay routes and incompatible versions. Check old two-player clients against their server protocol.
 3. Exercise pause ownership and host override, guest attempts at restricted actions, restart, kick, quit, timeout and host loss. Drop P2 with P3 and P4 still active. Verify teammate control and brain survival, elimination of the last human on a team, CPU survival, simultaneous departures, no stranded edit or pause state and no stale inputs after removal.
 4. Force a single guest and multiple guests out of sync. Test fog correction, full rebuild, loss during recovery and a failed recovery. Confirm equal hashes after recovery and continued progress. Repeat under simulated loss, latency, jitter, low bandwidth and one slow machine. Check that recovery traffic cannot starve keepalives.
 5. Compare two-player input delay and stalls against Alpha 21 under identical conditions. Report guest-to-guest latency, per-link waits and aggregate host upload at three and four players. Investigate regressions before release. Check existing determinism, server, malformed-message and local play tests.
 
 ## Proposed defaults for review
 
-The Duel limit, shared tech ownership, readiness resets, handling of a smaller activity, removal of an abandoned team's actors and pending deliveries, manual rejoining after a kick, shared-IP support and Alpha 21 server coexistence are design proposals. The user selected the four-player ceiling, host-mediated lockstep, match controls and the rules for continuing after departures.
+The optional per-team setting for preserving Duel’s opposing-team rule, shared tech ownership, readiness resets, handling of a smaller activity, removal of an abandoned team's actors and pending deliveries, manual rejoining after a kick, shared-IP support and Alpha 21 server coexistence are design proposals. The user selected the four-player ceiling, host-mediated lockstep, match controls and the rules for continuing after departures.
 
 ## Left to the builder
 
