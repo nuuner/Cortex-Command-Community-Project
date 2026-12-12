@@ -234,6 +234,11 @@ void FrameMan::Update() {
 	}
 }
 
+int FrameMan::GetScreenOwner(int screen) const {
+	const Activity* activity = g_ActivityMan.GetActivity();
+	return activity && screen >= 0 && screen < GetScreenCount() ? activity->PlayerOfScreen(screen) : Players::NoPlayer;
+}
+
 bool FrameMan::GetHSplit() const {
 	// In lockstep each machine only shows its own player, so the screens of the players are all the size of the whole window and don't get laid out next to each other.
 	return m_HSplit && !NetLockstep::IsActive();
@@ -999,12 +1004,13 @@ void FrameMan::Draw() {
 void FrameMan::DrawScreenText(int playerScreen, AllegroBitmap playerGUIBitmap) {
 	int textPosY = 0;
 	// Only draw screen text to actual human players
-	if (playerScreen < g_ActivityMan.GetActivity()->GetHumanCount()) {
+	const int owner = GetScreenOwner(playerScreen);
+	if (owner != Players::NoPlayer) {
 		textPosY += 12;
 
 		std::string screenText = m_ScreenText[playerScreen];
 		// In a lockstep game the local player's view state can be ahead of the simulation's, and with it the text it shows.
-		if (const char* drawnScreenText = InstantInput::GetDrawnScreenText(g_ActivityMan.GetActivity()->PlayerOfScreen(playerScreen))) {
+		if (const char* drawnScreenText = InstantInput::GetDrawnScreenText(owner)) {
 			screenText = drawnScreenText;
 		}
 		if (!screenText.empty()) {

@@ -79,6 +79,9 @@ namespace RTE {
 		/// shortcut: a stick that is held still stays at rest until it is moved again, and so does the mouse position.
 		void ResetSharedInputState();
 
+		/// Release just the departing player's virtual devices.
+		void ReleaseNetworkInput(int player);
+
 		/// Applies one of this machine's input events to the live input, which this machine's own buy menu reads in a lockstep game, as the event comes in rather than when the simulation gets to it.
 		/// @param inputEvent The event, as it goes to the other machine.
 		void ApplyLiveInput(const SDL_Event& inputEvent);

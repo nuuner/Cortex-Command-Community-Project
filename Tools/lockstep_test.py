@@ -9,9 +9,14 @@ Run this from the game's working directory. For example:
     python Tools/lockstep_test.py --activity GAScripted Duel "Ketanot Hills" --updates 3000 --windowed
     python Tools/lockstep_test.py --activity GAScripted "Bunker Breach" "Zekarra Mining Outpost" --fog --updates 3000
     python Tools/lockstep_test.py --real-time --latency 150 --jitter 30 --spike 1800 150 1 --updates 3600
+    python Tools/lockstep_test.py --players 4 --activity GAScripted "Skirmish Defense" "Ketanot Hills" --drop 2 300 --drop 3 300 --updates 900
+    python Tools/lockstep_test.py --players 2 --teams 2 2 --activity GAScripted "Wave Defense" "Ketanot Hills" --drop 2 300 --updates 900
+    python Tools/lockstep_test.py --players 4 --activity GAScripted "Skirmish Defense" "Ketanot Hills" --drop 2 300 --updates 900
+    python Tools/lockstep_test.py --players 4 --teams 1 1 2 2 --activity GAScripted "Brain vs Brain" "Fredeleig Bunkers" --drop 2 300 --updates 900
 """
 
 import argparse
+from collections import namedtuple
 from contextlib import ExitStack
 import os
 import re
@@ -99,6 +104,89 @@ def check_traces(traces, players):
             and any(line.endswith(" End of run - Terrain material") for line in traces[0]))
 
 
+def check_drop(options, logs, traces, stopped):
+    """Observe actual player and team state on both sides of each removal boundary."""
+    drops = dict(options.drop)
+    survivors = set(range(1, options.players + 1)) - drops.keys()
+    assert stopped == drops.keys(), f"Missing drop progress markers for {drops.keys() - stopped}"
+    if 1 in stopped:
+        assert all("Lost the connection to the host." in log and "DESYNC" not in log for log in logs[1:]), "Guest did not report host loss"
+        assert traces[0] and all(trace[:len(traces[0])] == traces[0] for trace in traces[1:]), "Diverged before host loss"
+        print("All guests stopped on host loss.")
+        return
+    observations = re.compile(r"Lockstep roster: (\d+) (before|after|final) (\d+) (\d+) (\d+) (.*)")
+    states = observations.findall(logs[0])
+    assert states and states[-1][1] == "final", "Missing removal or final state"
+    for slot in survivors:
+        assert observations.findall(logs[slot - 1]) == states, f"P{slot} saw different player/team state"
+        assert traces[slot - 1] == traces[0], f"P{slot} diverged"
+    for slot in stopped:
+        prefix = traces[slot - 1]
+        assert prefix and prefix == traces[0][:len(prefix)], f"P{slot} diverged before leaving"
+
+    Player = namedtuple("Player", "active human team owner held waiting brain actor device")
+    Team = namedtuple("Team", "active cpu brains deliveries funds free_brains")
+    active = survivors | stopped
+    removed = {}
+    retained = {}
+    before = None
+    for tick, phase, editing, humans, count, detail in states:
+        fields = dict(row.split("=") for row in detail.split())
+        players = {p: Player(*map(int, fields[f"P{p}"].split(","))) for p in range(1, 5)}
+        teams = {t: Team(*map(int, fields[f"T{t}"].split(","))) for t in range(1, 5)}
+        present = {slot for slot, state in players.items() if state.active}
+        playing = {options.teams[p - 1] for p in present}
+        assert present == {slot for slot, state in players.items() if state.human}
+        assert len(present) == int(humans) and sum(team.active for team in teams.values()) == int(count)
+        assert all(players[p].team == options.teams[p - 1] and players[p].owner == p for p in present)
+        assert all(teams[t].active for t in playing)
+        assert all(players[p].device for p in present), "Survivor switched virtual devices"
+        for slot in stopped - present:
+            state = players[slot]
+            assert not (state.owner or state.held or state.waiting or state.brain or state.actor), f"P{slot} retained controls, editor or assignment"
+        if phase == "before":
+            assert present == active and before is None
+            before = (tick, players, teams, editing)
+        elif phase == "after":
+            assert before and before[0] == tick and present < active
+            _, old_players, old_teams, was_editing = before
+            for slot in sorted(active - present):
+                assert slot in drops and int(tick) > drops[slot]
+                assert old_players[slot].held, f"P{slot} was not holding input"
+                if options.activity[1] == "Brain vs Brain":
+                    assert was_editing == "1" and old_players[slot].waiting, "Not waiting for the departing editor"
+                for observer in survivors:
+                    assert f"Lockstep removed: P{slot} at {tick}. P{slot} timed out." in logs[observer - 1]
+                removed[slot] = int(tick)
+            for team, state in old_teams.items():
+                if state.cpu or team in playing:
+                    assert teams[team][:-1] == state[:-1], f"Team {team} lost resources"
+                    left = sum(options.teams[p - 1] == team for p in active - present)
+                    if left and options.activity[1] in ("Brain vs Brain", "Wave Defense"):
+                        assert state.brains > left, "Brain preservation was not exercised"
+                        retained[team] = state.brains
+                        if options.activity[1] == "Wave Defense":
+                            assert teams[team].free_brains == state.free_brains + left, "Former player's brain did not return to AI"
+                elif state.active:
+                    if options.activity[1] == "Skirmish Defense":
+                        assert state.brains and state.deliveries, "Missing brain or queued delivery before elimination"
+                    assert not teams[team].active and not teams[team].deliveries, f"Team {team} still active or has deliveries"
+            active, before = present, None
+        else:
+            assert present == active == survivors and removed and int(tick) > max(removed.values())
+            if options.activity[1] in ("Brain vs Brain", "Skirmish Defense"):
+                assert editing == "0" and all(players[p].brain for p in present), "Survivors did not start play with brains"
+            for team in playing & retained.keys():
+                assert teams[team].brains == retained[team] and teams[team].free_brains > 0, "Unassigned team brain was lost"
+            if options.activity[1] == "Wave Defense":
+                assert teams[1].active and teams[1].cpu, "Lost the CPU opponent"
+            for team in set(options.teams) - playing:
+                assert not teams[team].active and not teams[team].brains, f"Abandoned team {team} still has a brain"
+    for update in set(drops.values()):
+        assert len({removed[p] for p in stopped if drops[p] == update}) == 1, "Simultaneous exits split across ticks"
+    print(f"Departures {removed}, survivors {sorted(survivors)} through update {tick}.")
+
+
 def stop_process(process):
     if process.poll() is None:
         process.kill()
@@ -111,6 +199,7 @@ def main():
     parser.add_argument("--activity", nargs=3, default=["GAScripted", "Duel", "Ketanot Hills"], metavar=("TYPE", "ACTIVITY", "SCENE"), help="the Activity and Scene to play (default: %(default)s)")
     parser.add_argument("--updates", type=int, default=1500, help="how many sim updates to play for (default: %(default)s)")
     parser.add_argument("--players", type=int, choices=range(2, 5), help="number of processes (default: two, using the original pair protocol)")
+    parser.add_argument("--drop", nargs=2, type=int, action="append", default=[], metavar=("SLOT", "UPDATE"), help="stop a guest after an update (repeatable), or stop P1 to test host loss")
     parser.add_argument("--teams", type=int, nargs="+", choices=range(1, 5), help="team numbers for P1 through PN (default: one team per player)")
     parser.add_argument("--input-seeds", type=int, nargs="+", help="one input seed per player (default: 1 through N)")
     parser.add_argument("--port", type=int, default=47531, help="the port to play over (default: %(default)s)")
@@ -135,9 +224,14 @@ def main():
     parser.add_argument("--timeout", type=int, default=600, help="how many seconds the group can take (default: %(default)s)")
     parser.add_argument("--attack", choices=ATTACKS, help="have the host attack the joiner through a correction, as a modified game could, and check that the attack leaves no file behind instead of comparing the traces")
     options = parser.parse_args()
-    explicit_roster = options.players is not None or options.teams is not None
+    explicit_roster = options.players is not None or options.teams is not None or bool(options.drop)
     options.players = options.players or 2
     options.teams = options.teams or list(range(1, options.players + 1))
+    drops = dict(options.drop)
+    if len(drops) != len(options.drop) or any(not 1 <= p <= options.players or not 1 <= u < options.updates for p, u in drops.items()):
+        parser.error("drop each player at most once, before the final update")
+    if 1 in drops and len(drops) != 1:
+        parser.error("test host loss separately from guest departures")
     using_default_seeds = options.input_seeds is None
     if using_default_seeds:
         options.input_seeds = [slot + 1 for slot in range(options.players)]
@@ -169,7 +263,11 @@ def main():
             if explicit_roster:
                 net_args += ["-net-teams", ",".join(map(str, options.teams)), "-net-slot", str(slot)]
             player_input, trace, settings = trace_dir / f"{name}.input", trace_dir / f"{name}.trace", trace_dir / f"{name}.Settings.ini"
-            write_random_input(player_input, seed, options.updates)
+            if drops:
+                # A held D key on the departing keyboard, no releases or random editor actions.
+                player_input.write_text("1 k 0 7 1\n" if slot in drops else "")
+            else:
+                write_random_input(player_input, seed, options.updates)
             if options.input_burst and name == "host":
                 update = options.input_burst
                 motion = [f"{update} m 0 {300 + step % 40 + 0.34765625} 200.15625 1.0390625 -0.5078125" for step in range(2000)]
@@ -217,6 +315,10 @@ def main():
             net_log = {"CCCP_NET_LOG": "1"} if options.real_time else {}
             if explicit_roster:
                 net_log["CCCP_NET_TEST_LOG"] = str(logs[name])
+            if drops:
+                net_log["CCCP_NET_TEST_EDIT"] = str(sum(1 << (p - 1) for p in drops))
+                if slot in drops:
+                    net_log["CCCP_NET_TEST_DROP"] = str(drops[slot])
             # Pipe buffers can fill while the parent waits for another process.
             reports.append(cleanup.enter_context((trace_dir / f"{name}.stderr").open("w+", errors="replace")))
             process = subprocess.Popen(args, stderr=reports[-1], env={**os.environ, "CCCP_SETTINGSPATH": str(settings), "CCCP_LOBBY_SERVER": "-", **net_log})
@@ -226,9 +328,16 @@ def main():
         failed = False
         deadline = time.monotonic() + options.timeout
         timed_out = False
+        stopped = set()
         while None in [process.poll() for process in processes]:
+            for slot in drops.keys() - stopped:
+                name = names[slot - 1]
+                marker = f"Lockstep progress: {drops[slot]}".encode()
+                if logs[name].exists() and marker in logs[name].read_bytes()[log_starts[name]:].splitlines():
+                    stop_process(processes[slot - 1])
+                    stopped.add(slot)
             timed_out = time.monotonic() >= deadline
-            if timed_out or (not options.attack and any(process.returncode for process in processes)):
+            if timed_out or (not options.attack and 1 not in stopped and any(p.returncode for i, p in enumerate(processes, 1) if i not in stopped)):
                 for process in processes:
                     stop_process(process)
                 break
@@ -242,7 +351,8 @@ def main():
             detail = ("Lockstep timing", "Lockstep wait", "Lockstep delay")
             report = "\n".join(line for line in report.splitlines() if ("Lockstep" in line or "break" in line or "seconds" in line) and not any(kind in line for kind in detail))
             print(f"{name}: exit code {process.returncode}\n{report}")
-            failed = failed or process.returncode != 0
+            if names.index(name) + 1 not in stopped:
+                failed |= process.returncode != (1 if 1 in stopped else 0)
 
         if options.attack:
             return attack_verdict(options.attack, processes, timed_out, logs, log_starts)
@@ -259,6 +369,8 @@ def main():
                 failed = True
             if explicit_roster:
                 group_logs.append(last_game)
+                if names.index(name) + 1 in stopped or 1 in stopped:
+                    continue
                 if DELAY.findall(last_game) != DELAY.findall(group_logs[0]):
                     print(f"{name} applied a different sequence of delay changes.")
                     failed = True
@@ -267,8 +379,13 @@ def main():
                     print(f"{name} changed the fixed delay.")
                     failed = True
                 compared = re.search(r"ran (\d+) updates, (\d+) state hashes matched", last_game)
-                if not compared or int(compared[1]) <= 0 or compared[1] != compared[2]:
+                # A lone host has no one to compare with after the final guest disconnects.
+                alone = len(stopped) == options.players - 1
+                if not compared or int(compared[1]) <= 0 or (not alone and compared[1] != compared[2]):
                     print(f"{name} did not verify every state hash.")
+                    failed = True
+                elif alone and not 0 < int(compared[2]) <= max(drops.values()):
+                    print(f"{name} reported invalid comparisons after the last departure.")
                     failed = True
                 elif int(compared[1]) != options.updates and "Lockstep: activity completed." not in last_game:
                     print(f"{name} stopped after {compared[1]} of {options.updates} updates.")
@@ -277,8 +394,11 @@ def main():
                 samples = read_game(games[-1])[0] if games else {}
                 if name == "host":
                     host_samples = samples
-                expected = {f"player {i + 1}" for i in range(options.players)}
-                if samples != host_samples or any(set(sample) != expected for sample in samples.values()):
+                ticks = range(60, int(compared[1]) + 1, 60) if compared else ()
+                removals = {int(p): int(t) for p, t in re.findall(r"Lockstep removed: P(\d) at (\d+)", last_game)}
+                expected = {(0, tick): {f"player {p}" for p in range(1, options.players + 1)
+                                       if p not in removals or tick < removals[p]} for tick in ticks}
+                if samples != host_samples or {key: set(value) for key, value in samples.items()} != expected:
                     print(f"{name} logged different or missing player inputs.")
                     failed = True
                 sent = re.search(r"(\d+) of (\d+) datagrams were thrown away", last_game)
@@ -312,7 +432,7 @@ def main():
                 else:
                     print(f"The {name}'s largest datagram was {sizes[-1][0]} bytes, {sizes[-1][1]} messages split.")
 
-        if explicit_roster and not failed:
+        if explicit_roster and not failed and not drops:
             paths = delivery_times(group_logs)
             expected = {(origin, destination) for origin in range(1, options.players + 1)
                         for destination in range(1, options.players + 1) if (origin, destination) != (1, 1)}
@@ -331,6 +451,15 @@ def main():
         if using_default_seeds:
             assert options.input_seeds == list(range(1, options.players + 1))
         records = [trace.read_text().splitlines() if trace.exists() else [] for trace in traces]
+        if drops:
+            for slot in stopped:
+                # A killed process may leave one partial checkpoint in its output buffer.
+                records[slot - 1] = traces[slot - 1].read_text().rpartition("\n")[0].splitlines()
+            check_drop(options, group_logs, records, stopped)
+            if 1 in stopped:
+                return int(failed)
+            records = [trace for p, trace in enumerate(records, 1) if p not in stopped]
+            names = [name for p, name in enumerate(names, 1) if p not in stopped]
         corrections = [sum("Lockstep correction" in line for line in trace) for trace in records]
         if any(corrections):
             print(f"Corrections per player {corrections}. Comparing from the last correction.")
@@ -343,14 +472,17 @@ def main():
                 failed = True
             records = [trace[max(i for i, line in enumerate(trace) if "Lockstep correction" in line):] if count else trace
                        for trace, count in zip(records, corrections)]
-        if not check_traces(records, options.players):
+        if not check_traces(records, options.players - len(stopped)):
             failed = True
             difference = next((i for i, lines in enumerate(zip(*records)) if len(set(lines)) > 1), min(map(len, records)))
             print(f"Traces incomplete or different at checkpoint {difference + 1}.")
             for name, trace in zip(names, records):
                 print(f"  {name} ({len(trace)} checkpoints): {trace[difference] if difference < len(trace) else 'nothing'}")
         else:
-            print(f"The {len(records)} traces match, all {len(records[0])} checkpoints.")
+            if len(records) == 1:
+                print(f"The host completed all {len(records[0])} checkpoints.")
+            else:
+                print(f"The {len(records)} traces match, all {len(records[0])} checkpoints.")
 
     print("FAILED" if failed else "All players stayed in sync.")
     return 1 if failed else 0

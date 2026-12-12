@@ -108,6 +108,9 @@ namespace RTE {
 		/// @return The number of currently active screens.
 		int GetScreenCount() const { return m_HSplit || m_VSplit ? (m_HSplit && m_VSplit ? 4 : 2) : 1; }
 
+		/// The player whose HUD belongs on this screen, or NoPlayer for an unused screen.
+		int GetScreenOwner(int screen) const;
+
 		/// Gets the width of the individual player screens. This will only be less than the backbuffer resolution if there are split screens.
 		/// @return The width of the player screens.
 		int GetPlayerScreenWidth() const { return GetPlayerFrameBufferWidth(-1); }

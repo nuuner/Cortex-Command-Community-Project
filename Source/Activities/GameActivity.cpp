@@ -336,14 +336,14 @@ void GameActivity::SetCPUTeam(int team) {
 
 bool GameActivity::IsBuyGUIVisible(int which) const {
 	if (which == -1) {
-		for (short player = Players::PlayerOne; player < this->GetPlayerCount(); player++) {
-			if (this->GetBuyGUI(player)->IsVisible()) {
+		for (int player = Players::PlayerOne; player < Players::MaxPlayerCount; ++player) {
+			if (m_IsActive[player] && m_pBuyGUI[player] && m_pBuyGUI[player]->IsVisible()) {
 				return true;
 			}
 		}
 		return false;
 	}
-	return this->GetBuyGUI(which)->IsVisible();
+	return which >= 0 && which < Players::MaxPlayerCount && m_pBuyGUI[which] && m_pBuyGUI[which]->IsVisible();
 }
 
 bool GameActivity::LockControlledActor(Players player, bool lock, Controller::InputMode lockToMode) {
@@ -395,6 +395,9 @@ bool GameActivity::SwitchToActor(Actor* pActor, int player, int team) {
 }
 
 void GameActivity::SwitchToNextActor(int player, int team, Actor* pSkip) {
+	if (!m_InventoryMenuGUI[player]) {
+		return;
+	}
 	m_InventoryMenuGUI[player]->SetEnabled(false);
 
 	// Disable the AI command mode since it's connected to the current actor
@@ -409,6 +412,9 @@ void GameActivity::SwitchToNextActor(int player, int team, Actor* pSkip) {
 }
 
 void GameActivity::SwitchToPrevActor(int player, int team, Actor* pSkip) {
+	if (!m_InventoryMenuGUI[player]) {
+		return;
+	}
 	m_InventoryMenuGUI[player]->SetEnabled(false);
 
 	// Disable the AI command mode since it's connected to the current actor
@@ -521,7 +527,7 @@ int GameActivity::SetOverridePurchaseList(const std::string& loadoutName, int pl
 
 bool GameActivity::CreateDelivery(int player, int mode, Vector& waypoint, Actor* pTargetMO) {
 	int team = m_Team[player];
-	if (team == Teams::NoTeam)
+	if (team == Teams::NoTeam || !m_pBuyGUI[player])
 		return false;
 
 	// Prepare the Craft, stuff everything into it and add it to the queue
@@ -700,13 +706,18 @@ void GameActivity::SetupPlayers() {
 
 int GameActivity::Start() {
 	// Set the split screen config before the Scene (and it SceneLayers, specifially) are loaded
-	uint8_t humanCount = GetHumanCount();
+	int screenCount = GetHumanCount();
+	if (NetLockstep::IsActive()) {
+		for (int player = Players::PlayerOne; player < Players::MaxPlayerCount; ++player) {
+			screenCount = std::max(screenCount, ScreenOfPlayer(player) + 1);
+		}
+	}
 	// Depending on the resolution aspect ratio, split first horizontally (if wide screen)
 	if (((float)g_WindowMan.GetResX() / (float)g_WindowMan.GetResY()) >= 1.6)
-		g_FrameMan.ResetSplitScreens(humanCount > 1, humanCount > 2);
+		g_FrameMan.ResetSplitScreens(screenCount > 1, screenCount > 2);
 	// or vertically (if 4:3-ish)
 	else
-		g_FrameMan.ResetSplitScreens(humanCount > 2, humanCount > 1);
+		g_FrameMan.ResetSplitScreens(screenCount > 2, screenCount > 1);
 
 	int error = Activity::Start();
 	if (error < 0)
@@ -873,7 +884,7 @@ int GameActivity::Start() {
 		m_LandingZone[player].Reset();
 
 		// Set the initial landing zones to be above the respective brains, but not for the observer player in a three player game
-		if (m_Brain[player] && !(m_PlayerCount == 3 && ScreenOfPlayer(player) == 3)) {
+		if (m_Brain[player] && (NetLockstep::IsActive() || !(m_PlayerCount == 3 && ScreenOfPlayer(player) == 3))) {
 			// Also set the brain to be the selected actor at start
 			SwitchToActor(m_Brain[player], player, m_Team[player]);
 			m_ActorCursor[player] = m_Brain[player]->GetPos();
@@ -943,13 +954,7 @@ void GameActivity::End() {
 	for (int team = Teams::TeamOne; team < Teams::MaxTeamCount; ++team) {
 		if (!m_TeamActive[team])
 			continue;
-		for (std::deque<Delivery>::iterator itr = m_Deliveries[team].begin(); itr != m_Deliveries[team].end(); ++itr) {
-			if (MovableObject* asMo = dynamic_cast<MovableObject*>(itr->pCraft)) {
-				asMo->DestroyScriptState();
-			}
-			delete itr->pCraft;
-		}
-		m_Deliveries[team].clear();
+		CancelDeliveries(team);
 	}
 
 	/* Now controlled by the scripted activities
@@ -976,6 +981,70 @@ void GameActivity::End() {
 
 	m_ActivityState = ActivityState::Over;
 	m_GameOverTimer.Reset();
+}
+
+void GameActivity::CancelDeliveries(int team) {
+	for (auto& delivery: m_Deliveries[team]) {
+		if (delivery.pCraft) {
+			delivery.pCraft->DestroyScriptState();
+			delete delivery.pCraft;
+		}
+	}
+	m_Deliveries[team].clear();
+}
+
+void GameActivity::RemoveNetworkPlayers(uint8_t removed) {
+	uint8_t affected = 0;
+	for (int player = Players::PlayerTwo; player < Players::MaxPlayerCount; ++player) {
+		if (!(removed & (1 << player)) || !m_IsHuman[player]) {
+			continue;
+		}
+		const int team = m_Team[player];
+		if (m_IsActive[player] && TeamActive(team)) {
+			affected |= 1 << team;
+		}
+		if (int screen = ScreenOfPlayer(player); screen >= 0) {
+			g_FrameMan.ClearScreenText(screen);
+			g_CameraMan.SetScreenOcclusion(Vector(), screen);
+			g_CameraMan.SetScreenTeam(Teams::NoTeam, screen);
+		}
+		if (Actor* actor = m_ControlledActor[player]; actor && g_MovableMan.IsActor(actor)) {
+			const int owner = actor->GetController()->GetPlayerRaw();
+			if (owner != Players::NoPlayer && owner != player) {
+				// A teammate may have taken control since the last activity update.
+				m_ControlledActor[player] = nullptr;
+			} else if (actor->GetPieMenu()) {
+				actor->GetPieMenu()->SetEnabled(false, false);
+			}
+		}
+
+		// During construction the brain can still belong to the scene. Transfer
+		// it to the world before clearing the assignment so teammates can use it.
+		g_SceneMan.GetScene()->PlaceResidentBrain(player, *this);
+		m_ReadyToStart[player] = false;
+		m_PurchaseOverride[player].clear();
+		m_StrategicModePieMenu[player].reset();
+		m_pLastMarkedActor[player] = nullptr;
+		m_LuaLockActor[player] = false;
+		delete m_InventoryMenuGUI[player];
+		m_InventoryMenuGUI[player] = nullptr;
+		delete m_pBuyGUI[player];
+		m_pBuyGUI[player] = nullptr;
+		delete m_pEditorGUI[player];
+		m_pEditorGUI[player] = nullptr;
+		DeactivateNetworkPlayer(player);
+		g_UInputMan.ReleaseNetworkInput(player);
+	}
+
+	// Evaluate teams once, after all assignments are gone. Victory belongs to
+	// the activity, including when only one human remains against the CPU.
+	for (int team = Teams::TeamOne; team < Teams::MaxTeamCount; ++team) {
+		if ((affected & (1 << team)) && !TeamIsCPU(team) && !IsHumanTeam(team)) {
+			m_AbandonedTeams |= 1 << team;
+			CancelDeliveries(team);
+			g_MovableMan.KillAllTeamActors(team);
+		}
+	}
 }
 
 void GameActivity::UpdateEditing() {
@@ -1026,9 +1095,7 @@ void GameActivity::UpdateEditing() {
 	// Have all players flagged themselves as ready to start the game?
 	bool allReady = true;
 	for (int player = Players::PlayerOne; player < Players::MaxPlayerCount; ++player) {
-		if (!(m_IsActive[player] && m_IsHuman[player]))
-			continue;
-		if (!m_ReadyToStart[player])
+		if (WaitingForEditor(player))
 			allReady = false;
 	}
 

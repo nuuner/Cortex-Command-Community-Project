@@ -953,6 +953,42 @@ void UInputMan::TakeOverGamepads(const std::array<SDL_JoystickID, Players::MaxPl
 	}
 }
 
+void UInputMan::ReleaseNetworkInput(int player) {
+	const auto id = NetLockstep::GetPlayerDeviceID(player);
+	m_KeyboardStates.erase(id);
+	m_MouseStates.erase(id);
+	// Queries without a player read device zero. Keep keys/buttons that
+	// another player is still holding, without synthesizing new presses.
+	auto& keyboard = m_KeyboardStates[0];
+	auto& mouse = m_MouseStates[0];
+	keyboard.keyStates.fill(false);
+	keyboard.changedKeyStates.fill(false);
+	mouse.state.fill(false);
+	mouse.change.fill(false);
+	mouse.relativeMotion.Reset();
+	mouse.analogAim.Reset();
+	mouse.wheelChange = 0;
+	for (const auto& [device, keys]: m_KeyboardStates) {
+		if (device) {
+			for (size_t key = 0; key < keys.keyStates.size(); ++key) {
+				keyboard.keyStates[key] |= keys.keyStates[key];
+			}
+		}
+	}
+	for (const auto& [device, buttons]: m_MouseStates) {
+		if (device) {
+			for (size_t button = 0; button < buttons.state.size(); ++button) {
+				mouse.state[button] |= buttons.state[button];
+			}
+		}
+	}
+	for (auto* gamepads: {&s_PrevJoystickStates, &s_ChangedJoystickStates}) {
+		if (player < gamepads->size() && (*gamepads)[player].m_JoystickID == id) {
+			(*gamepads)[player] = Gamepad(player, -1, SDL_GAMEPAD_AXIS_COUNT, SDL_GAMEPAD_BUTTON_COUNT);
+		}
+	}
+}
+
 void UInputMan::ResetSharedInputState() {
 	for (auto& [keyboardID, keyboard]: m_KeyboardStates) {
 		keyboard.keyStates.fill(false);

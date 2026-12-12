@@ -29,6 +29,9 @@ namespace RTE {
 		void OnReceive(Receipt log) { m_Log = std::move(log); }
 		void Pump();
 		std::optional<Frame> Take();
+		void DropGuest(int slot, std::string_view reason);
+		const std::string& DepartureReason(int slot) const { return m_Reasons[slot]; }
+		void Leave();
 		void Finish();
 
 		struct Wait {
@@ -40,6 +43,7 @@ namespace RTE {
 		/// Heartbeats prove liveness. Only useful match traffic extends the progress deadline.
 		Wait WaitStatus(NetLinks::Clock::time_point start, NetLinks::Clock::time_point now, std::chrono::seconds silenceLimit) const;
 		const std::string& Error() const { return m_Error; }
+		bool Disconnected() const { return m_Disconnected; }
 		Tick Compared(int slot) const { return m_Compared[slot]; }
 		Tick Next() const { return m_Frames.Next(); }
 		long long SplitMessages() const { return m_SplitMessages; }
@@ -51,10 +55,12 @@ namespace RTE {
 		NetFrames m_Frames;
 		int m_Local;
 		Mask m_Peers;
+		std::array<std::string, 4> m_Reasons;
 		Mask m_Loaded = 0;
 		Mask m_Finished = 0;
 		std::string m_Agreement;
 		std::string m_Error;
+		bool m_Disconnected = false;
 		Tick m_Submitted = 0;
 		Tick m_Update = 0;
 		std::optional<NetLinks::Clock::time_point> m_LastProgress;

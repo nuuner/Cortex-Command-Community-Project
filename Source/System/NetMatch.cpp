@@ -180,15 +180,75 @@ void NetMatch::Submit(Tick inputTick, const Lines& lines, Tick update, uint64_t 
 	}
 }
 
+void NetMatch::DropGuest(int slot, std::string_view reason) {
+	if (m_Local || slot < 1 || slot >= 4 || !(m_Peers & (1 << slot))) {
+		return;
+	}
+	if (m_Frames.Next() == 1) {
+		m_Error = std::format("P{} left before the match started.", slot + 1);
+		return;
+	}
+
+	// Disconnect immediately, but leave every already committed decision in the
+	// ready and retransmission queues of the remaining peers.
+	m_Frames.Remove(slot);
+	m_Peers &= ~(1 << slot);
+	m_Loaded &= m_Peers;
+	m_Finished &= m_Peers;
+	m_Slow[slot] = false;
+	m_Outgoing[slot].clear();
+	m_Hashes[slot].clear();
+	m_Reasons[slot] = reason.empty() ? "left the game" : reason.substr(0, 80);
+	if (reason != "left the game") {
+		m_Links.Send(slot, "removed", Channel::Control);
+		m_Links.Pump();
+	}
+	m_Links.Unbind(slot);
+	Broadcast(std::format("drop {} {}", slot, m_Reasons[slot]));
+	m_LastProgress = Clock::now();
+}
+
+void NetMatch::Leave() {
+	Broadcast("leave");
+	// Give the final control message a chance to get through even on a lossy link.
+	for (auto end = Clock::now() + std::chrono::milliseconds(200); Clock::now() < end;) {
+		Pump();
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+}
+
 void NetMatch::Control(const NetLinks::Packet& packet) {
 	const int slot = packet.slot;
 	const std::string_view text = packet.payload;
+	if (text == "leave") {
+		if (m_Local) {
+			m_Disconnected = true;
+			m_Error = "The host left the game.";
+		} else {
+			DropGuest(slot, "left the game");
+		}
+		return;
+	}
+	if (m_Local && text == "removed") {
+		m_Disconnected = true;
+		m_Error = "The host removed you from the game.";
+		return;
+	}
 	if (!(m_Loaded & (1 << slot))) {
 		if (text == m_Agreement) {
 			m_Loaded |= 1 << slot;
 			m_LastProgress = Clock::now();
 		} else {
 			m_Error = std::format("P{} has different game settings, content or initial state.", slot + 1);
+		}
+		return;
+	}
+	if (m_Local && text.starts_with("drop ") && text.size() >= 8 && text.size() <= 87 && text[5] >= '1' && text[5] <= '3' && text[6] == ' ') {
+		const int guest = text[5] - '0';
+		if (guest == m_Local || !m_Reasons[guest].empty()) {
+			m_Error = "Invalid departure from host.";
+		} else {
+			m_Reasons[guest] = text.substr(7);
 		}
 		return;
 	}
@@ -233,7 +293,9 @@ void NetMatch::Compare() {
 		through = std::min(through, m_Compared[slot]);
 	}
 	own.erase(own.begin(), own.upper_bound(through));
-	m_Compared[m_Local] = through;
+	if (m_Peers) {
+		m_Compared[m_Local] = through;
+	}
 }
 
 void NetMatch::ReceiveDecision(std::string_view packet) {
@@ -351,6 +413,12 @@ std::optional<Frame> NetMatch::Take() {
 	    std::any_of(m_Outgoing.begin(), m_Outgoing.end(), [](const auto& queue) { return !queue.empty(); })) {
 		return {};
 	}
+	// The reliable control and decision channels can arrive in either order.
+	for (int slot = 1; slot < 4; ++slot) {
+		if ((m_Ready.front().frame.removed & (1 << slot)) && m_Reasons[slot].empty()) {
+			return {};
+		}
+	}
 	m_Delay = m_Ready.front().delay;
 	m_SlowSlot = m_Ready.front().slowSlot;
 	auto frame = std::move(m_Ready.front().frame);
@@ -383,7 +451,10 @@ NetMatch::Wait NetMatch::WaitStatus(Clock::time_point start, Clock::time_point n
 		}
 	}
 	wait.silent = now - std::max(start, wait.heard) > silenceLimit;
-	wait.stalled = now - std::max(start, m_LastProgress.value_or(start)) > std::chrono::seconds(120);
+	// A guest still hearing host heartbeats must allow the host time to
+	// remove a stalled peer and send the resulting decision.
+	const auto progressLimit = std::chrono::seconds(m_Local && m_Frames.Next() > 1 ? 130 : 120);
+	wait.stalled = now - std::max(start, m_LastProgress.value_or(start)) > progressLimit;
 	return wait;
 }
 
@@ -391,10 +462,15 @@ void NetMatch::Finish() {
 	// Keep retransmitting until the slowest player reached the same final tick.
 	const auto start = Clock::now();
 	bool sent = false;
-	while (m_Error.empty() && (!sent || m_Finished != m_Peers)) {
+	while (m_Peers && m_Error.empty() && (!sent || m_Finished != m_Peers)) {
 		const auto wait = WaitStatus(start, Clock::now(), std::chrono::seconds(10));
+		if (!m_Local && wait.silent) {
+			DropGuest(wait.slot, "timed out");
+			continue;
+		}
 		if (wait.silent || wait.stalled) {
-			m_Error = wait.silent ? std::format("Lost the connection to P{}.", wait.slot + 1) : "Final state comparison stopped progressing.";
+			m_Disconnected = wait.silent;
+			m_Error = wait.silent ? "Lost the connection to the host." : "Final state comparison stopped progressing.";
 			break;
 		}
 		if (!sent && m_Compared[m_Local] == m_Update) {

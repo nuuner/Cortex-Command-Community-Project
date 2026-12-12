@@ -200,6 +200,9 @@ namespace RTE {
 		/// Sends this machine's input, waits for the other machine's input for this update, and applies the input of both.
 		static void BeginSimUpdate();
 
+		/// Host only. Excludes a guest from the next uncommitted frame.
+		static void DropGuest(int slot, std::string_view reason);
+
 		/// Closes the connection.
 		static void Stop();
 

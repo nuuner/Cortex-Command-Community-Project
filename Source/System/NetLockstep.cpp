@@ -9,6 +9,8 @@
 #include "MovableMan.h"
 #include "PresetMan.h"
 #include "SceneMan.h"
+#include "SceneEditorGUI.h"
+#include "FrameMan.h"
 #include "SLTerrain.h"
 #include "TimerMan.h"
 #include "WindowMan.h"
@@ -106,6 +108,7 @@ namespace {
 	Mask s_Participants = 3; //!< The original pair unless a roster was supplied.
 	Teams s_TestTeams{0, 1, -1, -1};
 	bool s_TestRoster = false;
+	std::array<std::string, 4> s_PlayerNames;
 	std::optional<NetMatch> s_Match;
 	std::optional<NetMatch> s_PendingMatch;
 	constexpr long long c_HashInterval = 1; //!< How many simulation updates there are between the state hashes that get compared. Every one, so that a desync outside the fog names the update it started at; one only in the fog is found up to c_FogHashSlices - 1 updates late.
@@ -248,6 +251,8 @@ namespace {
 		std::optional<Clock::time_point> blocked;
 		std::array<double, 4> waitedMS{};
 		bool logEvents = false;
+		Mask testDrops = 0;
+		Tick stopAfter = 0;
 	};
 	GroupTiming s_Group;
 	InputDelayRule s_InputDelayRule; //!< Decides the input delay from the measurements.
@@ -1232,6 +1237,10 @@ std::vector<std::string> NetLockstep::GetChatLines() {
 	}
 	for (const ChatEntry& entry: s_ChatLines) {
 		if (s_ChatOpen || SecondsSince(entry.Applied) < c_ChatShownSeconds) {
+			if (entry.Player == Players::NoPlayer) {
+				lines.push_back(ChatToFontSlots(entry.Text));
+				continue;
+			}
 			std::string who = entry.Player == s_LocalPlayer ? "You" : (s_PeerName != c_NoPeerName ? s_PeerName : std::format("Player {}", entry.Player + 1));
 			lines.push_back(who + ": " + ChatToFontSlots(entry.Text));
 		}
@@ -1352,6 +1361,81 @@ double NetLockstep::TakeWaitedSeconds() {
 	return std::exchange(s_WaitedSinceTakenS, 0.0);
 }
 
+namespace {
+	// Test-only editor input. Use real resident brains and the normal editor
+	// validation, leaving the departing Brain vs Brain player unready.
+	void PrepareTestEditors(GameActivity& game) {
+		if (game.GetActivityState() != Activity::ActivityState::Editing) {
+			return;
+		}
+		auto* scene = g_SceneMan.GetScene();
+		const auto* preset = g_PresetMan.GetEntityPreset("Actor", "Brain Case");
+		for (int slot = 0; slot < c_PlayerCount; ++slot) {
+			if (!game.PlayerActive(slot) || !game.PlayerHuman(slot)) {
+				continue;
+			}
+			if (preset && !scene->GetResidentBrain(slot)) {
+				auto* brain = static_cast<Actor*>(preset->Clone());
+				brain->SetTeam(game.GetTeamOfPlayer(slot));
+				const float x = g_SceneMan.GetSceneWidth() * (slot + 0.5F) / c_PlayerCount;
+				brain->SetPos(g_SceneMan.MovePointToGround(Vector(x, 0), 16, 2));
+				scene->SetResidentBrain(slot, brain);
+			}
+			if (game.GetPresetName() == "Skirmish Defense" && (s_Group.testDrops & (1 << slot))) {
+				// Exercise cancellation with a real order still in transit at departure.
+				game.SetDeliveryDelay(60000);
+				game.SetOverridePurchaseList("Evac", slot);
+				game.CreateDelivery(slot);
+			}
+			if (game.GetPresetName() != "Brain vs Brain" || !(s_Group.testDrops & (1 << slot))) {
+				game.GetEditorGUI(slot)->SetEditorGUIMode(SceneEditorGUI::DONEEDITING);
+			}
+		}
+	}
+
+	void LogTestRoster(GameActivity& game, std::string_view phase) {
+		if (!s_Group.testDrops) {
+			return;
+		}
+		s_LogFile << std::format("Lockstep roster: {} {} {} {} {}", s_SimUpdate, phase, int(game.GetActivityState() == Activity::ActivityState::Editing), game.GetHumanCount(), game.GetTeamCount());
+		std::array<int, 4> brains{};
+		for (int slot = 0; slot < c_PlayerCount; ++slot) {
+			auto* resident = g_SceneMan.GetScene()->GetResidentBrain(slot);
+			if (resident && resident->GetTeam() >= 0 && resident->GetTeam() < Activity::MaxTeamCount) {
+				++brains[resident->GetTeam()];
+			}
+			const int owner = g_FrameMan.GetScreenOwner(slot);
+			const auto* scheme = g_UInputMan.GetControlScheme(slot);
+			const auto expected = NetLockstep::GetPlayerDeviceID(slot);
+			const bool ownDevices = game.PlayerActive(slot) && scheme->GetDevice() == InputDevice::DEVICE_MOUSE_KEYB &&
+			                        scheme->GetDeviceID().mouseKeyboard.keyboard == expected && scheme->GetDeviceID().mouseKeyboard.mouse == expected;
+			s_LogFile << std::format(" P{}={},{},{},{},{},{},{},{},{}", slot + 1, int(game.PlayerActive(slot)), int(game.PlayerHuman(slot)), game.GetTeamOfPlayer(slot) + 1,
+			                         owner + 1, int(g_UInputMan.KeyHeld(SDL_SCANCODE_D, slot)), int(game.WaitingForEditor(slot)),
+			                         int(game.GetPlayerBrain(slot) != nullptr), int(game.GetControlledActor(slot) != nullptr),
+			                         int(ownDevices));
+		}
+		for (int team = 0; team < Activity::MaxTeamCount; ++team) {
+			int freeBrains = 0;
+			for (Actor* actor: *g_MovableMan.GetTeamRoster(team)) {
+				if (actor->HasObjectInGroup("Brains")) {
+					++brains[team];
+					const Controller* controller = actor->GetController();
+					freeBrains += !game.IsAssignedBrain(actor) && controller->GetInputMode() == Controller::CIM_AI && !controller->IsDisabled();
+				}
+			}
+			s_LogFile << std::format(" T{}={},{},{},{},{},{}", team + 1, int(game.TeamActive(team)), int(game.TeamIsCPU(team)), brains[team],
+			                         game.GetDeliveryCount(team), std::lround(game.GetTeamFunds(team) * 100), freeBrains);
+		}
+		s_LogFile << std::endl;
+	}
+} // namespace
+
+void NetLockstep::DropGuest(int slot, std::string_view reason) {
+	if (s_Match && s_LocalPlayer == 0) {
+		s_Match->DropGuest(slot, reason);
+	}
+}
+
 bool NetLockstep::AwaitFrame(Tick inputUpdate, Lines lines) {
 	auto start = Clock::now();
 	auto progress = start;
@@ -1375,6 +1459,12 @@ bool NetLockstep::AwaitFrame(Tick inputUpdate, Lines lines) {
 		s_Group = {};
 		s_Group.logEvents = s_TestRoster && std::getenv("CCCP_NET_TEST_LOG");
 		if (s_Group.logEvents) {
+			if (const auto* drops = std::getenv("CCCP_NET_TEST_EDIT")) {
+				s_Group.testDrops = std::atoi(drops) & 14;
+			}
+			if (const auto* stop = std::getenv("CCCP_NET_TEST_DROP")) {
+				s_Group.stopAfter = std::atoll(stop);
+			}
 			// Test processes share the machine's steady clock. No timestamps are
 			// sent on the wire or compared between different computers.
 			s_LogFile << std::format("Lockstep clock: match {:016x} P{}\n", s_MatchID, s_LocalPlayer + 1);
@@ -1389,6 +1479,14 @@ bool NetLockstep::AwaitFrame(Tick inputUpdate, Lines lines) {
 			s_Group.slow = s_Group.workMS > 60.0 * (g_TimerMan.GetDeltaTimeMS() + 1.0);
 			s_Group.workMS = 0;
 		}
+	}
+	if (s_Group.stopAfter && s_SimUpdate == s_Group.stopAfter + 1) {
+		// Stop submitting at a reproducible boundary while the runner kills us.
+		s_LogFile << "Lockstep progress: " << s_Group.stopAfter << std::endl;
+		std::this_thread::sleep_for(std::chrono::seconds(2));
+	}
+	if (s_Group.testDrops && s_SimUpdate == 30) {
+		PrepareTestEditors(*static_cast<GameActivity*>(g_ActivityMan.GetActivity()));
 	}
 	DeterminismChecker::StartHistoryUpdate(s_SimUpdate);
 	const auto hash = GetStateHash(nullptr, static_cast<int>(s_SimUpdate % c_FogHashSlices));
@@ -1409,9 +1507,33 @@ bool NetLockstep::AwaitFrame(Tick inputUpdate, Lines lines) {
 		if (auto frame = s_Match->Take()) {
 			const auto submitted = s_UnconfirmedLines.find(s_SimUpdate);
 			const auto& approved = frame->inputs[s_LocalPlayer];
-			if (frame->tick != s_SimUpdate || frame->active != s_Participants ||
+			if (frame->tick != s_SimUpdate || (frame->active | frame->removed) != s_Participants ||
 			    (submitted == s_UnconfirmedLines.end() ? !approved.empty() : submitted->second != approved)) {
 				break;
+			}
+			if (frame->removed) {
+				auto& game = *static_cast<GameActivity*>(g_ActivityMan.GetActivity());
+				LogTestRoster(game, "before");
+				s_Participants = frame->active;
+				game.RemoveNetworkPlayers(frame->removed);
+				LogTestRoster(game, "after");
+				for (int slot = 1; slot < c_PlayerCount; ++slot) {
+					if (!(frame->removed & (1 << slot))) {
+						continue;
+					}
+					s_InputLines[slot].clear();
+					const auto name = s_PlayerNames[slot].empty() ? std::format("P{}", slot + 1) : s_PlayerNames[slot];
+					auto message = CleanChatText(std::format("{} {}.", name, s_Match->DepartureReason(slot)));
+					s_Log << std::format("Lockstep removed: P{} at {}. {}", slot + 1, frame->tick, message) << std::endl;
+					s_ChatLines.push_back({Players::NoPlayer, message, Clock::now()});
+					if (s_ChatLines.size() > c_ChatShownLines) {
+						s_ChatLines.erase(s_ChatLines.begin());
+					}
+					if (s_Paused && s_PausedBy == slot && !s_ResumeAtUpdate) {
+						s_ConfirmEnd = false;
+						s_ResumeAtUpdate = s_SimUpdate + std::lround(3.0F / g_TimerMan.GetDeltaTimeSecs());
+					}
+				}
 			}
 			// Apply the advertised target on the same tick, even when several
 			// complete decisions arrived together ahead of simulation.
@@ -1445,8 +1567,10 @@ bool NetLockstep::AwaitFrame(Tick inputUpdate, Lines lines) {
 			s_Group.waitedMS[waitingFor] += std::chrono::duration<double, std::milli>(Clock::now() - blocked).count();
 		}
 	}
-	s_Desynced = true;
-	EndGame(s_Match->Error().empty() ? "Host decision does not match the submitted input or roster." : s_Match->Error(), "desync");
+	s_PeerIsGone = s_Match->Disconnected();
+	s_Desynced = !s_PeerIsGone || !s_StartedFromMenus;
+	const std::string reason = s_Match->Error().empty() ? "Host decision does not match the submitted input or roster." : s_Match->Error();
+	EndGame(reason, s_PeerIsGone ? "left" : "desync");
 	return false;
 }
 
@@ -1893,7 +2017,20 @@ bool NetLockstep::KeepWaiting(Clock::time_point waitStart, Clock::time_point& la
 	const auto limit = std::chrono::seconds(limitS);
 	const auto wait = s_Match ? s_Match->WaitStatus(waitStart, now, limit)
 	                          : NetMatch::Wait{-1, s_LastHeardFrom, now - std::max(waitStart, s_LastHeardFrom) > limit, false};
-	const std::string peer = s_Match ? std::format("P{}", wait.slot + 1) : s_PeerName;
+	const std::string peer = s_Match ? (s_LocalPlayer ? "the host" : std::format("P{}", wait.slot + 1)) : s_PeerName;
+	if (s_Match && !isLoading && !s_LocalPlayer && !s_PeerIsGone && (wait.silent || wait.stalled)) {
+		// All silent links at this boundary must be removed before Pump commits.
+		int slot = wait.silent ? wait.slot : s_Match->WaitingFor();
+		if (slot > 0) {
+			do {
+				DropGuest(slot, "timed out");
+				const auto next = s_Match->WaitStatus(waitStart, now, limit);
+				slot = next.silent ? next.slot : -1;
+			} while (slot > 0);
+			s_WaitText.clear();
+			return true;
+		}
+	}
 	if (IsTimeToLogProgress(lastProgressLog)) {
 		std::string receiving = s_IncomingBlobID != 0 && s_BlobPartsLeft > 0 ? std::format(", receiving {} of {} parts of the host's game", s_BlobPartsDone.size() - s_BlobPartsLeft, s_BlobPartsDone.size()) : "";
 		s_Log << std::format("Lockstep: still waiting for {}'s input for update {} after {:.0f} s, last heard from {:.0f} s ago{}.", peer, s_SimUpdate, SecondsSince(waitStart), SecondsSince(wait.heard), receiving) << std::endl;
@@ -2082,15 +2219,21 @@ void NetLockstep::Stop() {
 		return;
 	}
 	if (s_Match) {
+		if (s_Group.testDrops && g_ActivityMan.GetActivity()) {
+			LogTestRoster(*static_cast<GameActivity*>(g_ActivityMan.GetActivity()), "final");
+		}
 		if (g_ActivityMan.GetActivity() && g_ActivityMan.GetActivity()->IsOver()) {
 			s_Log << "Lockstep: activity completed." << std::endl;
 		}
-		if (!s_Desynced && s_SimUpdate > 0 && !s_PeerIsGone && !s_LeaveIsWanted) {
+		if (s_LeaveIsWanted || (s_StartedFromMenus && System::IsSetToQuit())) {
+			s_Match->Leave();
+		} else if (!s_Desynced && s_SimUpdate > 0 && !s_PeerIsGone) {
 			s_Match->Finish();
 		}
 		if (!s_Match->Error().empty()) {
 			s_Log << "Lockstep: " << s_Match->Error() << std::endl;
-			s_Desynced = true;
+			s_PeerIsGone = s_Match->Disconnected();
+			s_Desynced = !s_PeerIsGone || !s_StartedFromMenus;
 		}
 		s_MatchedHashCount = s_Match->Compared(s_LocalPlayer);
 		s_SplitMessageCount = s_Match->SplitMessages();
@@ -2128,7 +2271,7 @@ void NetLockstep::Stop() {
 		}
 		NetSocket::Close(s_Socket);
 	}
-	s_Log << "Lockstep: ran " << s_SimUpdate << " updates, " << s_MatchedHashCount << " state hashes matched" << (s_Desynced ? ", and then the machines DESYNCED." : ".") << std::endl;
+	s_Log << "Lockstep: ran " << s_SimUpdate << " updates, " << s_MatchedHashCount << " state hashes matched" << (s_Desynced && !s_PeerIsGone ? ", and then the machines DESYNCED." : ".") << std::endl;
 	s_Log << "Lockstep: the other machine's state was set to the host's " << s_PatchCount << " times, and the machines were rebuilt from the host's game " << s_Epoch << " times." << std::endl;
 	s_Joiner.Clear();
 	s_Log << std::format("Lockstep: largest datagram sent {} bytes, {} messages split.", s_LargestDatagramSent, s_SplitMessageCount) << std::endl;
@@ -2344,6 +2487,7 @@ void NetLockstep::StartWhenGameStarts(NetLinks&& links, const NetRoster& roster,
 	s_MatchID = matchID;
 	for (int slot = 0; slot < c_PlayerCount; ++slot) {
 		s_ControlSchemeTexts[slot] = roster.GetPlayer(slot).scheme;
+		s_PlayerNames[slot] = roster.GetPlayer(slot).name;
 	}
 	links.SetScope(matchID, 0);
 	s_PendingMatch.emplace(std::move(links), roster.occupied, localPlayer);

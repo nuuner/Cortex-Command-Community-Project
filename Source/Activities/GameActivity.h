@@ -366,6 +366,12 @@ namespace RTE {
 		/// scene.
 		void UpdateEditing();
 
+		/// Apply one committed batch before reading any input for the update.
+		void RemoveNetworkPlayers(uint8_t removed);
+		bool WaitingForEditor(int player) const {
+			return m_ActivityState == ActivityState::Editing && m_IsActive[player] && m_IsHuman[player] && !m_ReadyToStart[player];
+		}
+
 		/// Updates the state of this ActivityMan. Supposed to be done every frame
 		/// before drawing.
 		void Update() override;
@@ -611,6 +617,8 @@ namespace RTE {
 		// An override purchase list that can be set by a script and will be used instead of what's in the buy menu. Object held in here are NOT OWNED
 		// Once a delivery is made with anything in here, this list is automatically cleared out, and the next delivery will be what's set in the buy menu.
 		std::list<const SceneObject*> m_PurchaseOverride[Players::MaxPlayerCount];
+
+		void CancelDeliveries(int team);
 
 		// The delivery queue which contains all the info about all the made orders currently in transit to delivery
 		std::deque<Delivery> m_Deliveries[Teams::MaxTeamCount];

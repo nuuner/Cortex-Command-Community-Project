@@ -196,6 +196,9 @@ void CameraMan::AddScreenShake(float magnitude, const Vector& position) {
 }
 
 void CameraMan::Update(int screenId) {
+	if (NetLockstep::IsActive() && g_FrameMan.GetScreenOwner(screenId) == Players::NoPlayer) {
+		return;
+	}
 	Screen& screen = m_Screens[screenId];
 	const SLTerrain* terrain = g_SceneMan.GetScene()->GetTerrain();
 

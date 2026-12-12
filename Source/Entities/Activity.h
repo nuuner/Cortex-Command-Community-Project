@@ -331,7 +331,8 @@ namespace RTE {
 		/// Sets the given team as active, even if it shouldn't be considered as such normally. Useful for Activities that don't want to define/show all used teams.
 		/// @param team The team to force as active.
 		void ForceSetTeamAsActive(int team) {
-			if (team >= Teams::TeamOne && team < Teams::MaxTeamCount) {
+			// A lingering particle or item must not bring an eliminated network team back.
+			if (team >= Teams::TeamOne && team < Teams::MaxTeamCount && !(m_AbandonedTeams & (1 << team))) {
 				m_TeamActive[team] = true;
 			}
 		}
@@ -593,6 +594,9 @@ namespace RTE {
 #pragma endregion
 
 	protected:
+		/// Clear the human slot without compacting the remaining screens.
+		void DeactivateNetworkPlayer(int player);
+
 		static Entity::ClassInfo m_sClass; //!< ClassInfo for this class.
 
 		ActivityState m_ActivityState; //!< Current state of this Activity.
@@ -625,6 +629,7 @@ namespace RTE {
 		Icon m_TeamIcons[Teams::MaxTeamCount]; //!< Icons for each team.
 
 		int m_TeamCount; //!< The number of teams in the current Activity.
+		uint8_t m_AbandonedTeams; //!< Human teams eliminated by a synchronized departure.
 		bool m_TeamActive[Teams::MaxTeamCount]; //!< Whether a specific team is active or not in this Activity.
 		int m_Team[Players::MaxPlayerCount]; //!< The designated team of each player.
 		int m_TeamDeaths[Teams::MaxTeamCount]; //!< The count of how many actors have died on this team.

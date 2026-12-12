@@ -3,6 +3,7 @@
 #include "CameraMan.h"
 #include "PresetMan.h"
 #include "MovableMan.h"
+#include "NetLockstep.h"
 #include "UInputMan.h"
 #include "WindowMan.h"
 #include "FrameMan.h"
@@ -43,6 +44,7 @@ void Activity::Clear() {
 	m_Difficulty = 50;
 	m_CraftOrbitAtTheEdge = false;
 	m_InCampaignStage = -1;
+	m_AbandonedTeams = 0;
 	m_PlayerCount = 1;
 	m_TeamCount = 1;
 
@@ -104,6 +106,7 @@ int Activity::Create(const Activity& reference) {
 	m_Difficulty = reference.m_Difficulty;
 	m_CraftOrbitAtTheEdge = reference.m_CraftOrbitAtTheEdge;
 	m_InCampaignStage = reference.m_InCampaignStage;
+	m_AbandonedTeams = reference.m_AbandonedTeams;
 	m_PlayerCount = reference.m_PlayerCount;
 	m_TeamCount = reference.m_TeamCount;
 
@@ -390,7 +393,8 @@ void Activity::SetupPlayers() {
 				}
 			}
 		}
-		m_PlayerScreen[player] = screenIndex;
+		// Lockstep screens have stable slot IDs, including starts with holes.
+		m_PlayerScreen[player] = screenIndex >= 0 && NetLockstep::IsActive() ? player : screenIndex;
 	}
 }
 
@@ -416,6 +420,19 @@ bool Activity::DeactivatePlayer(int playerToDeactivate) {
 	m_PlayerCount--;
 
 	return true;
+}
+
+void Activity::DeactivateNetworkPlayer(int player) {
+	LoseControlOfActor(player);
+	SetPlayerBrain(nullptr, player);
+	m_HadBrain[player] = false;
+	m_BrainEvacuated[player] = false;
+	m_PlayerController[player].Reset();
+	m_PlayerController[player].SetDisabled();
+	m_ViewState[player] = ViewState::Observe;
+	m_IsHuman[player] = false;
+	m_PlayerScreen[player] = Players::NoPlayer;
+	DeactivatePlayer(player);
 }
 
 int Activity::AddPlayer(int playerToAdd, bool isHuman, int team, float funds, const Icon* teamIcon) {
@@ -457,6 +474,7 @@ int Activity::AddPlayer(int playerToAdd, bool isHuman, int team, float funds, co
 }
 
 void Activity::ClearPlayers(bool resetFunds) {
+	m_AbandonedTeams = 0;
 	for (int player = Players::PlayerOne; player < Players::MaxPlayerCount; ++player) {
 		m_IsActive[player] = false;
 		m_IsHuman[player] = false;
@@ -498,6 +516,9 @@ void Activity::SetTeamOfPlayer(int player, int team) {
 }
 
 int Activity::PlayerOfScreen(int screen) const {
+	if (screen < 0) {
+		return Players::NoPlayer;
+	}
 	for (int player = Players::PlayerOne; player < Players::MaxPlayerCount; ++player) {
 		if (m_PlayerScreen[player] == screen) {
 			return player;
