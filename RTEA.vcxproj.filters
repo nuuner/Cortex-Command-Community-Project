@@ -97,6 +97,9 @@
     <ClInclude Include="Source\System\NetMatch.h">
       <Filter>System</Filter>
     </ClInclude>
+    <ClInclude Include="Source\System\NetRecovery.h">
+      <Filter>System</Filter>
+    </ClInclude>
     <ClInclude Include="Source\System\NetFrames.h">
       <Filter>System</Filter>
     </ClInclude>
@@ -755,6 +758,9 @@
       <Filter>System</Filter>
     </ClCompile>
     <ClCompile Include="Source\System\NetMatch.cpp">
+      <Filter>System</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\System\NetRecovery.cpp">
       <Filter>System</Filter>
     </ClCompile>
     <ClCompile Include="Source\System\NetFrames.cpp">

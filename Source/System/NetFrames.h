@@ -20,7 +20,7 @@ namespace RTE {
 		std::array<Lines, 4> inputs;
 	};
 
-	/// One instance per epoch. The host orders submissions with Commit. Guests use only Receive.
+	/// The host orders submissions with Commit. Guests use only Receive.
 	class NetFrames {
 	public:
 		NetFrames(Mask active, Tick first);
@@ -29,6 +29,9 @@ namespace RTE {
 		/// Empty lines complete a slot too. Only identical repeats are accepted before commit.
 		bool Submit(int slot, Tick tick, Lines lines);
 		void Remove(int slot);
+		/// At a drained boundary retain membership changes, discard old-epoch input.
+		void ResetPending();
+		Mask Removed() const { return m_Removed; }
 		std::optional<Frame> Commit();
 
 		/// Guest to host. The link supplies the slot. Simulation code checks event permissions.

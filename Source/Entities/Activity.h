@@ -328,6 +328,17 @@ namespace RTE {
 		/// @return Whether the team is active in the current Activity.
 		bool TeamActive(int team) const { return (team >= Teams::TeamOne && team < Teams::MaxTeamCount) ? m_TeamActive[team] : false; }
 
+		/// Keep membership local during a strict network reload. A snapshot
+		/// cannot reassign a player or reactivate an eliminated human team.
+		void RestoreNetworkRoster(const Activity& current) {
+			m_AbandonedTeams = current.m_AbandonedTeams;
+			for (int slot = 0; slot < Players::MaxPlayerCount; ++slot) {
+				m_IsActive[slot] = current.m_IsActive[slot];
+				m_IsHuman[slot] = current.m_IsHuman[slot];
+				m_Team[slot] = current.m_Team[slot];
+			}
+		}
+
 		/// Sets the given team as active, even if it shouldn't be considered as such normally. Useful for Activities that don't want to define/show all used teams.
 		/// @param team The team to force as active.
 		void ForceSetTeamAsActive(int team) {

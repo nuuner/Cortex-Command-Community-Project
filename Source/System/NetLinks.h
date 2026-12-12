@@ -36,6 +36,10 @@ namespace RTE {
 		void Unbind(int slot);
 		/// A change discards pending messages and resets sequence numbers on every affected link.
 		void SetScope(uint64_t match, uint32_t epoch);
+		/// Guests may accept the first release from P1 only after validating a rebuild.
+		void ExpectRelease(uint32_t epoch);
+		bool AwaitingRelease() const;
+		uint64_t Heartbeats() const;
 		Clock::time_point LastHeard(int slot) const;
 		/// First send to cumulative acknowledgement of the newest input message.
 		double RTTMS(int slot) const;

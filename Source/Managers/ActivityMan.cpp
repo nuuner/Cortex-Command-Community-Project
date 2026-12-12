@@ -434,6 +434,7 @@ bool ActivityMan::LaunchGameFromMemory(const std::string& saveName, const std::s
 			failure = "this machine isn't running a scripted Activity";
 			return false;
 		}
+		activity->RestoreNetworkRoster(*running);
 		activity->SetScriptPath(running->GetScriptPath());
 		activity->SetLuaClassName(running->GetLuaClassName());
 		if (reader.HasFailed()) {

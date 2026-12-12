@@ -341,6 +341,9 @@ namespace RTE {
 		/// The other machine first gets to set the state of its objects to the host's, which changes no more than what had gone off. If it no longer has the same objects, both machines rebuild their game from the host's.
 		/// @return Whether the machines match again.
 		static bool CorrectOtherMachine();
+		static bool RecoverGroup();
+		static std::string MakeCorrection(const std::string& digest, size_t tileCount, std::string_view wanted, uint64_t seed);
+		static std::string SaveRebuild(std::string& reload);
 
 		/// Uses what has arrived in full from the host, if it is for the simulation update that this machine is at the start of.
 		/// @return Whether this machine's game was rebuilt, and the simulation updates are being counted over.

@@ -4,6 +4,7 @@
 #include "NetFrames.h"
 
 #include <deque>
+#include <set>
 
 namespace RTE {
 
@@ -28,6 +29,19 @@ namespace RTE {
 		using Receipt = std::function<void(Tick, int)>;
 		void OnReceive(Receipt log) { m_Log = std::move(log); }
 		void Pump();
+
+		using Mismatch = std::function<void(int, Tick, uint64_t, uint64_t)>;
+		void OnMismatch(Mismatch log) { m_Mismatch = std::move(log); }
+		void Freeze();
+		bool AtBoundary() const;
+		Mask Guests() const { return m_Peers & ~1; }
+		Mask Divergent() const { return m_Divergent & Guests(); }
+		NetLinks& Links() { return m_Links; }
+		void NoteProgress();
+		void ExpectResume(bool rebuilt, int epoch);
+		bool Released() const { return m_Released; }
+		void Resume(uint64_t match, int epoch, const std::map<Tick, Lines>& pending);
+		void AbortRecovery();
 		std::optional<Frame> Take();
 		void DropGuest(int slot, std::string_view reason);
 		const std::string& DepartureReason(int slot) const { return m_Reasons[slot]; }
@@ -44,6 +58,7 @@ namespace RTE {
 		Wait WaitStatus(NetLinks::Clock::time_point start, NetLinks::Clock::time_point now, std::chrono::seconds silenceLimit) const;
 		const std::string& Error() const { return m_Error; }
 		bool Disconnected() const { return m_Disconnected; }
+		Tick DifferingUpdates() const { return m_DifferingUpdates; }
 		Tick Compared(int slot) const { return m_Compared[slot]; }
 		Tick Next() const { return m_Frames.Next(); }
 		long long SplitMessages() const { return m_SplitMessages; }
@@ -79,11 +94,21 @@ namespace RTE {
 		std::array<Tick, 4> m_Through{};
 		std::optional<std::pair<Tick, int>> m_IncomingTiming;
 		Receipt m_Log;
+		Mismatch m_Mismatch;
+		NetLinks::Clock::time_point m_LastNotice{};
+		Tick m_Boundary = 0;
+		Mask m_Divergent = 0;
+		int m_Epoch = 0;
+		bool m_ExpectResume = false;
+		bool m_Released = false;
+		Tick m_DifferingUpdates = 0;
+		std::set<Tick> m_Unmatched;
 		std::deque<Decision> m_Ready;
 		std::array<std::deque<std::pair<Channel, std::string>>, 4> m_Outgoing;
 		std::array<std::map<Tick, uint64_t>, 4> m_Hashes;
 		std::array<Tick, 4> m_Compared{};
 
+		void SubmitLines(Tick inputTick, const Lines& lines);
 		void ReceiveDecision(std::string_view packet);
 		void Control(const NetLinks::Packet& packet);
 		void Broadcast(std::string_view text);

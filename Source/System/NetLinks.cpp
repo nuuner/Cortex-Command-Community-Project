@@ -96,6 +96,8 @@ struct NetLinks::State {
 	std::array<std::optional<Peer>, 4> peers;
 	size_t next = 0;
 	uint64_t bytesSent = 0;
+	uint64_t heartbeats = 0;
+	std::optional<uint32_t> releaseEpoch;
 
 	State(int localSlot, int ownedSocket): local(localSlot), socket(ownedSocket) {}
 	~State() { NetSocket::Close(socket); }
@@ -188,6 +190,9 @@ bool NetLinks::Bind(int slot, const sockaddr_in& endpoint, uint64_t session, uin
 	}
 	auto& peer = m_State->peers[slot];
 	if (!peer || peer->session != session || peer->match != match || peer->epoch != epoch) {
+		if (!slot) {
+			m_State->releaseEpoch.reset();
+		}
 		peer.emplace();
 		peer->session = session;
 		peer->match = match;
@@ -200,10 +205,14 @@ bool NetLinks::Bind(int slot, const sockaddr_in& endpoint, uint64_t session, uin
 void NetLinks::Unbind(int slot) {
 	if (m_State->Find(slot)) {
 		m_State->peers[slot].reset();
+		if (!slot) {
+			m_State->releaseEpoch.reset();
+		}
 	}
 }
 
 void NetLinks::SetScope(uint64_t match, uint32_t epoch) {
+	m_State->releaseEpoch.reset();
 	for (auto& peer: m_State->peers) {
 		if (peer && (peer->match != match || peer->epoch != epoch)) {
 			peer->match = match;
@@ -212,6 +221,16 @@ void NetLinks::SetScope(uint64_t match, uint32_t epoch) {
 		}
 	}
 }
+
+void NetLinks::ExpectRelease(uint32_t epoch) {
+	if (auto* peer = m_State->Find(0); peer && epoch == peer->epoch + 1) {
+		m_State->releaseEpoch = epoch;
+	}
+}
+
+bool NetLinks::AwaitingRelease() const { return m_State->releaseEpoch.has_value(); }
+
+uint64_t NetLinks::Heartbeats() const { return m_State->heartbeats; }
 
 NetLinks::Clock::time_point NetLinks::LastHeard(int slot) const {
 	const Peer* peer = m_State->Find(slot);
@@ -249,11 +268,21 @@ bool NetLinks::Accept(int slot, std::string_view wire) {
 	const auto channel = Read<uint8_t>(wire);
 	const auto index = Read<uint8_t>(wire);
 	const auto count = Read<uint8_t>(wire);
-	if (sender != slot || target != m_State->local || channel >= c_Channels || Read<uint64_t>(wire) != peer->session || Read<uint64_t>(wire) != peer->match || Read<uint32_t>(wire) != peer->epoch) {
+	if (sender != slot || target != m_State->local || channel >= c_Channels || Read<uint64_t>(wire) != peer->session || Read<uint64_t>(wire) != peer->match) {
 		return false;
 	}
+	const auto epoch = Read<uint32_t>(wire);
 	const auto sequence = Read<uint32_t>(wire);
 	const auto ack = Read<uint32_t>(wire);
+	if (epoch != peer->epoch) {
+		// Keep retrying the old verdict until P1 has it. Only a scoped
+		// release can switch us, even if later traffic overtakes it.
+		if (slot != 0 || m_State->releaseEpoch != epoch || channel != static_cast<uint8_t>(Channel::Control) ||
+		    sequence != 1 || ack || count != 1 || index || wire != "resume") {
+			return false;
+		}
+		SetScope(peer->match, epoch);
+	}
 	Stream& stream = peer->streams[channel];
 	if (ack > stream.sent) {
 		return false;
@@ -418,6 +447,7 @@ void NetLinks::Pump() {
 				const bool sent = m_State->Transmit(slot, channel);
 				if (sent && heartbeat) {
 					peer->heartbeat = now;
+					++m_State->heartbeats;
 				}
 			}
 		}

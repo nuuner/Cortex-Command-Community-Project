@@ -100,6 +100,12 @@ bool NetFrames::Submit(int slot, Tick tick, Lines lines) {
 	return true;
 }
 
+void NetFrames::ResetPending() {
+	m_Pending.clear();
+	m_Decision.reset();
+	m_Received = 0;
+}
+
 void NetFrames::Remove(int slot) {
 	if (slot == 0 || !Occupied(m_Active, slot)) {
 		return;

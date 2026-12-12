@@ -29,6 +29,7 @@
 #include "NetFragments.h"
 #include "NetLobby.h"
 #include "NetMatch.h"
+#include "NetRecovery.h"
 #include "NetRoster.h"
 #include "UInputMan.h"
 #include "RTETools.h"
@@ -41,6 +42,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cctype>
 #include <charconv>
 #include <chrono>
@@ -129,7 +131,7 @@ namespace {
 	constexpr int c_SilenceTimeoutS = 10; //!< How long the other machine can go without being heard from, once it has been, before it is taken to be gone.
 
 	constexpr size_t c_BlobPartSize = 1000; //!< How much of something big each message carries, in bytes.
-	constexpr size_t c_MaxBlobSize = 64 * 1024 * 1024; //!< The biggest thing that the other machine is believed about, in bytes.
+	constexpr size_t c_MaxBlobSize = NetRecovery::c_MaxBlobSize; //!< The biggest thing that the other machine is believed about, in bytes.
 	constexpr size_t c_MaxRebuildTextSize = 8 * 1024 * 1024; //!< The longest game text that a rebuild is taken with, in bytes. The biggest seen was 313 KB, 15 s into Bunker Breach; a long game holds more objects.
 	const std::string c_ReloadSaveName = "LockstepReload"; //!< The name that the game a rebuild is made from is written and launched under. Nothing is written to disk under it.
 	constexpr double c_FirstBlobPartsPerSecond = 4000.0; //!< How many parts of something big get sent each second to begin with.
@@ -887,7 +889,13 @@ namespace {
 			while (s_KeepAliveRunning && Clock::now() - start < std::chrono::seconds(c_WaitTimeoutS)) {
 				// By the clock rather than by counting the sleeps, which a busy machine makes longer.
 				if (Clock::now() >= nextSend) {
-					SendNow(std::format("{} e\n", epoch));
+					if (s_Match) {
+						// Only this thread touches the socket while the simulation
+						// thread is inside the synchronous save or loader.
+						s_Match->Links().Pump();
+					} else {
+						SendNow(std::format("{} e\n", epoch));
+					}
 					nextSend = Clock::now() + std::chrono::seconds(1);
 				}
 				std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -1456,6 +1464,18 @@ bool NetLockstep::AwaitFrame(Tick inputUpdate, Lines lines) {
 		digest.Add(g_SceneMan.GetScene()->GetPresetName());
 		digest.Add(GetStateHash());
 		s_Match->Loaded(digest.GetHash());
+		s_Match->OnMismatch([](int slot, Tick tick, uint64_t local, uint64_t peer) {
+			OpenEvidenceCapture();
+			++s_Report.Desyncs;
+			s_Log << std::format("Lockstep mismatch: P{} epoch {} update {} local {:016x} peer {:016x}.", slot + 1, s_Epoch, tick, local, peer) << std::endl;
+			const auto& parts = s_StateHashParts.at(tick);
+			s_Log << std::format("Lockstep: DESYNC! The machines stopped matching by update {}. This one has {:016x} ({}), the other one has {:016x}.", tick, local, DescribeStateHashParts(parts), peer) << std::endl;
+			DeterminismChecker::WriteHistory(s_DetailLog, tick - 1, std::format("Lockstep checkpoint at update {}: ", tick - 1));
+			s_DetailLog << std::format("Lockstep dump at update {}: {} actors.\n", tick, parts.Actors.size());
+			for (const auto& actor: parts.Actors) {
+				s_DetailLog << "Lockstep actor: " << MovableMan::FormatDumpLine(actor) << "\n";
+			}
+		});
 		s_Group = {};
 		s_Group.logEvents = s_TestRoster && std::getenv("CCCP_NET_TEST_LOG");
 		if (s_Group.logEvents) {
@@ -1485,11 +1505,12 @@ bool NetLockstep::AwaitFrame(Tick inputUpdate, Lines lines) {
 		s_LogFile << "Lockstep progress: " << s_Group.stopAfter << std::endl;
 		std::this_thread::sleep_for(std::chrono::seconds(2));
 	}
-	if (s_Group.testDrops && s_SimUpdate == 30) {
+	if (s_SimUpdate == 30 && (s_Group.testDrops || (s_Group.logEvents && std::getenv("CCCP_NET_TEST_PLAY")))) {
 		PrepareTestEditors(*static_cast<GameActivity*>(g_ActivityMan.GetActivity()));
 	}
 	DeterminismChecker::StartHistoryUpdate(s_SimUpdate);
-	const auto hash = GetStateHash(nullptr, static_cast<int>(s_SimUpdate % c_FogHashSlices));
+	s_StateHashParts.erase(s_StateHashParts.begin(), s_StateHashParts.upper_bound(std::max(s_Match->Compared(s_LocalPlayer), s_SimUpdate - c_MaxUpdatesAhead - 1)));
+	const auto hash = GetStateHash(&s_StateHashParts[s_SimUpdate], static_cast<int>(s_SimUpdate % c_FogHashSlices));
 	if (s_Group.logEvents && inputUpdate > s_LocalCompleteThrough) {
 		s_LogFile << std::format("Lockstep dispatch: {} {} P{} {}\n", s_Epoch, inputUpdate, s_LocalPlayer + 1, GetClockUS());
 	}
@@ -1503,6 +1524,27 @@ bool NetLockstep::AwaitFrame(Tick inputUpdate, Lines lines) {
 		s_Match->Pump();
 		if (!s_Match->Error().empty()) {
 			break;
+		}
+		if (s_Match->AtBoundary()) {
+			if (!s_Group.blocked) {
+				s_Group.blocked = Clock::now();
+			}
+			if (!RecoverGroup()) {
+				if (!s_Match || s_Desynced || s_PeerIsGone || System::IsSetToQuit()) {
+					return false;
+				}
+				if (s_Match->Error().empty()) {
+					if (!s_LocalPlayer) {
+						s_Match->AbortRecovery();
+					} else {
+						s_Desynced = true;
+						EndGame("Invalid recovery data from the host.", "desync");
+						return false;
+					}
+				}
+				break;
+			}
+			continue;
 		}
 		if (auto frame = s_Match->Take()) {
 			const auto submitted = s_UnconfirmedLines.find(s_SimUpdate);
@@ -1633,7 +1675,10 @@ void NetLockstep::BeginSimUpdate() {
 			g_SceneMan.GetScene()->GetSeenPixels(Activity::TeamTwo).push_back(Vector(0, 1));
 		}
 	}
-	if (!s_Match && s_LocalPlayer == 0 && s_Epoch == 0 && s_SimUpdate == s_ForcedResyncUpdate) {
+	if (s_LocalPlayer == 0 && s_Epoch == 0 && s_SimUpdate == s_ForcedResyncUpdate) {
+		if (s_Match) {
+			s_Match->Freeze();
+		}
 		s_CorrectionIsWanted = true;
 		s_ReloadIsForced = true;
 		// Only once, in the first game that gets there, since a later one from the menus can be over by then, which can't be rebuilt from.
@@ -2235,11 +2280,12 @@ void NetLockstep::Stop() {
 			s_PeerIsGone = s_Match->Disconnected();
 			s_Desynced = !s_PeerIsGone || !s_StartedFromMenus;
 		}
-		s_MatchedHashCount = s_Match->Compared(s_LocalPlayer);
+		s_MatchedHashCount = s_Match->Compared(s_LocalPlayer) - s_Match->DifferingUpdates();
+		s_Log << "Lockstep differing updates: " << s_Match->DifferingUpdates() << std::endl;
 		s_SplitMessageCount = s_Match->SplitMessages();
 		for (int slot = 0; slot < c_PlayerCount; ++slot) {
 			if (slot != s_LocalPlayer && IsParticipating(slot) && (!slot || !s_LocalPlayer)) {
-				s_Log << std::format("Lockstep: P{} matched through update {}.", slot + 1, s_Match->Compared(slot)) << std::endl;
+				s_Log << std::format("Lockstep: P{} compared through update {}.", slot + 1, s_Match->Compared(slot)) << std::endl;
 			}
 		}
 	}
@@ -3018,6 +3064,372 @@ namespace {
 	}
 } // namespace
 
+std::string NetLockstep::MakeCorrection(const std::string& digest, size_t tileCount, std::string_view bitmap, uint64_t seed) {
+	std::vector<bool> wanted;
+	for (char digit: bitmap) {
+		int bits = std::isxdigit(static_cast<unsigned char>(digit)) ? std::stoi(std::string(1, digit), nullptr, 16) : 0;
+		for (int bit = 0; bit < 4; ++bit) {
+			wanted.push_back((bits >> bit) & 1);
+		}
+	}
+	// The tiles come before the objects in what the other machine wants. Those are the same bytes on both ends, so this machine's own stay as they are.
+	wanted.resize(std::max(wanted.size(), tileCount), false);
+	std::vector<bool> wantedObjects(wanted.begin() + static_cast<std::ptrdiff_t>(tileCount), wanted.end());
+	// Before they get recreated, which changes them.
+	DumpSyncTexts(MovableMan::GetWantedUniqueIDs(digest, wantedObjects));
+	std::string objects;
+	g_MovableMan.WriteSyncObjects(wantedObjects, objects);
+	std::string tiles;
+	uint32_t lastTile = UINT32_MAX;
+	ForEachTile([&](uint32_t tile, unsigned char* row, size_t size) {
+		if (wanted[tile]) {
+			if (tile != lastTile) {
+				AppendValue(tiles, tile);
+				lastTile = tile;
+			}
+			tiles.append(reinterpret_cast<const char*>(row), size);
+		}
+	});
+
+	// This machine recreates those objects from its copies too, since an object recreated from a copy isn't quite the one that the copy was made of.
+	// The random numbers are started over on both machines rather than passed along, which gets them matching just the same.
+	std::vector<int64_t> uniqueIDCounters = MovableObject::GetUniqueIDCounters();
+	int recreatedCount = 0;
+	int removedCount = 0;
+	std::string changedObjects;
+	// Creating objects takes random numbers, so those have to match before rather than after.
+	SeedSimRandomGenerators(seed);
+	std::string refusal;
+	bool applied = g_MovableMan.ApplySyncObjects(digest, objects, recreatedCount, removedCount, changedObjects, refusal);
+	s_Log << std::format("Lockstep: the other player had these objects differently at update {}: {}.", s_SimUpdate, changedObjects) << std::endl;
+	if (applied) {
+		std::string objectsBlob(1, c_ObjectsBlob);
+		AppendValue(objectsBlob, s_SimUpdate);
+		AppendValue(objectsBlob, seed);
+		AppendValue(objectsBlob, static_cast<uint32_t>(uniqueIDCounters.size()));
+		for (int64_t uniqueIDCounter: uniqueIDCounters) {
+			AppendValue(objectsBlob, uniqueIDCounter);
+		}
+		AppendValue(objectsBlob, GetStateHash());
+		// An attack changes only the copies sent, after this machine has made its own from them.
+		if (!s_Attack.empty() && AddAttackToObjects(objects, s_Attack)) {
+			s_Log << std::format("Lockstep attack: sent {} at update {}.", s_Attack, s_SimUpdate) << std::endl;
+		}
+		AppendValue(objectsBlob, static_cast<uint32_t>(objects.size()));
+		return objectsBlob + objects + tiles;
+	}
+	return {};
+}
+
+std::string NetLockstep::SaveRebuild(std::string& reload) {
+	GAScripted* attackedActivity = s_Attack == "rebuild-class-name" ? dynamic_cast<GAScripted*>(g_ActivityMan.GetActivity()) : nullptr;
+	std::string realClassName = attackedActivity ? attackedActivity->GetLuaClassName() : "";
+	if (attackedActivity) {
+		attackedActivity->SetLuaClassName("Atk = 1; " + AttackLines() + "; Atk");
+	}
+	std::string gameText;
+	std::vector<SceneLayerInfo> sceneLayers;
+	bool saved = s_Epoch < c_MaxReloadCount && g_ActivityMan.WriteCurrentGame(c_ReloadSaveName, gameText, sceneLayers);
+	if (attackedActivity) {
+		attackedActivity->SetLuaClassName(realClassName);
+		s_Log << std::format("Lockstep attack: sent {} at update {}.", s_Attack, s_SimUpdate) << std::endl;
+	}
+	if (!saved) {
+		return {};
+	}
+	std::vector<RebuildPacket::Layer> layers = RebuildPacket::FromSceneLayers(sceneLayers);
+	size_t terrainSize = 0;
+	for (const RebuildPacket::Layer& layer: layers) {
+		terrainSize += layer.pixels.size();
+	}
+	std::string packed = RebuildPacket::Pack(gameText, layers);
+	reload.assign(1, c_ReloadBlob);
+	AppendValue(reload, s_SimUpdate);
+	if (s_Attack == "rebuild-layer-path") {
+		reload += RebuildPacket::Pack(WithForeignLayer(gameText), layers);
+		s_Log << std::format("Lockstep attack: sent {} at update {}.", s_Attack, s_SimUpdate) << std::endl;
+	} else {
+		reload += packed;
+	}
+	long long correctedUpdate = s_SimUpdate;
+	s_Log << std::format("Lockstep: rebuilding games from this one at update {}, sending {} KB, {} KB of text and {} KB of terrain before packing.", correctedUpdate, reload.size() / 1024, gameText.size() / 1024, terrainSize / 1024) << std::endl;
+	return packed;
+}
+
+namespace {
+	// Verify the entire corrected terrain and fog, as well as the object
+	// hash and the roster that must survive a strict snapshot reload.
+	uint64_t VerificationHash() {
+		StateHasher result;
+		result.Add(GetStateHash());
+		for (auto tile: GetTileHashes()) {
+			result.Add(tile);
+		}
+		const Activity& game = *g_ActivityMan.GetActivity();
+		result.Add(game.GetActivityState());
+		for (int slot = 0; slot < c_PlayerCount; ++slot) {
+			result.Add(game.PlayerActive(slot));
+			result.Add(game.PlayerHuman(slot));
+			result.Add(game.GetTeamOfPlayer(slot));
+		}
+		for (int team = 0; team < Activity::MaxTeamCount; ++team) {
+			result.Add(game.TeamActive(team));
+			result.Add(game.GetTeamFunds(team));
+		}
+		return result.GetHash();
+	}
+
+	bool VerifyReplies(NetRecovery& barrier, Mask guests, const NetRecovery::Replies& answers, uint64_t verified) {
+		for (int slot = 1; slot < 4; ++slot) {
+			if (!(guests & (1 << slot))) {
+				barrier.Remove(slot);
+			} else if (barrier.Missing() & (1 << slot)) {
+				std::string_view answer = answers[slot];
+				uint32_t receivedEpoch;
+				uint64_t hash;
+				if (TakeValue(answer, receivedEpoch) && TakeValue(answer, hash) && answer.empty()) {
+					barrier.Verdict(slot, receivedEpoch, hash == verified);
+				}
+			}
+		}
+		return barrier.CanResume();
+	}
+
+	std::optional<std::string> MergeWanted(const NetRecovery::Replies& answers) {
+		// Recreate the union once. Two different requests must not advance
+		// the host RNG twice or overwrite one another's corrected state.
+		std::string wanted;
+		constexpr std::string_view digits = "0123456789abcdef";
+		for (const auto& reply: answers) {
+			if (reply.empty()) {
+				continue;
+			}
+			if (reply.front() != 'W' || reply.size() > c_MaxWantedSize + 1 ||
+			    reply.find_first_not_of(digits, 1) != std::string::npos) {
+				return {};
+			}
+			wanted.resize(std::max(wanted.size(), reply.size() - 1), '0');
+			for (size_t i = 1; i < reply.size(); ++i) {
+				wanted[i - 1] = digits[digits.find(wanted[i - 1]) | digits.find(reply[i])];
+			}
+		}
+		return wanted;
+	}
+
+	std::string MakeDigest(std::string& digest, size_t& tileCount) {
+		g_MovableMan.WriteSyncDigest(digest);
+		std::string digestBlob(1, c_DigestBlob);
+		AppendValue(digestBlob, s_SimUpdate);
+		AppendValue(digestBlob, static_cast<uint32_t>(digest.size()));
+		digestBlob += digest;
+		std::vector<uint64_t> tileHashes = GetTileHashes();
+		for (uint64_t tileHash: tileHashes) {
+			AppendValue(digestBlob, tileHash);
+		}
+		tileCount = tileHashes.size();
+		return digestBlob;
+	}
+} // namespace
+
+bool NetLockstep::RecoverGroup() {
+	const bool host = s_LocalPlayer == 0;
+	const auto start = Clock::now();
+	auto progress = start;
+	Clock::time_point draw{};
+	auto& links = s_Match->Links();
+	const auto heartbeats = links.Heartbeats();
+	NetRecovery transfer(s_Epoch);
+	transfer.Begin(s_SimUpdate, 1 | s_Match->Guests(), s_Match->Divergent());
+	auto pump = [&]() {
+		s_Match->Pump();
+		if (!s_Match->Error().empty() || !KeepWaiting(start, draw, progress)) {
+			return false;
+		}
+		if (int stalled = transfer.Stalled(); stalled > 0) {
+			DropGuest(stalled, "recovery timed out");
+		}
+		for (int slot = 1; slot < 4; ++slot) {
+			if ((transfer.Guests() & (1 << slot)) && !(s_Match->Guests() & (1 << slot))) {
+				transfer.Remove(slot);
+			}
+		}
+		const auto before = transfer.Bytes();
+		if (!transfer.Pump(links, host, s_ArtificialBandwidthKBps)) {
+			return false;
+		}
+		if (transfer.Bytes() != before) {
+			s_Match->NoteProgress();
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		return true;
+	};
+
+	DumpActorsForCorrection();
+	uint64_t verified = 0;
+	bool rebuilt = false;
+	if (host) {
+		NetRecovery::Replies answers;
+		bool matched = false;
+		if (!s_ReloadIsForced && s_SimUpdate - s_LastObjectCorrectionUpdate >= c_ObjectCorrectionHoldUpdates) {
+			std::string digest;
+			size_t tileCount;
+			auto request = std::make_shared<const std::string>(MakeDigest(digest, tileCount));
+			if (!transfer.Request(transfer.Divergent(), request) || !transfer.Collect(transfer.Divergent(), answers, pump)) {
+				return false;
+			}
+			if (const auto wanted = MergeWanted(answers)) {
+				const uint64_t seed = s_LocalRandom();
+				auto objects = std::make_shared<const std::string>(MakeCorrection(digest, tileCount, *wanted, seed));
+				if (!objects->empty()) {
+					verified = VerificationHash();
+					// Matching peers already have the copies. Repeat only the
+					// host's local recreation from their own objects and seed.
+					auto local = std::make_shared<std::string>("C");
+					AppendValue(*local, s_SimUpdate);
+					AppendValue(*local, seed);
+					*local += *wanted;
+					if (!transfer.Request(transfer.Divergent(), objects) ||
+					    !transfer.Request(transfer.Guests() & ~transfer.Divergent(), local) || !transfer.Collect(transfer.Guests(), answers, pump)) {
+						return false;
+					}
+					matched = VerifyReplies(transfer, transfer.Guests(), answers, verified);
+				}
+			}
+		}
+		if (!matched) {
+			// Save and load once on P1. Only a guest whose verification failed
+			// needs another copy. All successful guests remain at the barrier.
+			auto snapshot = std::make_shared<std::string>();
+			StartKeepAlive(s_Epoch);
+			const auto packed = SaveRebuild(*snapshot);
+			StopKeepAlive();
+			if (packed.empty() || !RebuildGame(packed)) {
+				s_Match->AbortRecovery();
+				return false;
+			}
+			rebuilt = true;
+			verified = VerificationHash();
+			NetRecovery barrier(s_Epoch + 1);
+			barrier.Begin(s_SimUpdate, 1 | transfer.Guests(), transfer.Guests());
+			for (int attempt = 0; !barrier.CanResume() && attempt < c_MaxReloadCount; ++attempt) {
+				if (!transfer.Request(barrier.Missing(), snapshot) || !transfer.Collect(barrier.Missing(), answers, pump)) {
+					return false;
+				}
+				VerifyReplies(barrier, transfer.Guests(), answers, verified);
+			}
+			if (std::popcount(barrier.Missing()) > 1) {
+				s_Match->AbortRecovery();
+				return false;
+			}
+			for (int slot = 1; slot < 4; ++slot) {
+				if (barrier.Missing() & (1 << slot)) {
+					DropGuest(slot, "could not verify the rebuild");
+					barrier.Remove(slot);
+				}
+			}
+		}
+		if (VerificationHash() != verified || (s_Group.logEvents && std::getenv("CCCP_NET_TEST_FAIL_HOST"))) {
+			s_Match->AbortRecovery();
+			return false;
+		}
+	} else {
+		bool digestReceived = false;
+		bool correctionReceived = false;
+		int attempts = 0;
+		while (!s_Match->Released()) {
+			if (!pump()) {
+				return false;
+			}
+			if (s_Group.logEvents && std::getenv("CCCP_NET_TEST_DROP_REBUILD") && transfer.Receiving(c_ReloadBlob)) {
+				s_LogFile << "Lockstep receiving rebuild" << std::endl;
+				std::this_thread::sleep_for(std::chrono::seconds(2));
+			}
+			auto request = transfer.Take(0);
+			if (request.empty()) {
+				continue;
+			}
+			std::string_view payload = request;
+			Tick boundary;
+			char kind;
+			if (!TakeValue(payload, kind) || !TakeValue(payload, boundary) || boundary != s_SimUpdate) {
+				return false;
+			}
+			if ((correctionReceived || rebuilt) && kind != c_ReloadBlob) {
+				return false;
+			}
+			bool success = false;
+			if (kind == c_ReloadBlob) {
+				if (s_Epoch >= c_MaxReloadCount || ++attempts > c_MaxReloadCount || !RebuildGame(payload)) {
+					return false;
+				}
+				rebuilt = success = true;
+				if (s_Group.logEvents && std::getenv("CCCP_NET_TEST_FAIL_REBUILD")) {
+					s_Log << "Lockstep failed rebuild verification" << std::endl;
+					success = false;
+				}
+			} else if (kind == 'C' && !digestReceived && !rebuilt) {
+				uint64_t seed;
+				if (!TakeValue(payload, seed) || payload.size() > c_MaxWantedSize || payload.find_first_not_of("0123456789abcdef") != std::string_view::npos) {
+					return false;
+				}
+				std::string digest;
+				g_MovableMan.WriteSyncDigest(digest);
+				success = !MakeCorrection(digest, GetTileHashes().size(), payload, seed).empty();
+			} else if (!rebuilt && ((!digestReceived && kind == c_DigestBlob) || (digestReceived && kind == c_ObjectsBlob))) {
+				s_ReceivedBlob = std::move(request);
+				++s_LastBlobID;
+				if (UseReceivedBlob()) {
+					return false; // Strict reader refused an unsafe copy. Never simulate it.
+				}
+				if (kind == c_DigestBlob) {
+					digestReceived = true;
+					if (!transfer.Reply(s_WantedBlobID == s_LastBlobID ? "W" + s_Wanted : "N")) {
+						return false;
+					}
+					continue;
+				}
+				s_Log << "Lockstep received correction" << std::endl;
+				success = s_VerdictBlobID == s_LastBlobID && s_Verdict;
+				if (s_Group.logEvents && std::getenv("CCCP_NET_TEST_FAIL_CORRECTION")) {
+					success = false;
+				}
+			} else {
+				return false;
+			}
+			correctionReceived = !rebuilt;
+			verified = VerificationHash();
+			const uint32_t epoch = s_Epoch + rebuilt;
+			std::string reply;
+			AppendValue(reply, epoch);
+			AppendValue(reply, verified);
+			if (!transfer.Reply(success ? reply : "N")) {
+				return false;
+			}
+			if (success) {
+				s_Match->ExpectResume(rebuilt, epoch);
+			}
+		}
+	}
+
+	s_Report.RepairBytes += transfer.Bytes();
+	++s_Report.Repairs;
+	if (rebuilt) {
+		++s_Epoch;
+	} else {
+		++s_PatchCount;
+		s_LastObjectCorrectionUpdate = s_SimUpdate;
+		ForgetRevealedFog();
+	}
+	s_CorrectionIsWanted = s_ReloadIsForced = false;
+	ForgetStateHashes();
+	DeterminismCheck("Lockstep correction", verified);
+	s_Log << std::format("Lockstep resumed: epoch {} update {} hash {:016x}", s_Epoch, s_SimUpdate, verified) << std::endl;
+	s_Log << std::format("Lockstep recovery heartbeats: {}", links.Heartbeats() - heartbeats) << std::endl;
+	s_Match->Resume(s_MatchID, s_Epoch, s_UnconfirmedLines);
+	CloseEvidenceCapture();
+	return true;
+}
+
 bool NetLockstep::CorrectOtherMachine() {
 	auto correctionStart = Clock::now();
 	bool matching = false;
@@ -3059,72 +3471,15 @@ bool NetLockstep::CorrectOtherMachine() {
 		s_LastObjectCorrectionUpdate = s_SimUpdate;
 		// First the other machine gets to find out which of its objects aren't as this machine has them, and to recreate just those from this machine's copies of them.
 		std::string digest;
-		g_MovableMan.WriteSyncDigest(digest);
-		std::string digestBlob(1, c_DigestBlob);
-		AppendValue(digestBlob, s_SimUpdate);
-		AppendValue(digestBlob, static_cast<uint32_t>(digest.size()));
-		digestBlob += digest;
-		std::vector<uint64_t> tileHashes = GetTileHashes();
-		for (uint64_t tileHash: tileHashes) {
-			AppendValue(digestBlob, tileHash);
-		}
+		size_t tileCount;
+		const auto digestBlob = MakeDigest(digest, tileCount);
 		if (!SendBlob(digestBlob) || !waitForAnswer()) {
 			return false;
 		}
 		if (s_WantedBlobID == s_LastBlobID) {
-			std::vector<bool> wanted;
-			for (char digit: s_Wanted) {
-				int bits = std::isxdigit(static_cast<unsigned char>(digit)) ? std::stoi(std::string(1, digit), nullptr, 16) : 0;
-				for (int bit = 0; bit < 4; ++bit) {
-					wanted.push_back((bits >> bit) & 1);
-				}
-			}
-			// The tiles come before the objects in what the other machine wants. Those are the same bytes on both ends, so this machine's own stay as they are.
-			wanted.resize(std::max(wanted.size(), tileHashes.size()), false);
-			std::vector<bool> wantedObjects(wanted.begin() + static_cast<std::ptrdiff_t>(tileHashes.size()), wanted.end());
-			// Before they get recreated, which changes them.
-			DumpSyncTexts(MovableMan::GetWantedUniqueIDs(digest, wantedObjects));
-			std::string objects;
-			g_MovableMan.WriteSyncObjects(wantedObjects, objects);
-			std::string tiles;
-			uint32_t lastTile = UINT32_MAX;
-			ForEachTile([&](uint32_t tile, unsigned char* row, size_t size) {
-				if (wanted[tile]) {
-					if (tile != lastTile) {
-						AppendValue(tiles, tile);
-						lastTile = tile;
-					}
-					tiles.append(reinterpret_cast<const char*>(row), size);
-				}
-			});
-
-			// This machine recreates those objects from its copies too, since an object recreated from a copy isn't quite the one that the copy was made of.
-			// The random numbers are started over on both machines rather than passed along, which gets them matching just the same.
-			std::vector<int64_t> uniqueIDCounters = MovableObject::GetUniqueIDCounters();
-			uint64_t seed = s_LocalRandom();
-			int recreatedCount = 0;
-			int removedCount = 0;
-			std::string changedObjects;
-			// Creating objects takes random numbers, so those have to match before rather than after.
-			SeedSimRandomGenerators(seed);
-			std::string refusal;
-			bool applied = g_MovableMan.ApplySyncObjects(digest, objects, recreatedCount, removedCount, changedObjects, refusal);
-			s_Log << std::format("Lockstep: the other player had these objects differently at update {}: {}.", s_SimUpdate, changedObjects) << std::endl;
-			if (applied) {
-				std::string objectsBlob(1, c_ObjectsBlob);
-				AppendValue(objectsBlob, s_SimUpdate);
-				AppendValue(objectsBlob, seed);
-				AppendValue(objectsBlob, static_cast<uint32_t>(uniqueIDCounters.size()));
-				for (int64_t uniqueIDCounter: uniqueIDCounters) {
-					AppendValue(objectsBlob, uniqueIDCounter);
-				}
-				AppendValue(objectsBlob, GetStateHash());
-				// An attack changes only the copies sent, after this machine has made its own from them.
-				if (!s_Attack.empty() && AddAttackToObjects(objects, s_Attack)) {
-					s_Log << std::format("Lockstep attack: sent {} at update {}.", s_Attack, s_SimUpdate) << std::endl;
-				}
-				AppendValue(objectsBlob, static_cast<uint32_t>(objects.size()));
-				if (!SendBlob(objectsBlob + objects + tiles) || !waitForAnswer()) {
+			const auto correction = MakeCorrection(digest, tileCount, s_Wanted, s_LocalRandom());
+			if (!correction.empty()) {
+				if (!SendBlob(correction) || !waitForAnswer()) {
 					return false;
 				}
 				matching = s_VerdictBlobID == s_LastBlobID && s_Verdict;
@@ -3148,37 +3503,9 @@ bool NetLockstep::CorrectOtherMachine() {
 	}
 
 	// The other machine doesn't have the same objects anymore, so both machines get their game rebuilt from this one's.
-	GAScripted* attackedActivity = s_Attack == "rebuild-class-name" ? dynamic_cast<GAScripted*>(g_ActivityMan.GetActivity()) : nullptr;
-	std::string realClassName = attackedActivity ? attackedActivity->GetLuaClassName() : "";
-	if (attackedActivity) {
-		attackedActivity->SetLuaClassName("Atk = 1; " + AttackLines() + "; Atk");
-	}
-	std::string gameText;
-	std::vector<SceneLayerInfo> sceneLayers;
-	bool saved = s_Epoch < c_MaxReloadCount && g_ActivityMan.WriteCurrentGame(c_ReloadSaveName, gameText, sceneLayers);
-	if (attackedActivity) {
-		attackedActivity->SetLuaClassName(realClassName);
-		s_Log << std::format("Lockstep attack: sent {} at update {}.", s_Attack, s_SimUpdate) << std::endl;
-	}
-	if (!saved) {
-		return false;
-	}
-	std::vector<RebuildPacket::Layer> layers = RebuildPacket::FromSceneLayers(sceneLayers);
-	size_t terrainSize = 0;
-	for (const RebuildPacket::Layer& layer: layers) {
-		terrainSize += layer.pixels.size();
-	}
-	std::string packed = RebuildPacket::Pack(gameText, layers);
-	std::string reload(1, c_ReloadBlob);
-	AppendValue(reload, s_SimUpdate);
-	if (s_Attack == "rebuild-layer-path") {
-		reload += RebuildPacket::Pack(WithForeignLayer(gameText), layers);
-		s_Log << std::format("Lockstep attack: sent {} at update {}.", s_Attack, s_SimUpdate) << std::endl;
-	} else {
-		reload += packed;
-	}
 	long long correctedUpdate = s_SimUpdate;
-	s_Log << std::format("Lockstep: rebuilding both games from this one at update {}, sending {} KB, {} KB of text and {} KB of terrain before packing.", correctedUpdate, reload.size() / 1024, gameText.size() / 1024, terrainSize / 1024) << std::endl;
+	std::string reload;
+	const auto packed = SaveRebuild(reload);
 	if (packed.empty() || !SendBlob(reload)) {
 		return false;
 	}
@@ -3310,12 +3637,14 @@ bool NetLockstep::UseReceivedBlob() {
 	s_VerdictBlobID = s_LastBlobID;
 	s_Verdict = matching;
 	if (matching) {
-		++s_PatchCount;
-		++s_Report.Repairs;
-		s_CorrectionIsWanted = false;
-		ForgetStateHashes();
-		ForgetRevealedFog();
-		DeterminismCheck("Lockstep correction", s_LastBlobID);
+		if (!s_Match) {
+			++s_PatchCount;
+			++s_Report.Repairs;
+			s_CorrectionIsWanted = false;
+			ForgetStateHashes();
+			ForgetRevealedFog();
+			DeterminismCheck("Lockstep correction", s_LastBlobID);
+		}
 		s_Log << std::format("Lockstep: recreated {} objects from the host's, removed {} and copied {} tiles of terrain and fog at update {}: {}.", recreatedCount, removedCount, tileCount, s_SimUpdate, changedObjects) << std::endl;
 	} else {
 		s_Log << std::format("Lockstep: recreating {} objects from the host's and removing {} at update {} didn't get the games matching: {}.", recreatedCount, removedCount, s_SimUpdate, changedObjects) << std::endl;
@@ -3342,7 +3671,11 @@ bool NetLockstep::RebuildGame(std::string_view packed) {
 	// Everything that the simulation goes by and that isn't in the save has to end up the same on both machines: how much time has passed, which unique IDs get handed out next, and the random numbers.
 	// Each rebuild hands out unique IDs from a range of its own, so that none of them can be one that an object from before still has.
 	static_assert((int64_t(c_MaxReloadCount) + 1) << 32 < int64_t(1) << MovableObject::c_UniqueIDCountBits, "The last rebuild has to have unique IDs left to hand out.");
-	g_TimerMan.ResetTime();
+	// A group drains the same committed frames before loading. Preserve its
+	// common clock so that replay ticks and queued inputs never change numbers.
+	if (!s_Match) {
+		g_TimerMan.ResetTime();
+	}
 	MovableObject::SetUniqueIDCounters(std::vector<int64_t>(MovableObject::GetUniqueIDCounters().size(), static_cast<int64_t>(epoch) << 32));
 	SeedSimRandomGenerators(static_cast<uint64_t>(epoch));
 	// Loading sends nothing. The other machine may be done with it first, and in the new count of updates.
@@ -3351,6 +3684,9 @@ bool NetLockstep::RebuildGame(std::string_view packed) {
 	StopKeepAlive();
 	if (!loaded) {
 		s_Log << std::format("Lockstep: couldn't read the host's game: {}.", failure) << std::endl;
+	}
+	if (s_Match) {
+		return loaded;
 	}
 	StartEpoch(epoch);
 	DeterminismCheck("Lockstep correction", epoch);

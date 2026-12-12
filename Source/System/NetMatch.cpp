@@ -162,6 +162,10 @@ void NetMatch::Submit(Tick inputTick, const Lines& lines, Tick update, uint64_t 
 	m_Hashes[m_Local][update] = hash;
 	m_Slow[m_Local] = slow;
 	Broadcast(std::format("hash {:016x} {:016x}{}", update, hash, slow ? '1' : '0'));
+	SubmitLines(inputTick, lines);
+}
+
+void NetMatch::SubmitLines(Tick inputTick, const Lines& lines) {
 	// Complete even the quiet ticks between the last decision and this input.
 	while (m_Submitted < inputTick) {
 		++m_Submitted;
@@ -178,6 +182,85 @@ void NetMatch::Submit(Tick inputTick, const Lines& lines, Tick update, uint64_t 
 		m_Error = "Input exceeds the frame limits.";
 		return;
 	}
+}
+
+void NetMatch::Freeze() {
+	if (!m_Local && !m_Boundary) {
+		m_Boundary = m_Frames.Next();
+		Broadcast(std::format("freeze {:016x}", m_Boundary));
+	}
+}
+
+bool NetMatch::AtBoundary() const {
+	// Every submitted hash at this tick precedes the correction. Drain even
+	// those of the matching guests before determining the final mismatch mask.
+	return m_Boundary && m_Update == m_Boundary && m_Ready.empty() &&
+	       (!m_Peers || m_Compared[m_Local] == m_Update);
+}
+
+void NetMatch::NoteProgress() {
+	const auto now = Clock::now();
+	m_LastProgress = now;
+	// Early finishers can wait longer than their own progress deadline on
+	// another guest. Only real transfer progress warrants extending it.
+	if (!m_Local && m_Boundary && now - m_LastNotice >= std::chrono::seconds(1)) {
+		for (int slot = 1; slot < 4; ++slot) {
+			if ((m_Peers & (1 << slot)) && m_Outgoing[slot].empty()) {
+				m_Outgoing[slot].emplace_back(Channel::Control, "recovering");
+			}
+		}
+		m_LastNotice = now;
+	}
+}
+
+void NetMatch::ExpectResume(bool rebuilt, int epoch) {
+	m_ExpectResume = true;
+	if (rebuilt) {
+		m_Links.ExpectRelease(epoch);
+	}
+}
+
+void NetMatch::Resume(uint64_t match, int epoch, const std::map<Tick, Lines>& pending) {
+	if (epoch != m_Epoch) {
+		m_Epoch = epoch;
+		m_Links.SetScope(match, epoch);
+		m_Outgoing = {};
+		m_Hashes = {};
+		m_Finished = 0;
+		m_Frames.ResetPending();
+		m_Through.fill(m_Boundary - 1);
+		m_Submitted = m_Boundary - 1;
+		m_IncomingTiming.reset();
+		m_Rule.Reset();
+		// Each sender still owns its uncommitted samples, including the sparse
+		// ticks where a growing delay left a gap. Committed input is never replayed.
+		for (const auto& [tick, lines]: pending) {
+			SubmitLines(tick, lines);
+		}
+	}
+	if (!m_Local) {
+		Broadcast("resume");
+		for (int slot = 1; slot < 4; ++slot) {
+			if (m_Frames.Removed() & (1 << slot)) {
+				Broadcast(std::format("drop {} {}", slot, m_Reasons[slot]));
+			}
+		}
+	}
+	m_ExpectResume = m_Released = false;
+	m_Boundary = 0;
+	m_Divergent = 0;
+	NoteProgress();
+}
+
+void NetMatch::AbortRecovery() {
+	if (!m_Local) {
+		Broadcast("abort");
+		for (auto end = Clock::now() + std::chrono::milliseconds(300); Clock::now() < end;) {
+			Pump();
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+	}
+	m_Error = "Host verification failed.";
 }
 
 void NetMatch::DropGuest(int slot, std::string_view reason) {
@@ -204,7 +287,9 @@ void NetMatch::DropGuest(int slot, std::string_view reason) {
 		m_Links.Pump();
 	}
 	m_Links.Unbind(slot);
-	Broadcast(std::format("drop {} {}", slot, m_Reasons[slot]));
+	if (!m_Boundary) {
+		Broadcast(std::format("drop {} {}", slot, m_Reasons[slot]));
+	}
 	m_LastProgress = Clock::now();
 }
 
@@ -243,9 +328,31 @@ void NetMatch::Control(const NetLinks::Packet& packet) {
 		}
 		return;
 	}
+	if (m_Local && text.starts_with("freeze ")) {
+		uint64_t tick;
+		if (m_Boundary || text.size() != 23 || !ReadHex(text.substr(7), tick) ||
+		    tick < static_cast<uint64_t>(m_Frames.Next()) || tick > static_cast<uint64_t>(m_Update + c_Window)) {
+			m_Error = "Invalid recovery boundary.";
+		} else {
+			m_Boundary = static_cast<Tick>(tick);
+		}
+		return;
+	}
+	if (m_Local && m_Boundary && text == "recovering") {
+		NoteProgress();
+		return;
+	}
+	if (m_Local && text == "abort") {
+		m_Error = "Host verification failed.";
+		return;
+	}
+	if (m_Local && m_ExpectResume && !m_Links.AwaitingRelease() && text == "resume") {
+		m_Released = true;
+		return;
+	}
 	if (m_Local && text.starts_with("drop ") && text.size() >= 8 && text.size() <= 87 && text[5] >= '1' && text[5] <= '3' && text[6] == ' ') {
 		const int guest = text[5] - '0';
-		if (guest == m_Local || !m_Reasons[guest].empty()) {
+		if (guest == m_Local || (!m_Reasons[guest].empty() && m_Reasons[guest] != text.substr(7))) {
 			m_Error = "Invalid departure from host.";
 		} else {
 			m_Reasons[guest] = text.substr(7);
@@ -283,8 +390,14 @@ void NetMatch::Compare() {
 		while (!hashes.empty() && hashes.begin()->first <= m_Update) {
 			const auto [tick, hash] = *hashes.begin();
 			if (own.at(tick) != hash) {
-				m_Error = std::format("DESYNC with P{} by update {}. Local hash {:016x}, remote {:016x}.", slot + 1, tick, own.at(tick), hash);
-				return;
+				if (m_Unmatched.insert(tick).second) {
+					++m_DifferingUpdates;
+				}
+				if (m_Mismatch && !(m_Divergent & (1 << slot))) {
+					m_Mismatch(slot, tick, own.at(tick), hash);
+				}
+				m_Divergent |= 1 << slot;
+				Freeze();
 			}
 			m_Compared[slot] = tick;
 			m_LastProgress = Clock::now();
@@ -292,6 +405,7 @@ void NetMatch::Compare() {
 		}
 		through = std::min(through, m_Compared[slot]);
 	}
+	m_Unmatched.erase(m_Unmatched.begin(), m_Unmatched.upper_bound(through));
 	own.erase(own.begin(), own.upper_bound(through));
 	if (m_Peers) {
 		m_Compared[m_Local] = through;
@@ -376,7 +490,7 @@ void NetMatch::Pump() {
 			}
 		}
 	}
-	if (m_Local == 0 && m_Loaded == m_Peers) {
+	if (m_Local == 0 && m_Loaded == m_Peers && !m_Boundary) {
 		while (auto frame = m_Frames.Commit()) {
 			// Several future decisions may be sent together. Count the rule's
 			// hold and shrink steps in decision ticks, never in pump calls.
@@ -409,7 +523,7 @@ void NetMatch::Pump() {
 }
 
 std::optional<Frame> NetMatch::Take() {
-	if (m_Loaded != m_Peers || m_Ready.empty() || m_Hashes[m_Local].size() >= c_Window ||
+	if ((m_Boundary && m_Update >= m_Boundary) || m_Loaded != m_Peers || m_Ready.empty() || m_Hashes[m_Local].size() >= c_Window ||
 	    std::any_of(m_Outgoing.begin(), m_Outgoing.end(), [](const auto& queue) { return !queue.empty(); })) {
 		return {};
 	}
@@ -432,7 +546,7 @@ int NetMatch::WaitingFor() const {
 	}
 	for (int slot = 1; slot < 4; ++slot) {
 		if ((m_Peers & (1 << slot)) && (!(m_Loaded & (1 << slot)) || m_Through[slot] < m_Update ||
-		    !m_Outgoing[slot].empty() || m_Update - m_Compared[slot] >= c_Window)) {
+		    !m_Outgoing[slot].empty() || (m_Boundary == m_Update && m_Compared[slot] < m_Update) || m_Update - m_Compared[slot] >= c_Window)) {
 			return slot;
 		}
 	}
@@ -471,6 +585,10 @@ void NetMatch::Finish() {
 		if (wait.silent || wait.stalled) {
 			m_Disconnected = wait.silent;
 			m_Error = wait.silent ? "Lost the connection to the host." : "Final state comparison stopped progressing.";
+			break;
+		}
+		if (m_Divergent || m_Boundary) {
+			m_Error = "The final states did not match.";
 			break;
 		}
 		if (!sent && m_Compared[m_Local] == m_Update) {

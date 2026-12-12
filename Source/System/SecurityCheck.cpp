@@ -10,6 +10,7 @@
 #include "NetLinks.h"
 #include "NetFrames.h"
 #include "NetMatch.h"
+#include "NetRecovery.h"
 #include "UInputMan.h"
 #include "LuaMan.h"
 #include "MovableObject.h"
@@ -697,6 +698,41 @@ static bool CheckMatchWaits() {
 	return allPassed;
 }
 
+static bool CheckRecovery() {
+	bool allPassed = true;
+	auto expect = [&allPassed](std::string_view name, bool passed) {
+		if (!passed) {
+			std::cerr << "Security check failed: group recovery " << name << std::endl;
+			allPassed = false;
+		}
+	};
+	NetRecovery recovery(2);
+	recovery.Begin(401, 15, 12);
+	recovery.Verdict(1, 2, true);
+	recovery.Remove(2);
+	recovery.Verdict(3, 1, true);
+	expect("old verdict", !recovery.CanResume());
+	recovery.Verdict(3, 2, true);
+	expect("survivors", recovery.CanResume());
+	recovery.Begin(500, 11, 2);
+	recovery.Verdict(1, 2, true);
+	expect("matching guests must verify too", !recovery.CanResume());
+	recovery.Verdict(3, 2, false);
+	expect("failed verification", !recovery.CanResume());
+	recovery.Remove(3);
+	expect("failed guest removed", recovery.CanResume());
+	NetFrames frames(15, 401);
+	expect("pending", frames.Submit(2, 401, {"departing"}) && frames.Submit(1, 401, {"stale"}));
+	frames.Remove(2);
+	frames.ResetPending();
+	expect("delay gap", frames.Submit(0, 401, {}) && frames.Submit(3, 401, {}) && !frames.Commit());
+	expect("replayed input", frames.Submit(1, 401, {"replayed"}));
+	auto next = frames.Commit();
+	expect("one removal", next && next->tick == 401 && next->active == 11 && next->removed == 4 &&
+	                      next->inputs[1] == Lines{"replayed"} && next->inputs[2].empty() && !frames.Commit());
+	return allPassed;
+}
+
 static bool CheckLinks() {
 	bool allPassed = true;
 	auto expect = [&allPassed](std::string_view name, bool passed) {
@@ -777,6 +813,17 @@ static bool CheckLinks() {
 	expect("replacement", links.Accept(2, wire(2, 22, 2, 0, 1, "old")) && links.Bind(2, other, 23, 42, 3) && !links.Take() && !links.Accept(2, b));
 	links.SetScope(42, 4);
 	expect("old epoch", !links.Accept(1, a0) && !links.Take());
+	NetLinks survivor(1);
+	expect("recovery bind", survivor.Bind(0, a, 11, 42, 3));
+	auto release = wire(0, 11, 1, 0, 1, "resume", Channel::Control);
+	release[5] = 1;
+	auto old = release;
+	release[28] = 4;
+	expect("unverified release", !survivor.Accept(0, release));
+	survivor.ExpectRelease(4);
+	expect("only a release changes scope", !survivor.Accept(0, release + "!"));
+	expect("verified release", survivor.Accept(0, release) && survivor.Take(Channel::Control).has_value());
+	expect("stale release", !survivor.Accept(0, old) && !survivor.Take());
 	expect("maximum message", links.Send(1, std::string(16 * 1119, 'a')) && !links.Send(1, std::string(16 * 1119 + 1, 'a')));
 	for (size_t i = 1; i < NetLinks::c_Window; ++i) {
 		expect("fill window", links.Send(1, "input"));
@@ -1215,9 +1262,10 @@ bool SecurityCheck::Run() {
 	bool linksPassed = CheckLinks();
 	bool framesPassed = CheckFrames();
 	bool waitsPassed = CheckMatchWaits();
+	bool recoveryPassed = CheckRecovery();
 	bool lockDownPassed = CheckLockDown();
 	bool settingsNamesPassed = CheckSettingsNames(); // Last, since it changes the settings in memory.
-	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && fragmentsPassed && lobbyServerPassed && inputLinesPassed && literalParserPassed && networkRulesPassed && rosterPassed && linksPassed && framesPassed && waitsPassed && lockDownPassed && settingsNamesPassed;
+	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && fragmentsPassed && lobbyServerPassed && inputLinesPassed && literalParserPassed && networkRulesPassed && rosterPassed && linksPassed && framesPassed && waitsPassed && recoveryPassed && lockDownPassed && settingsNamesPassed;
 	if (allPassed) {
 		std::cerr << "Security check passed." << std::endl;
 	}
