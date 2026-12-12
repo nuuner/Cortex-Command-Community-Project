@@ -588,7 +588,10 @@ static bool CheckFrames() {
 	expect("bind", fd >= 0 && sender.Bind(3, address, 11) && receiver.Bind(0, address, 11));
 	std::vector<std::string> wire;
 	sender.SetSender([&](int, const sockaddr_in&, std::string_view datagram) {
-		wire.emplace_back(datagram);
+		// Withhold an input fragment even if a slow run sent a heartbeat.
+		if (datagram.size() >= NetFragments::c_LinkHeaderBytes && static_cast<uint8_t>(datagram[6]) == static_cast<uint8_t>(NetLinks::Channel::Input)) {
+			wire.emplace_back(datagram);
+		}
 		return true;
 	});
 	for (const auto& record: records) {
@@ -648,7 +651,9 @@ static bool CheckFrames() {
 	// A count of 1,001 zero-length lines and one 7,001-byte line are well formed but over the limits.
 	const std::string header = input.substr(0, 9);
 	expect("wire bounds", !host.SubmitInput({3, header + "\x03\xe9" + std::string(2002, '\0')}) && !host.SubmitInput({3, header + std::string("\0\1\x1b\x59", 4) + std::string(7001, 'a')}));
-	expect("guest input", host.SubmitInput({3, input}) && host.SubmitInput({2, NetFrames::EncodeInput(31, {})}) && host.Submit(0, 31, {}));
+	Tick accepted = -1;
+	expect("invalid receipt", !host.SubmitInput({3, input + "x"}, &accepted) && accepted == -1);
+	expect("guest input", host.SubmitInput({3, input}, &accepted) && accepted == 31 && host.SubmitInput({2, NetFrames::EncodeInput(31, {})}) && host.Submit(0, 31, {}));
 	auto bound = host.Commit();
 	expect("link identity", bound && bound->inputs[3] == burst[3] && bound->inputs[2].empty());
 	return allPassed;
@@ -838,6 +843,23 @@ static bool CheckLinks() {
 	for (size_t i = 0; i < NetLinks::c_Window; ++i) {
 		expect("ack frees window", host.Send(1, "new"));
 	}
+
+	// Drop two fresh packets. Only a complete, validated redundant packet
+	// can fill both gaps. Replays must not advance or reorder the stream.
+	host.SetScope(42, 5);
+	moved.SetScope(42, 5);
+	expect("queue redundant", host.Send(1, "one") && host.Send(1, "two") && host.Send(1, "three"));
+	host.Pump();
+	const auto dropped = read(aFD);
+	const auto delayed = read(aFD);
+	const auto latest = read(aFD);
+	expect("no partial redundancy", !latest.empty() && !moved.Accept(0, latest.substr(0, latest.size() - 1)) && !moved.Take());
+	expect("recover two", moved.Accept(0, latest) && moved.Take().value_or(NetLinks::Packet{}).payload == "one" &&
+	       moved.Take().value_or(NetLinks::Packet{}).payload == "two" && moved.Take().value_or(NetLinks::Packet{}).payload == "three");
+	expect("no replay", !moved.Accept(0, delayed) && !moved.Accept(0, dropped) && !moved.Take());
+	moved.Pump();
+	host.Pump();
+	expect("measured acknowledgement", host.RTTMS(1) > 0.0);
 
 	// If a retry coincides with an acknowledgement for the reverse stream, the receiver
 	// may discard the entire duplicate. The acknowledgement must still arrive on its own.

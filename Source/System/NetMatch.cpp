@@ -26,6 +26,24 @@ namespace {
 		return result.ec == std::errc{} && result.ptr == end;
 	}
 
+	// One decision header and up to four parts. Pack small records in one
+	// sequence. A large record gets its own sequence and normal fragmentation.
+	std::vector<std::string> PackDecision(const Frame& frame, Tick delay, int slowSlot) {
+		std::vector<std::string> packets;
+		for (const auto& record: NetFrames::Encode(frame)) {
+			if (packets.empty() || packets.back().size() + 2 + record.size() > NetFragments::c_LinkPieceBytes) {
+				packets.emplace_back();
+				packets.back().push_back(static_cast<char>(delay));
+				packets.back().push_back(static_cast<char>(slowSlot + 1));
+			}
+			auto& packet = packets.back();
+			packet.push_back(static_cast<char>(record.size() >> 8));
+			packet.push_back(static_cast<char>(record.size()));
+			packet += record;
+		}
+		return packets;
+	}
+
 	bool SameEndpoint(const sockaddr_in& a, const sockaddr_in& b) {
 		return a.sin_port == b.sin_port && a.sin_addr.s_addr == b.sin_addr.s_addr;
 	}
@@ -139,10 +157,11 @@ void NetMatch::Loaded(uint64_t agreement) {
 	Broadcast(m_Agreement);
 }
 
-void NetMatch::Submit(Tick inputTick, const Lines& lines, Tick update, uint64_t hash) {
+void NetMatch::Submit(Tick inputTick, const Lines& lines, Tick update, uint64_t hash, bool slow) {
 	m_Update = update;
 	m_Hashes[m_Local][update] = hash;
-	Broadcast(std::format("hash {:016x} {:016x}", update, hash));
+	m_Slow[m_Local] = slow;
+	Broadcast(std::format("hash {:016x} {:016x}{}", update, hash, slow ? '1' : '0'));
 	// Complete even the quiet ticks between the last decision and this input.
 	while (m_Submitted < inputTick) {
 		++m_Submitted;
@@ -183,12 +202,13 @@ void NetMatch::Control(const NetLinks::Packet& packet) {
 	// A missing or duplicate hash must never shift later comparisons by one tick.
 	auto& hashes = m_Hashes[slot];
 	uint64_t tick, hash;
-	if (!text.starts_with("hash ") || text.size() != 38 || text[21] != ' ' ||
-	    !ReadHex(text.substr(5, 16), tick) || !ReadHex(text.substr(22), hash) ||
+	if (!text.starts_with("hash ") || text.size() != 39 || text[21] != ' ' || (text.back() != '0' && text.back() != '1') ||
+	    !ReadHex(text.substr(5, 16), tick) || !ReadHex(text.substr(22, 16), hash) ||
 	    hashes.size() >= c_Window || tick != static_cast<uint64_t>(m_Compared[slot]) + hashes.size() + 1) {
 		m_Error = std::format("Invalid state hash from P{}.", slot + 1);
 		return;
 	}
+	m_Slow[slot] = text.back() == '1';
 	hashes.emplace(static_cast<Tick>(tick), hash);
 }
 
@@ -216,6 +236,53 @@ void NetMatch::Compare() {
 	m_Compared[m_Local] = through;
 }
 
+void NetMatch::ReceiveDecision(std::string_view packet) {
+	if (packet.size() < 5) {
+		m_Error = "Truncated host decision.";
+		return;
+	}
+	const Tick delay = static_cast<uint8_t>(packet[0]);
+	const int slowSlot = static_cast<uint8_t>(packet[1]) - 1;
+	const std::pair timing{delay, slowSlot};
+	if (delay < 1 || delay > 30 || slowSlot >= 4 || (m_IncomingTiming && *m_IncomingTiming != timing)) {
+		m_Error = "Invalid host timing.";
+		return;
+	}
+	// A burst spanning several link sequences must retain one target.
+	m_IncomingTiming = timing;
+	packet.remove_prefix(2);
+	for (int i = 0; !packet.empty(); ++i) {
+		if (i >= 5 || packet.size() < 2) {
+			m_Error = "Invalid host record count.";
+			return;
+		}
+		const size_t length = 256U * static_cast<uint8_t>(packet[0]) + static_cast<uint8_t>(packet[1]);
+		packet.remove_prefix(2);
+		if (!length || length > packet.size()) {
+			m_Error = "Invalid host record size.";
+			return;
+		}
+		auto frame = m_Frames.Receive(packet.substr(0, length));
+		packet.remove_prefix(length);
+		if (frame) {
+			if (!packet.empty() || m_Ready.size() >= c_Window || !(frame->active & (1 << m_Local))) {
+				m_Error = "Invalid host decision.";
+				return;
+			}
+			if (m_Log) {
+				for (int slot = 0; slot < 4; ++slot) {
+					if (frame->active & (1 << slot)) {
+						m_Log(frame->tick, slot);
+					}
+				}
+			}
+			m_Ready.push_back({std::move(*frame), delay, slowSlot});
+			m_IncomingTiming.reset();
+			m_LastProgress = Clock::now();
+		}
+	}
+}
+
 void NetMatch::Pump() {
 	m_Links.Pump();
 	while (auto packet = m_Links.Take(Channel::Control)) {
@@ -230,23 +297,31 @@ void NetMatch::Pump() {
 	}
 	while (auto packet = m_Links.Take(Channel::Input)) {
 		if (m_Local == 0) {
-			if (!m_Frames.SubmitInput(*packet)) {
+			Tick tick;
+			if (!m_Frames.SubmitInput(*packet, &tick) || tick != m_Through[packet->slot] + 1) {
 				m_Error = std::format("Invalid input from P{}.", packet->slot + 1);
 				return;
 			}
+			m_Through[packet->slot] = tick;
+			if (m_Log) {
+				m_Log(tick, packet->slot);
+			}
 			m_LastProgress = Clock::now();
-		} else if (auto frame = m_Frames.Receive(packet->payload)) {
-			if (m_Ready.size() >= c_Window || !(frame->active & (1 << m_Local))) {
-				m_Error = "Invalid host decision.";
+		} else {
+			ReceiveDecision(packet->payload);
+			if (!m_Error.empty()) {
 				return;
 			}
-			m_Ready.push_back(std::move(*frame));
-			m_LastProgress = Clock::now();
 		}
 	}
 	if (m_Local == 0 && m_Loaded == m_Peers) {
 		while (auto frame = m_Frames.Commit()) {
-			const auto records = NetFrames::Encode(*frame);
+			// Several future decisions may be sent together. Count the rule's
+			// hold and shrink steps in decision ticks, never in pump calls.
+			m_Target = frame->tick == 1 ? m_Wanted : m_Rule.GetNextDelay(frame->tick, m_Target, m_Wanted);
+			auto slow = std::find(m_Slow.begin(), m_Slow.end(), true);
+			const int slowSlot = slow == m_Slow.end() ? -1 : static_cast<int>(slow - m_Slow.begin());
+			const auto records = PackDecision(*frame, m_Target, slowSlot);
 			for (int slot = 1; slot < 4; ++slot) {
 				if (m_Peers & (1 << slot)) {
 					for (const auto& record: records) {
@@ -254,7 +329,7 @@ void NetMatch::Pump() {
 					}
 				}
 			}
-			m_Ready.push_back(std::move(*frame));
+			m_Ready.push_back({std::move(*frame), m_Target, slowSlot});
 			m_LastProgress = Clock::now();
 		}
 	}
@@ -276,9 +351,24 @@ std::optional<Frame> NetMatch::Take() {
 	    std::any_of(m_Outgoing.begin(), m_Outgoing.end(), [](const auto& queue) { return !queue.empty(); })) {
 		return {};
 	}
-	auto frame = std::move(m_Ready.front());
+	m_Delay = m_Ready.front().delay;
+	m_SlowSlot = m_Ready.front().slowSlot;
+	auto frame = std::move(m_Ready.front().frame);
 	m_Ready.pop_front();
 	return frame;
+}
+
+int NetMatch::WaitingFor() const {
+	if (m_Local) {
+		return 0; // Every authoritative decision arrives through P1.
+	}
+	for (int slot = 1; slot < 4; ++slot) {
+		if ((m_Peers & (1 << slot)) && (!(m_Loaded & (1 << slot)) || m_Through[slot] < m_Update ||
+		    !m_Outgoing[slot].empty() || m_Update - m_Compared[slot] >= c_Window)) {
+			return slot;
+		}
+	}
+	return -1;
 }
 
 NetMatch::Wait NetMatch::WaitStatus(Clock::time_point start, Clock::time_point now, std::chrono::seconds silenceLimit) const {

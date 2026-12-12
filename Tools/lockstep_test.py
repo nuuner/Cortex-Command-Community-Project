@@ -24,7 +24,7 @@ from pathlib import Path
 
 from compare_lockstep_logs import read_game, split_games
 from determinism_test import write_random_input, write_test_settings
-from lockstep_delay_report import report_lines
+from lockstep_delay_report import DELAY, LINK, TIMING, UPLOAD, delivery_lines, delivery_times, report_lines
 
 
 # After the game has crashed, macOS asks on its next start whether to reopen its windows, which holds up a headless game for good. This keeps it from asking.
@@ -249,6 +249,7 @@ def main():
 
         # Players send these in when something goes wrong, so each machine has to have written its own, with this game last in it.
         host_samples = None
+        group_logs = []
         for name, log in logs.items():
             log_bytes = log.read_bytes() if log.exists() else b""
             # The game starts a log over once it is past 5 MB, and then all of it is this run's.
@@ -257,6 +258,14 @@ def main():
                 print(f"{name} did not play its assigned slot.")
                 failed = True
             if explicit_roster:
+                group_logs.append(last_game)
+                if DELAY.findall(last_game) != DELAY.findall(group_logs[0]):
+                    print(f"{name} applied a different sequence of delay changes.")
+                    failed = True
+                if options.delay and (DELAY.search(last_game) or any(int(delay) != min(30, max(1, options.delay))
+                                                                    for _, delay, _ in TIMING.findall(last_game))):
+                    print(f"{name} changed the fixed delay.")
+                    failed = True
                 compared = re.search(r"ran (\d+) updates, (\d+) state hashes matched", last_game)
                 if not compared or int(compared[1]) <= 0 or compared[1] != compared[2]:
                     print(f"{name} did not verify every state hash.")
@@ -302,6 +311,22 @@ def main():
                     failed = True
                 else:
                     print(f"The {name}'s largest datagram was {sizes[-1][0]} bytes, {sizes[-1][1]} messages split.")
+
+        if explicit_roster and not failed:
+            paths = delivery_times(group_logs)
+            expected = {(origin, destination) for origin in range(1, options.players + 1)
+                        for destination in range(1, options.players + 1) if (origin, destination) != (1, 1)}
+            if options.updates > 30 and (set(paths) != expected or any(min(samples) < 0 for samples in paths.values())):
+                print("Missing or negative input delivery timings.")
+                failed = True
+            upload = UPLOAD.search(group_logs[0])
+            waits = {(int(local), int(peer)) for game in group_logs for local, _, peer in LINK.findall(game)}
+            if not upload or int(upload[1]) <= 0 or waits != {path for path in expected if 1 in path}:
+                print("Incomplete host upload or per-link waits.")
+                failed = True
+            if options.real_time or options.windowed:
+                for line in delivery_lines(paths):
+                    print(line)
 
         if using_default_seeds:
             assert options.input_seeds == list(range(1, options.players + 1))

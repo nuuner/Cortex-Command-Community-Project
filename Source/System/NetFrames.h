@@ -33,9 +33,9 @@ namespace RTE {
 
 		/// Guest to host. The link supplies the slot. Simulation code checks event permissions.
 		static std::string EncodeInput(Tick tick, const Lines& lines);
-		bool SubmitInput(const NetLinks::Packet& packet);
+		bool SubmitInput(const NetLinks::Packet& packet, Tick* accepted = nullptr);
 
-		/// Host to guest. Send each record separately in order on NetLinks' input channel.
+		/// Host to guest. Deliver the records in order on NetLinks' input channel.
 		/// An invalid frame or input encodes to an empty vector or string respectively.
 		static std::vector<std::string> Encode(const Frame& frame);
 		std::optional<Frame> Receive(std::string_view record);

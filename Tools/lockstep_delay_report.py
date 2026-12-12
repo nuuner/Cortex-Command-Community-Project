@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Sums up how a lockstep game's input delay and waits went, from the game's log: how much of the time it waited for the other machine, how long its delay was, and how quickly the delay came back down after a lag spike.
 
+For local test groups, pass all the logs from --trace-dir to match each dispatch to
+the arrival of the complete frame. Host upload counts UDP payload, including retries.
+
 Run it on the logs that the game writes, LogMultiplayerHost.txt and LogMultiplayerJoiner.txt. Only the last game in each is looked at. For example:
     python Tools/lockstep_delay_report.py LogMultiplayerHost.txt LogMultiplayerJoiner.txt --spike 1800 150 1
 """
@@ -9,8 +12,14 @@ import argparse
 import math
 import re
 import sys
+from collections import defaultdict
 
 TIMING = re.compile(r"Lockstep timing: update (\d+), delay (\d+).*?waited (\d+) ms in all")
+ELAPSED = re.compile(r"Lockstep timing: update (\d+),.*?(?:at most over |Speed: \d+ updates in )([\d.]+) ms")
+CLOCK = re.compile(r"Lockstep clock: match ([0-9a-f]{16}) P([1-4])")
+EVENT = re.compile(r"Lockstep (dispatch|receive): (\d+) (\d+) P([1-4]) (\d+)")
+UPLOAD = re.compile(r"Lockstep host upload: (\d+) bytes")
+LINK = re.compile(r"Lockstep link: P(\d) waited ([\d.]+) ms for P(\d)")
 WAIT = re.compile(r"Lockstep wait: update (\d+), waited (\d+) ms")
 DELAY = re.compile(r"Lockstep delay: update (\d+), from (\d+) to (\d+) updates")
 END = re.compile(r"waited for the other machine's input ([\d.]+)% of the time")
@@ -29,10 +38,12 @@ def summarize(game_text, spike):
     changes = [(int(update), int(old), int(new)) for update, old, new in DELAY.findall(game_text)]
     end = END.search(game_text)
     # Each timing line covers the 60 updates before it, so the one at update 360 is the first one after the first 5 s.
-    late_waits = [waited for update, _, waited in timings if update >= 360]
+    elapsed = {int(update): float(ms) for update, ms in ELAPSED.findall(game_text)}
+    late_waits = [(waited, elapsed.get(update, 1000)) for update, _, waited in timings if update >= 360]
+    late_ms = sum(duration for _, duration in late_waits)
     result = {
         "waiting_percent": float(end.group(1)) if end else None,
-        "waiting_percent_after_5s": 100 * sum(late_waits) / (1000 * len(late_waits)) if late_waits else None,
+        "waiting_percent_after_5s": 100 * sum(wait for wait, _ in late_waits) / late_ms if late_ms else None,
         "average_delay": sum(delay for _, delay, _ in timings) / len(timings) if timings else None,
         # The wait at update 1 is the other machine loading.
         "longest_wait_first_10s_ms": max((waited for update, waited in waits if 1 < update <= 600), default=0),
@@ -69,7 +80,41 @@ def report_lines(name, game_text, spike):
             lines.append(f"{name} spike: not back within 1 update by the end")
         else:
             lines.append(f"{name} spike: back within 1 update {recovery:.1f} s after it ended" + (", then went up again" if result["went_back_up"] else ""))
+    for local, waited, peer in LINK.findall(game_text):
+        lines.append(f"P{local} waited {waited} ms for P{peer}")
+    upload = UPLOAD.search(game_text)
+    if upload:
+        lines.append(f"Aggregate host upload: {int(upload[1]):,} bytes")
     return lines
+
+
+def delivery_times(games):
+    """Match only events from the same local test run. Skip padding and unreceived future ticks."""
+    dispatched = {}
+    received = []
+    for game in games:
+        clock = CLOCK.search(game)
+        if not clock:
+            continue
+        match, local = clock.groups()
+        for kind, epoch, tick, origin, micros in EVENT.findall(game):
+            key = match, epoch, tick, origin
+            if kind == "dispatch" and local == origin:
+                dispatched[key] = int(micros)
+            elif kind == "receive":
+                received.append((key, int(local), int(micros)))
+    paths = defaultdict(list)
+    for key, local, end in received:
+        if key in dispatched:
+            paths[int(key[-1]), local].append((end - dispatched[key]) / 1000)
+    return dict(paths)
+
+
+def delivery_lines(paths):
+    for (origin, destination), samples in sorted(paths.items()):
+        p95 = sorted(samples)[math.ceil(len(samples) * 0.95) - 1]
+        yield (f"P{origin} to P{destination} input: {len(samples)} samples, "
+               f"mean {sum(samples) / len(samples):.1f} ms, p95 {p95:.1f} ms")
 
 
 def self_check():
@@ -95,6 +140,13 @@ def self_check():
     went_up = game + "10:00:09 Lockstep delay: update 500, from 11 to 14 updates, worst ping 400 ms.\n"
     assert summarize(went_up, (300, 150, 1))["went_back_up"], "a later rise above the delay before the spike should count"
     assert summarize(game, None)["spike_recovery_s"] is None
+    measured = game.replace("30 ms in all and 30 ms at most.", "1200 ms in all and 1200 ms at most over 2000.0 ms.")
+    assert summarize(measured, None)["waiting_percent_after_5s"] == 20.0
+
+    clocks = ["Lockstep clock: match 0123456789abcdef P2\nLockstep dispatch: 0 7 P2 1000\nLockstep dispatch: 1 7 P2 9000",
+              "Lockstep clock: match 0123456789abcdef P3\nLockstep receive: 0 7 P2 4000\nLockstep receive: 1 7 P2 10000",
+              "Lockstep clock: match fedcba9876543210 P4\nLockstep receive: 1 7 P2 20000"]
+    assert delivery_times(clocks) == {(2, 3): [3.0, 1.0]}
     print("Self-check passed.")
 
 
@@ -109,9 +161,13 @@ def main():
         return 0
     if not options.logs:
         parser.error("give at least one log")
+    games = []
     for path in options.logs:
         text = open(path, encoding="utf-8", errors="replace").read()
-        print("\n".join(report_lines(path, last_game(text), options.spike)))
+        games.append(last_game(text))
+        print("\n".join(report_lines(path, games[-1], options.spike)))
+    for line in delivery_lines(delivery_times(games)):
+        print(line)
     return 0
 
 

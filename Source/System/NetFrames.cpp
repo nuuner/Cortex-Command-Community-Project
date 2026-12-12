@@ -143,7 +143,7 @@ std::string NetFrames::EncodeInput(Tick tick, const Lines& lines) {
 	return record;
 }
 
-bool NetFrames::SubmitInput(const NetLinks::Packet& packet) {
+bool NetFrames::SubmitInput(const NetLinks::Packet& packet, Tick* accepted) {
 	std::string_view record = packet.payload;
 	if (packet.slot == 0 || !Occupied(m_Active, packet.slot) || !record.starts_with('I')) {
 		return false;
@@ -151,7 +151,13 @@ bool NetFrames::SubmitInput(const NetLinks::Packet& packet) {
 	record.remove_prefix(1);
 	uint64_t tick;
 	Lines lines;
-	return Read(record, tick) && tick < std::numeric_limits<Tick>::max() && ReadLines(record, lines) && Submit(packet.slot, static_cast<Tick>(tick), std::move(lines));
+	if (!Read(record, tick) || tick >= std::numeric_limits<Tick>::max() || !ReadLines(record, lines) || !Submit(packet.slot, static_cast<Tick>(tick), std::move(lines))) {
+		return false;
+	}
+	if (accepted) {
+		*accepted = static_cast<Tick>(tick);
+	}
+	return true;
 }
 
 std::vector<std::string> NetFrames::Encode(const Frame& frame) {

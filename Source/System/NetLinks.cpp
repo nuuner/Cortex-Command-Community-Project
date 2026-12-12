@@ -13,6 +13,10 @@ namespace {
 	using namespace NetFragments;
 	using Clock = NetLinks::Clock;
 	constexpr size_t c_Channels = 3;
+	// Single-piece input followed by up to two preceding whole sequences, newest first.
+	// Use a distinct count outside the range reserved for fragments.
+	constexpr uint8_t c_Redundant = 0x80;
+	constexpr size_t c_Copies = 2;
 	constexpr std::string_view c_Magic = "CCL2";
 	constexpr std::chrono::milliseconds c_Retry(20);
 	constexpr std::chrono::milliseconds c_Heartbeat(500);
@@ -20,6 +24,7 @@ namespace {
 	struct Outgoing {
 		uint32_t sequence;
 		std::string payload;
+		Clock::time_point firstSent{};
 		Clock::time_point sent{};
 		uint8_t nextPiece = 0; //!< Resume here if the local send queue fills during a burst.
 	};
@@ -38,6 +43,7 @@ namespace {
 		uint32_t contiguous = 0; //!< Fully received through here, even if not yet taken.
 		uint32_t taken = 0; //!< The receive window advances only when the application drains it.
 		bool oweAck = false;
+		double rttMS = 0;
 	};
 
 	struct Peer {
@@ -89,6 +95,7 @@ struct NetLinks::State {
 	Sender sender;
 	std::array<std::optional<Peer>, 4> peers;
 	size_t next = 0;
+	uint64_t bytesSent = 0;
 
 	State(int localSlot, int ownedSocket): local(localSlot), socket(ownedSocket) {}
 	~State() { NetSocket::Close(socket); }
@@ -118,7 +125,32 @@ struct NetLinks::State {
 			Append(wire, peer.epoch);
 			Append(wire, sequence);
 			Append(wire, stream.contiguous);
-			wire += payload.substr(index * c_LinkPieceBytes, c_LinkPieceBytes);
+			// A loss should usually cost one update, not a round trip waiting for
+			// the previous ack. Never displace fresh input or repeat partial records.
+			if (channel == static_cast<uint8_t>(Channel::Input) && count == 1 && sequence > stream.sent) {
+				const size_t offset = sequence - stream.outgoing.front().sequence;
+				size_t copies = 0;
+				size_t size = sizeof(uint16_t) + payload.size();
+				while (copies < c_Copies && copies < offset) {
+					size += sizeof(uint16_t) + stream.outgoing[offset - copies - 1].payload.size();
+					if (size > c_LinkPieceBytes) {
+						break;
+					}
+					++copies;
+				}
+				if (copies) {
+					wire[c_Magic.size() + 3] = static_cast<char>(copies);
+					wire[c_Magic.size() + 4] = static_cast<char>(c_Redundant);
+					for (size_t i = 0; i <= copies; ++i) {
+						const auto& record = stream.outgoing[offset - i].payload;
+						Append<uint16_t>(wire, record.size());
+						wire += record;
+					}
+				}
+			}
+			if (wire.size() == c_LinkHeaderBytes) {
+				wire += payload.substr(index * c_LinkPieceBytes, c_LinkPieceBytes);
+			}
 			const bool sent = sender ? sender(socket, peer.endpoint, wire) : SendNow(socket, peer.endpoint, wire);
 			if (!sent) {
 				if (message) {
@@ -126,6 +158,7 @@ struct NetLinks::State {
 				}
 				return false;
 			}
+			bytesSent += wire.size();
 		} while (++index < count);
 		if (message) {
 			message->nextPiece = 0;
@@ -185,6 +218,13 @@ NetLinks::Clock::time_point NetLinks::LastHeard(int slot) const {
 	return peer ? peer->heard : Clock::time_point{};
 }
 
+uint64_t NetLinks::BytesSent() const { return m_State->bytesSent; }
+
+double NetLinks::RTTMS(int slot) const {
+	const Peer* peer = m_State->Find(slot);
+	return peer ? peer->streams[static_cast<size_t>(Channel::Input)].rttMS : 0.0;
+}
+
 bool NetLinks::Send(int slot, std::string_view payload, Channel channel) {
 	Peer* peer = m_State->Find(slot);
 	if (!peer || payload.empty() || payload.size() > c_MaxPieces * c_LinkPieceBytes || static_cast<size_t>(channel) >= c_Channels) {
@@ -223,7 +263,9 @@ bool NetLinks::Accept(int slot, std::string_view wire) {
 			return false;
 		}
 	} else {
-		if (count > c_MaxPieces || index >= count || wire.empty() || (index + 1 < count && wire.size() != c_LinkPieceBytes)) {
+		const bool redundant = count == c_Redundant;
+		if (redundant ? (channel != static_cast<uint8_t>(Channel::Input) || !index || index > c_Copies || sequence <= index)
+		              : (count > c_MaxPieces || index >= count || wire.empty() || (index + 1 < count && wire.size() != c_LinkPieceBytes))) {
 			return false;
 		}
 		if (sequence <= stream.contiguous) {
@@ -233,13 +275,42 @@ bool NetLinks::Accept(int slot, std::string_view wire) {
 		if (sequence - stream.taken > c_Window) {
 			return false;
 		}
-		Incoming& incoming = stream.incoming[sequence];
-		if ((incoming.count && incoming.count != count) || !incoming.pieces[index].empty()) {
-			return false;
+		if (redundant) {
+			// Validate the entire packet before creating any entries. A repeated
+			// sequence cannot overwrite a fragment or a different complete record.
+			std::array<std::string_view, c_Copies + 1> records;
+			for (uint32_t i = 0; i <= index; ++i) {
+				if (wire.size() < sizeof(uint16_t)) {
+					return false;
+				}
+				const auto length = Read<uint16_t>(wire);
+				if (!length || wire.size() < length) {
+					return false;
+				}
+				records[i] = wire.substr(0, length);
+				wire.remove_prefix(length);
+				auto existing = stream.incoming.find(sequence - i);
+				if (existing != stream.incoming.end() && (existing->second.count != 1 || existing->second.pieces[0] != records[i])) {
+					return false;
+				}
+			}
+			if (!wire.empty() || stream.incoming.contains(sequence)) {
+				return false;
+			}
+			for (uint32_t i = 0; i <= index && sequence - i > stream.contiguous; ++i) {
+				auto& incoming = stream.incoming[sequence - i];
+				incoming.count = incoming.received = 1;
+				incoming.pieces[0] = records[i];
+			}
+		} else {
+			Incoming& incoming = stream.incoming[sequence];
+			if ((incoming.count && incoming.count != count) || !incoming.pieces[index].empty()) {
+				return false;
+			}
+			incoming.count = count;
+			incoming.pieces[index] = wire;
+			++incoming.received;
 		}
-		incoming.count = count;
-		incoming.pieces[index] = wire;
-		++incoming.received;
 		while (stream.contiguous < UINT32_MAX) {
 			auto next = stream.incoming.find(stream.contiguous + 1);
 			if (next == stream.incoming.end() || next->second.received != next->second.count) {
@@ -250,6 +321,9 @@ bool NetLinks::Accept(int slot, std::string_view wire) {
 		}
 	}
 	while (!stream.outgoing.empty() && stream.outgoing.front().sequence <= ack) {
+		if (stream.outgoing.front().sequence == ack) {
+			stream.rttMS = std::chrono::duration<double, std::milli>(Clock::now() - stream.outgoing.front().firstSent).count();
+		}
 		stream.outgoing.pop_front();
 	}
 	peer->heard = Clock::now();
@@ -337,7 +411,7 @@ void NetLinks::Pump() {
 				}
 				budget -= pieces;
 				stream.sent = message.sequence;
-				message.sent = now;
+				message.firstSent = message.sent = now;
 			}
 			const bool heartbeat = channel == static_cast<uint8_t>(Channel::Control) && now - peer->heartbeat >= c_Heartbeat;
 			if (stream.oweAck || heartbeat) {

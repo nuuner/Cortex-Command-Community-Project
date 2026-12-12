@@ -37,6 +37,10 @@ namespace RTE {
 		/// A change discards pending messages and resets sequence numbers on every affected link.
 		void SetScope(uint64_t match, uint32_t epoch);
 		Clock::time_point LastHeard(int slot) const;
+		/// First send to cumulative acknowledgement of the newest input message.
+		double RTTMS(int slot) const;
+		/// Aggregate UDP payload accepted by the sender, including retries.
+		uint64_t BytesSent() const;
 
 		/// False for an invalid message or full send window. Pump sends queued traffic and retries gaps.
 		bool Send(int slot, std::string_view payload) { return Send(slot, payload, Channel::Input); }

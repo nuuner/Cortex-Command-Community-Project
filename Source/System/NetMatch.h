@@ -1,5 +1,6 @@
 #pragma once
 
+#include "InputDelayRule.h"
 #include "NetFrames.h"
 
 #include <deque>
@@ -16,7 +17,16 @@ namespace RTE {
 		/// Called once after loading. The host checks all agreements before committing any frame.
 		void Loaded(uint64_t agreement);
 		/// Complete every missing tick through inputTick and exchange this update's pre-simulation hash.
-		void Submit(Tick inputTick, const Lines& lines, Tick update, uint64_t hash);
+		void Submit(Tick inputTick, const Lines& lines, Tick update, uint64_t hash, bool slow);
+		uint64_t BytesSent() const { return m_Links.BytesSent() - m_InitialBytes; }
+		double RTTMS(int slot) const { return m_Links.RTTMS(slot); }
+		void SetTarget(Tick delay) { m_Wanted = delay; }
+		/// The delay applies only once this decision is consumed, on every machine.
+		Tick Delay() const { return m_Delay; }
+		int SlowSlot() const { return m_SlowSlot; }
+		int WaitingFor() const;
+		using Receipt = std::function<void(Tick, int)>;
+		void OnReceive(Receipt log) { m_Log = std::move(log); }
 		void Pump();
 		std::optional<Frame> Take();
 		void Finish();
@@ -37,6 +47,7 @@ namespace RTE {
 	private:
 		using Channel = NetLinks::Channel;
 		NetLinks m_Links;
+		uint64_t m_InitialBytes = m_Links.BytesSent();
 		NetFrames m_Frames;
 		int m_Local;
 		Mask m_Peers;
@@ -48,11 +59,26 @@ namespace RTE {
 		Tick m_Update = 0;
 		std::optional<NetLinks::Clock::time_point> m_LastProgress;
 		long long m_SplitMessages = 0;
-		std::deque<Frame> m_Ready;
+		struct Decision {
+			Frame frame;
+			Tick delay;
+			int slowSlot;
+		};
+		InputDelayRule m_Rule;
+		Tick m_Wanted = 3;
+		Tick m_Target = 3;
+		Tick m_Delay = 3;
+		int m_SlowSlot = -1;
+		std::array<bool, 4> m_Slow{};
+		std::array<Tick, 4> m_Through{};
+		std::optional<std::pair<Tick, int>> m_IncomingTiming;
+		Receipt m_Log;
+		std::deque<Decision> m_Ready;
 		std::array<std::deque<std::pair<Channel, std::string>>, 4> m_Outgoing;
 		std::array<std::map<Tick, uint64_t>, 4> m_Hashes;
 		std::array<Tick, 4> m_Compared{};
 
+		void ReceiveDecision(std::string_view packet);
 		void Control(const NetLinks::Packet& packet);
 		void Broadcast(std::string_view text);
 		void Compare();
