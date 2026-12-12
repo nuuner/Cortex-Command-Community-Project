@@ -1661,6 +1661,9 @@ bool NetLockstep::AwaitFrame(Tick inputUpdate, Lines lines) {
 			s_Group.workMS = 0;
 		}
 	}
+	if (s_Group.meshCase == "release-drop" && s_LocalPlayer == 1 && s_SimUpdate == 1) {
+		TestDrop(0); // P1 released play, but P2 has not submitted even its initial empty inputs.
+	}
 	const bool dropping = s_Group.stopAfter && s_SimUpdate == s_Group.stopAfter + 1;
 	const bool partial = dropping && s_Group.meshCase == "partial-drop";
 	if (dropping && !partial) {
@@ -2280,9 +2283,9 @@ std::vector<std::pair<std::optional<int>, std::optional<int>>> NetLockstep::GetP
 }
 
 bool NetLockstep::KeepWaiting(Clock::time_point waitStart, Clock::time_point& lastWaitDraw, Clock::time_point& lastProgressLog) {
-	// Loading gets a longer silence allowance. In a group every direct link must
-	// stay alive, and heartbeats alone must not hold an incomplete update forever.
-	const bool isLoading = s_RemoteCompleteThrough <= 0;
+	// P1's release ends loading even if a guest never submits tick 1.
+	// The legacy pair protocol has no separate release.
+	const bool isLoading = s_Match ? !s_Match->ReleasedForPlay() : s_RemoteCompleteThrough <= 0;
 	const int limitS = isLoading ? c_WaitTimeoutS : c_SilenceTimeoutS;
 	const auto now = Clock::now();
 	const auto limit = std::chrono::seconds(limitS);
@@ -2292,7 +2295,7 @@ bool NetLockstep::KeepWaiting(Clock::time_point waitStart, Clock::time_point& la
 	                         s_LocalPlayer ? "the host" : std::format("P{}", wait.slot + 1);
 	// Only P1 can choose between cancellation and launch.
 	// A connected guest may have loaded much earlier than the host.
-	const bool awaitingLaunch = s_StartedFromMenus && s_Match && isLoading && !s_Match->ReleasedForPlay();
+	const bool awaitingLaunch = s_StartedFromMenus && s_Match && isLoading;
 	if (awaitingLaunch && !s_LocalPlayer) {
 		const char* forced = std::getenv("CCCP_UI_SCRIPT") ? std::getenv("CCCP_NET_TEST_START_TIMEOUT_S") : nullptr;
 		if (now - waitStart >= std::chrono::seconds(forced ? std::max(1, std::atoi(forced)) : c_WaitTimeoutS)) {

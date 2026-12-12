@@ -146,6 +146,7 @@ struct NetLinks::State {
 	std::array<std::optional<NetLobbyServer::Reply>, 4> offers;
 	std::array<std::optional<Peer>, 4> peers;
 	size_t next = 0;
+	int nextRecovery = 0;
 	std::array<std::array<Traffic, 3>, 4> traffic{};
 	double credit = c_Burst;
 	Clock::time_point refilled = Clock::now();
@@ -169,7 +170,10 @@ struct NetLinks::State {
 	bool Write(Peer& peer, Route path, const sockaddr_in& endpoint, std::string_view wire, bool bulk = false) {
 		const auto now = Clock::now();
 		credit = std::min(c_Burst, credit + c_UploadPerSecond * std::chrono::duration<double>(now - std::exchange(refilled, now)).count());
-		if (wire.size() > c_MaxDatagramSize || credit < wire.size() + (bulk ? c_InteractiveReserve : 0) ||
+		// A smaller direct packet must not spend credit while a relayed
+		// recovery piece waits for its header to fit. Charge actual bytes below.
+		const size_t required = bulk ? c_InteractiveReserve + c_MaxDatagramSize : wire.size();
+		if (wire.size() > c_MaxDatagramSize || credit < required ||
 		    !(sender ? sender(socket, endpoint, wire) : SendNow(socket, endpoint, wire))) {
 			return false;
 		}
@@ -341,6 +345,11 @@ struct NetLinks::State {
 		} while (++index < count);
 		if (message) {
 			message->nextPiece = 0;
+			if (bulk) {
+				// Advance only on a successful send. Flush can run several
+				// times before the shared budget refills by one piece.
+				nextRecovery = (slot + 1) % 4;
+			}
 		}
 		// A retransmission may be discarded as a duplicate, including its piggybacked ack.
 		if (!sequence || (sequence > stream.sent && stream.oweAck == path)) {
@@ -1030,7 +1039,10 @@ void NetLinks::Flush() {
 	}
 	// Drain interactive traffic across every peer before starting any bulk transfer.
 	for (uint8_t channel = 0; channel < c_Channels; ++channel) {
-		for (int slot = 0; slot < 4; ++slot) {
+		const bool recovery = channel == static_cast<uint8_t>(Channel::Recovery);
+		const int start = recovery ? m_State->nextRecovery : 0;
+		for (int offset = 0; offset < 4; ++offset) {
+			const int slot = (start + offset) % 4;
 			Peer* peer = m_State->Find(slot);
 			if (!peer) {
 				continue;
@@ -1039,7 +1051,6 @@ void NetLinks::Flush() {
 			// Retry just the first gap. Allow fresh traffic a separate bounded burst per stream.
 			if (!stream.outgoing.empty()) {
 				Outgoing& first = stream.outgoing.front();
-				const bool recovery = channel == static_cast<uint8_t>(Channel::Recovery);
 				// Three recovery streams retrying 1 KiB every 20 ms can drown a
 				// shared uplink. Space retries across gaps too, even when an ACK
 				// exposes another old piece. At 350 ms all three use under 10 KiB/s,

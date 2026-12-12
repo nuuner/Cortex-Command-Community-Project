@@ -1422,6 +1422,24 @@ static bool CheckMeshRoutes() {
 	admission.SetSender([](int, const sockaddr_in&, std::string_view) { return true; });
 	expect("reject echo from previous sender", !echo.empty() && !admission.Accept(1, echo));
 
+	// Both public and LAN addresses answered their original challenges.
+	// Only the selected address disappears, leaving the other directly reachable.
+	NetRoutes dual;
+	dual.direct[0] = {endpoint, true};
+	auto lan = endpoint;
+	lan.sin_port = htons(34568);
+	dual.direct[1] = {lan, true};
+	dual.Sample(Route::Direct, 50, false, start);
+	dual.Choose(start, false);
+	const auto missing = dual.ProbeDue(Route::Direct, start);
+	const auto retry = dual.ProbeDue(Route::Direct, start + 500ms);
+	expect("one miss retains direct endpoint", missing && retry && dual.Direct() && dual.Direct()->sin_port == endpoint.sin_port);
+	const auto alternate = dual.ProbeDue(Route::Direct, start + 1s);
+	expect("two misses switch direct endpoint", alternate && dual.Direct() && dual.Direct()->sin_port == lan.sin_port);
+	expect("new direct measurement", !dual.Echo(Route::Direct, retry, start + 1010ms) &&
+	       dual.Echo(Route::Direct, alternate, start + 1020ms) && dual.Choose(start + 1020ms, false) == Route::Direct &&
+	       dual.RTTMS() == 20 && dual.Direct() && dual.Direct()->sin_port == lan.sin_port);
+
 	NetRoutes congested;
 	congested.direct[0].proven = true;
 	const auto unsent = congested.ProbeDue(Route::Direct, start);
@@ -1892,6 +1910,58 @@ static bool CheckLinks() {
 		packet += bytes;
 		return packet;
 	};
+	// A fast ACK from P2 must not let it consume every refill of the
+	// shared upload budget while P3 and P4 have full recovery windows.
+	{
+		using namespace std::chrono_literals;
+		NetLinks host;
+		NetRecovery snapshots(3);
+		snapshots.Begin(401, 15, 14);
+		expect("three snapshots", snapshots.Request(14, std::make_shared<const std::string>(8 * 1024 * 1024, 's')));
+		std::array<uint32_t, 4> delivered{};
+		for (int slot = 1; slot < 4; ++slot) {
+			expect("snapshot link", host.Bind(slot, a, slot * 11, 42, 3));
+		}
+		// P4's relay header makes its pieces slightly larger than P2's and P3's.
+		const std::string token(16, 'c'), key(16, 'd');
+		const auto relay = NetLobbyServer::RelayHeader(token, key);
+		expect("relayed snapshot", host.SetRelay(3, token, key));
+		host.SetSender([&](int, const sockaddr_in&, std::string_view packet) {
+			if (packet.starts_with(relay)) {
+				packet.remove_prefix(relay.size());
+			}
+			if (packet.size() > NetFragments::c_LinkHeaderBytes && packet[6] == static_cast<char>(Channel::Recovery)) {
+				++delivered.at(static_cast<uint8_t>(packet[5]));
+			}
+			return true;
+		});
+		auto transfer = [&]() {
+			const auto before = delivered;
+			expect("snapshot pump", !snapshots.Pump(host, true));
+			host.Flush();
+			for (int slot = 1; slot < 4; ++slot) {
+				if (delivered[slot] != before[slot]) {
+					const auto ack = wire(slot, slot * 11, 0, 0, 0, "", Channel::Recovery, delivered[slot]);
+					expect("snapshot ACK", host.Accept(slot, slot == 3 ? relay + ack : ack));
+				}
+			}
+		};
+		const auto start = NetLinks::Clock::now();
+		transfer(); // Drain the initial burst before testing sustained progress.
+		for (int round = 0; round < 3; ++round) {
+			const auto before = delivered;
+			// Allow for two full peer bursts if a delayed flush has ample credit.
+			const auto target = host.BytesSent() + 48 * 1024;
+			while (host.BytesSent() < target && NetLinks::Clock::now() - start < 3s) {
+				std::this_thread::sleep_for(1ms);
+				transfer();
+			}
+			expect("all snapshots keep advancing", host.BytesSent() >= target &&
+			       delivered[1] > before[1] && delivered[2] > before[2] && delivered[3] > before[3]);
+		}
+		const double seconds = std::chrono::duration<double>(NetLinks::Clock::now() - start).count();
+		expect("shared snapshot upload cap", host.BytesSent() <= (48 + 256 * seconds) * 1024);
+	}
 	// Bulk retries compete with the other guests for one uplink. An advancing
 	// ack must not trigger an immediate burst of retries for every old piece.
 	{

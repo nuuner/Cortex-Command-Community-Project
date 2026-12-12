@@ -65,6 +65,8 @@ def cases() -> list[list[str]]:
         skirmish(3) + ["--drop", "1", "300", "--updates", "600"],
         skirmish(4) + ["--force-resync", "302", "--fail-rebuild", "2", "--fail-rebuild", "3",
                        "--drop-during-rebuild", "4", "--updates", "600"],
+        ["--players", "2", "--teams", "2", "2", "--activity", "GAScripted", "Wave Defense",
+         "Ketanot Hills", "--mesh-case", "release-drop", "--updates", "300", "--timeout", "45"],
     ]
 
 
@@ -78,7 +80,7 @@ def timing_report(args, directory):
     logs = [(directory / f"LogMultiplayer{name}.txt").read_text(errors="replace") for name in names]
     departures = {int(args[i + 1]) for i, flag in enumerate(args)
                   if flag in ("--drop", "--drop-during-rebuild", "--fail-rebuild")}
-    if "--mesh-case" in args and args[args.index("--mesh-case") + 1] in ("partial-drop", "lone-host", "terminal-drop"):
+    if "--mesh-case" in args and args[args.index("--mesh-case") + 1] in ("partial-drop", "lone-host", "terminal-drop", "release-drop"):
         departures.add(2)
     survivors = set(range(1, players + 1)) - departures
     slots = {f"P{slot}": traffic(log) for slot, log in enumerate(logs, 1)}

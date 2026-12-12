@@ -290,7 +290,7 @@ def main():
     parser.add_argument("--activity", nargs=3, default=["GAScripted", "Duel", "Ketanot Hills"], metavar=("TYPE", "ACTIVITY", "SCENE"), help="the Activity and Scene to play (default: %(default)s)")
     parser.add_argument("--updates", type=int, default=1500, help="how many sim updates to play for (default: %(default)s)")
     parser.add_argument("--players", type=int, choices=range(2, 5), help="number of processes (default: two, using the original pair protocol)")
-    parser.add_argument("--mesh-case", choices=("switch", "partial-drop", "conflict", "terminal-drop", "lone-host"),
+    parser.add_argument("--mesh-case", choices=("switch", "partial-drop", "conflict", "terminal-drop", "release-drop", "lone-host"),
                         help="exercise a mesh fault with an explicit roster")
     parser.add_argument("--drop", nargs=2, type=int, action="append", default=[], metavar=("SLOT", "UPDATE"), help="stop a guest after an update (repeatable), or stop P1 to test host loss")
     parser.add_argument("--teams", type=int, nargs="+", choices=range(1, 5), help="team numbers for P1 through PN (default: one team per player)")
@@ -328,7 +328,7 @@ def main():
     options = parser.parse_args()
     explicit_roster = options.players is not None or options.teams is not None or bool(options.drop)
     if options.mesh_case:
-        minimum = 2 if options.mesh_case in ("terminal-drop", "lone-host") else 3
+        minimum = 2 if options.mesh_case in ("terminal-drop", "release-drop", "lone-host") else 3
         if not options.players or options.players < minimum or options.drop or options.attack:
             parser.error(f"--mesh-case {options.mesh_case} needs at least {minimum} explicit --players and no other drop or attack")
         options.delay = options.delay or 5
@@ -336,9 +336,10 @@ def main():
             options.input_burst = options.input_burst or 120
         if options.mesh_case == "partial-drop":
             options.drop = [(2, 300)]
-        if options.mesh_case == "lone-host":
+        if options.mesh_case in ("lone-host", "release-drop"):
             if options.players != 2 or options.activity[1] != "Wave Defense":
-                parser.error("--mesh-case lone-host needs two players on Wave Defense")
+                parser.error(f"--mesh-case {options.mesh_case} needs two players on Wave Defense")
+        if options.mesh_case == "lone-host":
             options.drop = [(2, 600)]
     options.players = options.players or 2
     options.teams = options.teams or list(range(1, options.players + 1))
@@ -365,6 +366,7 @@ def main():
     group_abort = options.fail_host_verification or len(options.fail_rebuild) >= 2
     conflict = options.mesh_case == "conflict"
     terminal = options.mesh_case == "terminal-drop"
+    release_drop = options.mesh_case == "release-drop"
     if options.desync_slots or options.drop_during_rebuild is not None or options.fail_rebuild or options.fail_correction or options.fail_host_verification:
         if not explicit_roster or not recovery:
             parser.error("group recovery tests require --players and a forced fault")
@@ -463,7 +465,7 @@ def main():
                     net_log["CCCP_NET_TEST_MESH"] = options.mesh_case
                 if options.two_cpus:
                     net_log["CCCP_NET_TEST_TWO_CPUS"] = "1"
-                if recovery or options.attack:
+                if recovery or options.attack or release_drop:
                     net_log["CCCP_NET_TEST_PLAY"] = "1"
                 if options.drop_during_rebuild == slot:
                     net_log["CCCP_NET_TEST_DROP_REBUILD"] = "1"
@@ -491,7 +493,9 @@ def main():
         deadline = time.monotonic() + options.timeout
         timed_out = False
         stopped = set()
-        markers = {2: options.updates} if terminal else drops
+        markers = drops
+        if terminal or release_drop:
+            markers = {2: options.updates if terminal else 0}
         while None in [process.poll() for process in processes]:
             for slot in markers.keys() - stopped:
                 name = names[slot - 1]
@@ -693,7 +697,12 @@ def main():
             assert f"Lockstep repair: 0 {tick} P2 via P3" in group_logs[0]
             assert f"Lockstep repair: 0 {tick} P2" not in group_logs[2]
             print(f"P3 carried P2's final chat at {tick} through removal.")
-        if terminal:
+        if release_drop:
+            assert stopped == {2} and "Lockstep mesh:" in group_logs[1] and "Lockstep dispatch:" not in group_logs[1]
+            assert group_logs[0].count("Lockstep removed: P2 at 1. P2 timed out.") == 1
+            assert f"ran {options.updates} updates, 0 state hashes matched" in group_logs[0]
+            del records[1], names[1]
+        elif terminal:
             assert stopped == {2}
             for slot, log in enumerate(group_logs, 1):
                 if slot != 2:

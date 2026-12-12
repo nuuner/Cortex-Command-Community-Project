@@ -227,6 +227,14 @@ uint64_t NetRoutes::ProbeDue(Route path, Time now) {
 		sample.expiredProbes = std::min(sample.expiredProbes + 1, 2);
 		if (!sample.delivered) {
 			Sample(path, 0, true, now);
+			if (path == Route::Direct && sample.losses >= 2 && direct[0].proven && direct[1].proven) {
+				// Try the other verified address. Discard the old endpoint's
+				// score but allow a slower candidate time to answer.
+				std::swap(direct[0], direct[1]);
+				const int expired = sample.expiredProbes;
+				Forget(path);
+				sample.expiredProbes = expired;
+			}
 		}
 	} else if (now < sample.next && (!m_Choice || !m_Paths[static_cast<size_t>(*m_Choice)].losses || now - sample.sent < 250ms)) {
 		return 0;
