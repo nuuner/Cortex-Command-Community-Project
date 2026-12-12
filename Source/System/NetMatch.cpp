@@ -556,9 +556,18 @@ void NetMatch::ExpectResume(bool rebuilt, int epoch) {
 }
 
 void NetMatch::Resume(uint64_t match, int epoch, const std::map<Tick, Lines>& pending) {
-	if (epoch != m_Epoch) {
+	const bool rebuilt = epoch != m_Epoch;
+	if (rebuilt) {
 		m_Epoch = epoch;
 		m_Links.SetScope(match, epoch);
+		// Reserve control sequence one before the mesh can queue a renewal.
+		// The guest accepts no other message as the first in the new epoch.
+		for (int slot = 1; slot < 4; ++slot) {
+			if (!m_Local && (m_ControlPeers & (1 << slot)) && !m_Links.Send(slot, "resume", Channel::Control)) {
+				m_Error = "Could not queue the rebuild release.";
+				return;
+			}
+		}
 		m_Outgoing = {};
 		m_Hashes = {};
 		m_Finished = 0;
@@ -573,9 +582,10 @@ void NetMatch::Resume(uint64_t match, int epoch, const std::map<Tick, Lines>& pe
 		}
 	}
 	if (!m_Local) {
-		// NetLinks recognizes this first message in the new scope. The numbered
-		// roster release follows it before any guest resumes simulation.
-		Broadcast("resume");
+		// Same-epoch corrections keep the existing control order.
+		if (!rebuilt) {
+			Broadcast("resume");
+		}
 		ReleaseStop();
 	}
 	m_NeedRecovery = m_Recovering = m_Resuming = false;

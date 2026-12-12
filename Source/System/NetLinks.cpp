@@ -200,6 +200,27 @@ struct NetLinks::State {
 		return leg == Route::Relay && Write(peer, path, host->routes.relay, host->routes.relayHeader + Forward(*host, wire));
 	}
 
+	// A local error can affect just one endpoint. A retry sent on a backup
+	// can use the preferred path again, even before new-scope probes return.
+	std::optional<Route> Fallback(const NetRoutes& routes, Route failed, Clock::time_point now) const {
+		if (auto preferred = routes.Preferred(); preferred && preferred != failed) {
+			return preferred;
+		}
+		if (auto backup = routes.Backup(now, true); backup && backup != failed) {
+			return backup;
+		}
+		if (failed != Route::Direct && routes.Direct()) {
+			return Route::Direct;
+		}
+		if (failed != Route::Host && routes.viaHost) {
+			return Route::Host;
+		}
+		if (failed != Route::Relay && !routes.relayHeader.empty()) {
+			return Route::Relay;
+		}
+		return std::nullopt;
+	}
+
 	// Sequence zero carries just a cumulative acknowledgement, also used as an idle heartbeat.
 	bool Transmit(int slot, uint8_t channel, Outgoing* message = nullptr) {
 		const uint32_t sequence = message ? message->sequence : 0;
@@ -266,7 +287,14 @@ struct NetLinks::State {
 			if (wire.size() == c_LinkHeaderBytes) {
 				wire += payload.substr(index * c_LinkPieceBytes, c_LinkPieceBytes);
 			}
-			if (!path || !SendVia(peer, *path, wire, bulk)) {
+			if (path && !SendVia(peer, *path, wire, bulk)) {
+				path = Fallback(peer.routes, *path, now);
+				overlap.reset();
+				if (path && !SendVia(peer, *path, wire, bulk)) {
+					path.reset();
+				}
+			}
+			if (!path) {
 				if (message) {
 					message->nextPiece = index;
 				}
@@ -292,7 +320,7 @@ struct NetLinks::State {
 			message->nextPiece = 0;
 		}
 		// A retransmission may be discarded as a duplicate, including its piggybacked ack.
-		if ((!sequence || sequence > stream.sent) && stream.oweAck == path) {
+		if (!sequence || (sequence > stream.sent && stream.oweAck == path)) {
 			stream.oweAck.reset();
 		}
 		return true;

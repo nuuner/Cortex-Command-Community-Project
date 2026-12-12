@@ -858,6 +858,43 @@ namespace RTE {
 				allPassed = false;
 			}
 		};
+		// Dropping P2 during a rebuild makes the online snapshot due on
+		// the same pump that must release the rebuilt P3 into epoch one.
+		{
+			NetMatch rebuilding(NetLinks(), 7, 0, 42);
+			NetLinks survivor(2);
+			sockaddr_in address{};
+			address.sin_family = AF_INET;
+			address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+			address.sin_port = htons(34560);
+			auto& links = rebuilding.Links();
+			expect("rebuild admission", links.Bind(1, address, 11, 42) && links.Bind(2, address, 22, 42) && survivor.Bind(0, address, 22, 42));
+			uint64_t revision = 0;
+			rebuilding.Mesh().SetRequest([&](Mask, const std::array<uint64_t, 3>&, uint64_t) { return ++revision; });
+			expect("initial pair offers", rebuilding.Mesh().Load(links));
+			rebuilding.m_Agreement = "ready";
+			rebuilding.m_InitialDelay = 3;
+			rebuilding.DropGuest(1, "left the game");
+			rebuilding.m_Boundary = 1;
+			auto& stop = rebuilding.m_Stop;
+			expect("rebuild stop", stop.Report(2, 1, 1) && stop.Arrive(0, 1, 77) && stop.Arrive(2, 1, 77));
+			survivor.ExpectRelease(1);
+			links.SetSender([&](int, const sockaddr_in&, std::string_view wire) {
+				survivor.AcceptFrom(address, wire);
+				return true;
+			});
+			rebuilding.Resume(42, 1, {});
+			rebuilding.Pump();
+			links.Flush();
+			using Channel = NetLinks::Channel;
+			const auto first = survivor.Take(Channel::Control);
+			expect("resume precedes renewal", rebuilding.Error().empty() && !survivor.AwaitingRelease() && first && first->payload == "resume");
+			bool renewed = false;
+			while (auto message = survivor.Take(Channel::Control)) {
+				renewed |= message->payload == "renew 0000000000000002";
+			}
+			expect("renewal delivered after resume", renewed);
+		}
 		NetMatch coordinator(NetLinks(), 15, 0, 42);
 		coordinator.m_Compared[3] = 1;
 		expect("first gap", coordinator.RepairControl(3, "gap", 1, 1, {}));
@@ -1502,6 +1539,31 @@ static bool CheckMeshLinks() {
 		std::this_thread::sleep_for(std::chrono::milliseconds(25));
 		host.Flush();
 		expect("release via alternate", loads.size() == 2 && loads[1] == header + loads[0]);
+
+		bool directOK = false, relayOK = false;
+		host.SetSender([&](int, const sockaddr_in& endpoint, std::string_view wire) {
+			if (wire.ends_with("load")) {
+				loads.emplace_back(wire);
+			}
+			return endpoint.sin_port == server.sin_port ? relayOK : directOK;
+		});
+		loads.clear();
+		host.SetScope(93, 0);
+		expect("queue local failure", host.Send(1, "load", Channel::Control));
+		host.Flush();
+		relayOK = true;
+		host.Flush();
+		expect("local failure preserves unsent sequence", loads.size() == 4 && loads[0] == loads[2] &&
+		       loads[1] == header + loads[0] && loads[3] == loads[1]);
+		loads.clear();
+		directOK = true;
+		relayOK = false;
+		host.SetScope(94, 0);
+		expect("queue failed relay retry", host.Send(1, "load", Channel::Control));
+		host.Flush();
+		std::this_thread::sleep_for(std::chrono::milliseconds(25));
+		host.Flush();
+		expect("failed relay retry returns to direct", loads.size() == 3 && loads[1] == header + loads[0] && loads[2] == loads[0]);
 	}
 	// Prove two paths, drop the direct send and acknowledge the retry over
 	// the service. Neither the retry nor its ACK can be an RTT observation.
