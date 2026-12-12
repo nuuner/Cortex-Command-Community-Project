@@ -11,6 +11,7 @@
 #include "LuaMan.h"
 #include "MovableMan.h"
 #include "NetFragments.h"
+#include "NetLinks.h"
 #include "NetLobby.h"
 #include "NetLobbyServer.h"
 #include "NetLockstep.h"
@@ -250,6 +251,30 @@ void Fuzzing::BeginSimUpdate() {
 
 int Fuzzing::RunOne(std::string_view target, const uint8_t* data, size_t size) {
 	std::string text(reinterpret_cast<const char*>(data), size);
+	if (target == "lobby-host" || target == "lobby-joiner" || target == "lobby-announce" || target == "lockstep-message") {
+		// Exercise the link decoder on these corpora too. Use CheckLinks' P2 session and
+		// scope to replay binary fragments, while still passing legacy inputs through.
+		const bool guest = target == "lobby-joiner";
+		static NetLinks links(guest ? 1 : 0);
+		static unsigned inputs = 0;
+		const int remote = guest ? 0 : 1;
+		if (inputs++ % 64 == 0) {
+			links.Unbind(remote);
+			links.Bind(remote, FuzzSender(), 11, 42, 3);
+		}
+		if (links.Accept(remote, text)) {
+			while (auto message = links.Take()) {
+				if (target == "lockstep-message") {
+					NetLockstep::FuzzDatagram(message->payload);
+				} else if (guest) {
+					NetLobby::HandleJoinerSide(message->payload);
+				} else if (target == "lobby-host") {
+					NetLobby::HandleHostSide(message->payload, FuzzSender());
+				}
+			}
+			return 0;
+		}
+	}
 	if (target == "lobby-announce") {
 		NetLobby::HandleAnnouncement(text, FuzzSender());
 	} else if (target == "lobby-host") {

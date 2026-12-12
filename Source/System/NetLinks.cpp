@@ -1,0 +1,324 @@
+#include "NetLinks.h"
+#include "NetFragments.h"
+
+#include <array>
+#include <deque>
+#include <map>
+
+#include "NetSocket.h"
+
+using namespace RTE;
+
+namespace {
+	using namespace NetFragments;
+	using Clock = NetLinks::Clock;
+	constexpr size_t c_Channels = 3;
+	constexpr std::string_view c_Magic = "CCL2";
+	constexpr std::chrono::milliseconds c_Retry(20);
+	constexpr std::chrono::milliseconds c_Heartbeat(500);
+
+	struct Outgoing {
+		uint32_t sequence;
+		std::string payload;
+		Clock::time_point sent{};
+	};
+
+	struct Incoming {
+		std::array<std::string, c_MaxPieces> pieces;
+		uint8_t count = 0;
+		uint8_t received = 0;
+	};
+
+	struct Stream {
+		std::deque<Outgoing> outgoing;
+		uint32_t queued = 0;
+		uint32_t sent = 0;
+		std::map<uint32_t, Incoming> incoming;
+		uint32_t contiguous = 0; //!< Fully received through here, even if not yet taken.
+		uint32_t taken = 0; //!< The receive window advances only when the application drains it.
+		bool oweAck = false;
+	};
+
+	struct Peer {
+		sockaddr_in endpoint{};
+		uint64_t session = 0;
+		uint64_t match = 0;
+		uint32_t epoch = 0;
+		Clock::time_point heard = Clock::now();
+		Clock::time_point heartbeat = heard;
+		std::array<Stream, c_Channels> streams;
+	};
+
+	// Fixed big-endian fields. No cast from wire bytes to an aligned or padded host struct.
+	static_assert(c_LinkHeaderBytes == c_Magic.size() + 5 + 2 * sizeof(uint64_t) + 3 * sizeof(uint32_t));
+
+	template <typename T> void Append(std::string& wire, T number) {
+		for (size_t i = sizeof(T); i > 0; --i) {
+			wire.push_back(static_cast<char>(number >> (8 * (i - 1))));
+		}
+	}
+
+	template <typename T> T Read(std::string_view& wire) {
+		T number = 0;
+		for (size_t i = 0; i < sizeof(T); ++i) {
+			number = (number << 8) | static_cast<uint8_t>(wire[i]);
+		}
+		wire.remove_prefix(sizeof(T));
+		return number;
+	}
+
+	bool SameEndpoint(const sockaddr_in& a, const sockaddr_in& b) {
+		return a.sin_family == b.sin_family && a.sin_addr.s_addr == b.sin_addr.s_addr && a.sin_port == b.sin_port;
+	}
+} // namespace
+
+struct NetLinks::State {
+	int local;
+	int socket;
+	std::array<std::optional<Peer>, 4> peers;
+	size_t next = 0;
+
+	State(int localSlot, int ownedSocket): local(localSlot), socket(ownedSocket) {}
+	~State() { NetSocket::Close(socket); }
+
+	Peer* Find(int slot) {
+		return slot >= 0 && slot < 4 && peers[slot] ? &*peers[slot] : nullptr;
+	}
+
+	// Sequence zero carries just a cumulative acknowledgement, also used as an idle heartbeat.
+	void Transmit(int slot, uint8_t channel, uint32_t sequence, std::string_view payload) {
+		Peer& peer = *peers[slot];
+		Stream& stream = peer.streams[channel];
+		const uint8_t count = static_cast<uint8_t>((payload.size() + c_LinkPieceBytes - 1) / c_LinkPieceBytes);
+		uint8_t index = 0;
+		do {
+			std::string wire(c_Magic);
+			wire.reserve(c_LinkHeaderBytes + c_LinkPieceBytes);
+			Append<uint8_t>(wire, local);
+			Append<uint8_t>(wire, slot);
+			Append(wire, channel);
+			Append(wire, index);
+			Append(wire, count);
+			Append(wire, peer.session);
+			Append(wire, peer.match);
+			Append(wire, peer.epoch);
+			Append(wire, sequence);
+			Append(wire, stream.contiguous);
+			wire += payload.substr(index * c_LinkPieceBytes, c_LinkPieceBytes);
+			sendto(socket, wire.data(), static_cast<int>(wire.size()), 0, reinterpret_cast<const sockaddr*>(&peer.endpoint), sizeof(peer.endpoint));
+		} while (++index < count);
+		// A retransmission may be discarded as a duplicate, including its piggybacked ack.
+		if (!sequence || sequence > stream.sent) {
+			stream.oweAck = false;
+		}
+	}
+};
+
+NetLinks::NetLinks(int localSlot, int ownedSocket): m_State(std::make_unique<State>(localSlot, ownedSocket)) {}
+NetLinks::~NetLinks() = default;
+NetLinks::NetLinks(NetLinks&&) noexcept = default;
+NetLinks& NetLinks::operator=(NetLinks&&) noexcept = default;
+
+bool NetLinks::Bind(int slot, const sockaddr_in& endpoint, uint64_t session, uint64_t match, uint32_t epoch) {
+	const int local = m_State->local;
+	if (slot < 0 || slot >= 4 || local < 0 || local >= 4 || (slot == 0) == (local == 0) || !session || endpoint.sin_family != AF_INET || !endpoint.sin_port) {
+		return false;
+	}
+	for (int i = 0; i < 4; ++i) {
+		if (i != slot && m_State->peers[i] && m_State->peers[i]->session == session) {
+			return false;
+		}
+	}
+	auto& peer = m_State->peers[slot];
+	if (!peer || peer->session != session || peer->match != match || peer->epoch != epoch) {
+		peer.emplace();
+		peer->session = session;
+		peer->match = match;
+		peer->epoch = epoch;
+	}
+	peer->endpoint = endpoint;
+	return true;
+}
+
+void NetLinks::Unbind(int slot) {
+	if (m_State->Find(slot)) {
+		m_State->peers[slot].reset();
+	}
+}
+
+void NetLinks::SetScope(uint64_t match, uint32_t epoch) {
+	for (auto& peer: m_State->peers) {
+		if (peer && (peer->match != match || peer->epoch != epoch)) {
+			peer->match = match;
+			peer->epoch = epoch;
+			peer->streams = {};
+		}
+	}
+}
+
+NetLinks::Clock::time_point NetLinks::LastHeard(int slot) const {
+	const Peer* peer = m_State->Find(slot);
+	return peer ? peer->heard : Clock::time_point{};
+}
+
+bool NetLinks::Send(int slot, std::string_view payload, Channel channel) {
+	Peer* peer = m_State->Find(slot);
+	if (!peer || payload.empty() || payload.size() > c_MaxPieces * c_LinkPieceBytes || static_cast<size_t>(channel) >= c_Channels) {
+		return false;
+	}
+	Stream& stream = peer->streams[static_cast<size_t>(channel)];
+	if (stream.outgoing.size() >= c_Window || stream.queued == UINT32_MAX) {
+		return false;
+	}
+	stream.outgoing.push_back({++stream.queued, std::string(payload)});
+	return true;
+}
+
+bool NetLinks::Accept(int slot, std::string_view wire) {
+	Peer* peer = m_State->Find(slot);
+	if (!peer || wire.size() < c_LinkHeaderBytes || wire.size() > c_MaxDatagramSize - c_RelayHeaderBytes || !wire.starts_with(c_Magic)) {
+		return false;
+	}
+	wire.remove_prefix(c_Magic.size());
+	const auto sender = Read<uint8_t>(wire);
+	const auto target = Read<uint8_t>(wire);
+	const auto channel = Read<uint8_t>(wire);
+	const auto index = Read<uint8_t>(wire);
+	const auto count = Read<uint8_t>(wire);
+	if (sender != slot || target != m_State->local || channel >= c_Channels || Read<uint64_t>(wire) != peer->session || Read<uint64_t>(wire) != peer->match || Read<uint32_t>(wire) != peer->epoch) {
+		return false;
+	}
+	const auto sequence = Read<uint32_t>(wire);
+	const auto ack = Read<uint32_t>(wire);
+	Stream& stream = peer->streams[channel];
+	if (ack > stream.sent) {
+		return false;
+	}
+	if (sequence == 0) {
+		if (index || count || !wire.empty()) {
+			return false;
+		}
+	} else {
+		if (count > c_MaxPieces || index >= count || wire.empty() || (index + 1 < count && wire.size() != c_LinkPieceBytes)) {
+			return false;
+		}
+		if (sequence <= stream.contiguous) {
+			stream.oweAck = true; // The original acknowledgement may have been lost.
+			return false;
+		}
+		if (sequence - stream.taken > c_Window) {
+			return false;
+		}
+		Incoming& incoming = stream.incoming[sequence];
+		if ((incoming.count && incoming.count != count) || !incoming.pieces[index].empty()) {
+			return false;
+		}
+		incoming.count = count;
+		incoming.pieces[index] = wire;
+		++incoming.received;
+		while (stream.contiguous < UINT32_MAX) {
+			auto next = stream.incoming.find(stream.contiguous + 1);
+			if (next == stream.incoming.end() || next->second.received != next->second.count) {
+				break;
+			}
+			++stream.contiguous;
+			stream.oweAck = true;
+		}
+	}
+	while (!stream.outgoing.empty() && stream.outgoing.front().sequence <= ack) {
+		stream.outgoing.pop_front();
+	}
+	peer->heard = Clock::now();
+	return true;
+}
+
+std::optional<NetLinks::Packet> NetLinks::Take() { return TakeNext(std::nullopt); }
+std::optional<NetLinks::Packet> NetLinks::Take(Channel channel) { return TakeNext(channel); }
+
+std::optional<NetLinks::Packet> NetLinks::TakeNext(std::optional<Channel> channel) {
+	// Rotate across peers and channels even if a single stream is continuously full.
+	const size_t streams = m_State->peers.size() * c_Channels;
+	for (size_t i = 0; i < streams; ++i) {
+		const size_t index = m_State->next;
+		m_State->next = (index + 1) % streams;
+		const int slot = static_cast<int>(index % 4);
+		Peer* peer = m_State->Find(slot);
+		if (!peer || (channel && static_cast<size_t>(*channel) != index / 4)) {
+			continue;
+		}
+		Stream& stream = peer->streams[index / 4];
+		if (stream.taken < stream.contiguous) {
+			auto message = stream.incoming.extract(++stream.taken);
+			Packet result{slot, {}};
+			for (size_t j = 0; j < message.mapped().count; ++j) {
+				result.payload += message.mapped().pieces[j];
+			}
+			return result;
+		}
+	}
+	return std::nullopt;
+}
+
+void NetLinks::Pump() {
+	if (m_State->socket < 0) {
+		return;
+	}
+	// A byte beyond the limit distinguishes a truncated datagram from an exact fit.
+	char buffer[c_MaxDatagramSize + 1];
+	for (size_t i = 0; i < 256; ++i) {
+		sockaddr_in source{};
+		socklen_t size = sizeof(source);
+		const int bytes = NetSocket::ReceiveNow(m_State->socket, buffer, sizeof(buffer), reinterpret_cast<sockaddr*>(&source), &size);
+		if (bytes < 0) {
+			if (NetSocket::WasRefused()) {
+				continue;
+			}
+			break;
+		}
+		for (int slot = 0; slot < 4; ++slot) {
+			Peer* peer = m_State->Find(slot);
+			if (peer && SameEndpoint(source, peer->endpoint) && Accept(slot, {buffer, static_cast<size_t>(bytes)})) {
+				break;
+			}
+		}
+	}
+	const auto now = Clock::now();
+	for (int slot = 0; slot < 4; ++slot) {
+		Peer* peer = m_State->Find(slot);
+		if (!peer) {
+			continue;
+		}
+		for (uint8_t channel = 0; channel < c_Channels; ++channel) {
+			Stream& stream = peer->streams[channel];
+			// Retry just the first gap. Allow fresh traffic a separate bounded burst per stream.
+			if (!stream.outgoing.empty()) {
+				Outgoing& first = stream.outgoing.front();
+				if (first.sequence <= stream.sent && now - first.sent >= c_Retry) {
+					m_State->Transmit(slot, channel, first.sequence, first.payload);
+					first.sent = now;
+				}
+			}
+			size_t budget = c_MaxPieces;
+			for (Outgoing& message: stream.outgoing) {
+				if (message.sequence <= stream.sent) {
+					continue;
+				}
+				const size_t pieces = (message.payload.size() + c_LinkPieceBytes - 1) / c_LinkPieceBytes;
+				if (pieces > budget) {
+					break;
+				}
+				budget -= pieces;
+				m_State->Transmit(slot, channel, message.sequence, message.payload);
+				stream.sent = message.sequence;
+				message.sent = now;
+			}
+			const bool heartbeat = channel == static_cast<uint8_t>(Channel::Control) && now - peer->heartbeat >= c_Heartbeat;
+			if (stream.oweAck || heartbeat) {
+				m_State->Transmit(slot, channel, 0, {});
+				if (heartbeat) {
+					peer->heartbeat = now;
+				}
+			}
+		}
+	}
+}

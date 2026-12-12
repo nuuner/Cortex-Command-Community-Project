@@ -18,6 +18,9 @@ namespace RTE {
 		constexpr size_t c_MaxDatagramSize = 1200; //!< The longest UDP payload the game sends, in bytes.
 		constexpr size_t c_MaxPieces = 16; //!< The most pieces a message is taken in. 16 x 1,150 covers the 9 KB a message gets to.
 		constexpr size_t c_PieceBytes = 1150; //!< How much of the message a piece carries. The rest of the datagram is the piece's header, which is 19 bytes at most.
+		constexpr size_t c_RelayHeaderBytes = 44; //!< CCO2 data, token and key, each newline-terminated.
+		constexpr size_t c_LinkHeaderBytes = 37; //!< See NetLinks for the fixed-width fields.
+		constexpr size_t c_LinkPieceBytes = c_MaxDatagramSize - c_RelayHeaderBytes - c_LinkHeaderBytes;
 		constexpr std::string_view c_PieceMark = "F ";
 
 		/// The id for the next message sent from this process, over every sender. A receiver drops pieces whose id is not newer than the last it delivered, so whatever shares a socket has to share one counter.

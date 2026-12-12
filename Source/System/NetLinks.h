@@ -1,0 +1,54 @@
+#pragma once
+
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+
+struct sockaddr_in;
+
+namespace RTE {
+
+	/// Ordered delivery between the host and each guest. One owner pumps an unconnected UDP socket.
+	class NetLinks {
+	public:
+		using Clock = std::chrono::steady_clock;
+		enum class Channel : uint8_t { Input, Control, Recovery };
+		static constexpr size_t c_Window = 64; //!< Per peer, direction and channel.
+
+		struct Packet {
+			int slot;
+			std::string payload;
+		};
+
+		/// Takes ownership of a NetSocket::OpenUDP socket. Without one, only queues and the decoder operate.
+		explicit NetLinks(int localSlot = 0, int ownedSocket = -1);
+		~NetLinks();
+		NetLinks(NetLinks&&) noexcept;
+		NetLinks& operator=(NetLinks&&) noexcept;
+
+		/// Session is the guest's nonzero identifier on both ends. Match zero denotes the lobby.
+		bool Bind(int slot, const sockaddr_in& endpoint, uint64_t session, uint64_t match = 0, uint32_t epoch = 0);
+		void Unbind(int slot);
+		/// A change discards pending messages and resets sequence numbers on every affected link.
+		void SetScope(uint64_t match, uint32_t epoch);
+		Clock::time_point LastHeard(int slot) const;
+
+		/// False for an invalid message or full send window. Pump sends queued traffic and retries gaps.
+		bool Send(int slot, std::string_view payload) { return Send(slot, payload, Channel::Input); }
+		bool Send(int slot, std::string_view payload, Channel channel);
+		void Pump();
+		/// Decode one datagram after endpoint lookup. Only Take yields complete, ordered messages.
+		bool Accept(int slot, std::string_view wire);
+		std::optional<Packet> Take();
+		std::optional<Packet> Take(Channel channel);
+
+	private:
+		struct State;
+		std::unique_ptr<State> m_State;
+		std::optional<Packet> TakeNext(std::optional<Channel> channel);
+	};
+} // namespace RTE

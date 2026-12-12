@@ -7,6 +7,7 @@
 #include "InputRecorder.h"
 #include "InputScheme.h"
 #include "NetFragments.h"
+#include "NetLinks.h"
 #include "UInputMan.h"
 #include "LuaMan.h"
 #include "MovableObject.h"
@@ -35,6 +36,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace RTE;
@@ -523,6 +525,171 @@ static bool CheckRoster() {
 	return allPassed;
 }
 
+static bool CheckLinks() {
+	bool allPassed = true;
+	auto expect = [&allPassed](std::string_view name, bool passed) {
+		if (!passed) {
+			std::cerr << "Security check failed: network links " << name << std::endl;
+			allPassed = false;
+		}
+	};
+	using Channel = NetLinks::Channel;
+	sockaddr_in a{};
+	a.sin_family = AF_INET;
+	a.sin_port = htons(34567);
+	a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	sockaddr_in other = a;
+	other.sin_port = htons(34568);
+	NetLinks links;
+	expect("bind", links.Bind(1, a, 11, 42, 3) && links.Bind(2, other, 22, 42, 3));
+	expect("identity", !links.Bind(0, a, 11) && !links.Bind(3, a, 22) && !links.Bind(4, a, 33) && !links.Bind(3, a, 0));
+
+	// An independent wire fixture. Sequence zero with no pieces is an acknowledgement.
+	auto wire = [](int sender, uint64_t session, uint32_t seq, int index, int count, std::string_view bytes, Channel channel = Channel::Input, uint32_t ack = 0) {
+		std::string packet = "CCL2";
+		auto put = [&](uint64_t number, int width) {
+			while (width > 0) {
+				packet += static_cast<char>(number >> (8 * --width));
+			}
+		};
+		put(sender, 1);
+		put(0, 1);
+		put(static_cast<uint8_t>(channel), 1);
+		put(index, 1);
+		put(count, 1);
+		put(session, 8);
+		put(42, 8);
+		put(3, 4);
+		put(seq, 4);
+		put(ack, 4);
+		packet += bytes;
+		return packet;
+	};
+	const std::string first(1119, 'a');
+	const std::string original = first + "end";
+	const auto a0 = wire(1, 11, 1, 0, 2, first);
+	const auto a1 = wire(1, 11, 1, 1, 2, "end");
+	const auto b = wire(2, 22, 1, 0, 1, "b");
+	const auto stale = wire(1, 10, 2, 0, 1, "late");
+	expect("half", links.Accept(1, a0) && !links.Take());
+	expect("other", links.Accept(2, b) && links.Take()->slot == 2);
+	expect("complete", links.Accept(1, a1) && links.Take()->payload == original);
+	expect("old session", !links.Accept(1, stale));
+	expect("duplicate", !links.Accept(1, a1) && !links.Accept(2, b) && !links.Take());
+	expect("later sequence", links.Accept(1, wire(1, 11, 3, 0, 1, "third")) && !links.Take());
+	const auto tail = wire(1, 11, 2, 1, 2, "tail");
+	expect("reverse order", links.Accept(1, tail) && !links.Accept(1, tail) && !links.Take());
+	expect("bad count", !links.Accept(1, wire(1, 11, 2, 0, 3, first)) && !links.Accept(1, wire(1, 11, 2, 0, 17, first)));
+	expect("independent control", links.Accept(1, wire(1, 11, 1, 0, 1, "ctrl", Channel::Control)) && links.Take(Channel::Control).value_or(NetLinks::Packet{}).payload == "ctrl");
+	expect("independent recovery", links.Accept(1, wire(1, 11, 1, 0, 1, "fix", Channel::Recovery)) && links.Take().value_or(NetLinks::Packet{}).payload == "fix");
+	expect("oversize", !links.Accept(1, a0 + std::string(45, 'x')) && !links.Accept(1, wire(1, 11, 2, 0, 2, first + "x")));
+	expect("window", !links.Accept(1, wire(1, 11, UINT32_MAX, 0, 1, "overflow")));
+	const auto head = wire(1, 11, 2, 0, 2, first);
+	for (int offset: {0, 4, 5, 6, 7, 8, 9, 17, 25, 33}) {
+		auto invalid = head;
+		invalid[offset] = static_cast<char>(255);
+		expect("invalid header", !links.Accept(1, invalid));
+	}
+	expect("gap closed", links.Accept(1, head));
+	auto gap = links.Take();
+	auto later = links.Take();
+	expect("ordered", gap && later && gap->payload == first + "tail" && later->payload == "third" && !links.Take());
+	for (size_t i = 1; i <= NetLinks::c_Window; ++i) {
+		expect("fill receive window", links.Accept(1, wire(1, 11, 3 + i, 0, 1, "full")));
+	}
+	const auto overflow = wire(1, 11, 4 + NetLinks::c_Window, 0, 1, "overflow");
+	expect("bounded receive window", !links.Accept(1, overflow) && links.Take() && links.Accept(1, overflow));
+	for (size_t i = 0; i < NetLinks::c_Window; ++i) {
+		expect("drain window", links.Take().has_value());
+	}
+	expect("replacement", links.Accept(2, wire(2, 22, 2, 0, 1, "old")) && links.Bind(2, other, 23, 42, 3) && !links.Take() && !links.Accept(2, b));
+	links.SetScope(42, 4);
+	expect("old epoch", !links.Accept(1, a0) && !links.Take());
+	expect("maximum message", links.Send(1, std::string(16 * 1119, 'a')) && !links.Send(1, std::string(16 * 1119 + 1, 'a')));
+	for (size_t i = 1; i < NetLinks::c_Window; ++i) {
+		expect("fill window", links.Send(1, "input"));
+	}
+	expect("backpressure", !links.Send(1, "overflow") && links.Send(2, "other") && links.Send(1, "control", Channel::Control));
+	links.Unbind(1);
+	expect("removed", !links.Send(1, "gone") && !links.Accept(1, a0));
+
+	// Use a real host socket and two loopback guests. Hold back the first message and lose
+	// the first acknowledgement to check that neither gap retires an outstanding sequence.
+	auto openLocal = [](sockaddr_in& address) {
+		address = {};
+		address.sin_family = AF_INET;
+		address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		int fd = NetSocket::OpenUDP();
+		socklen_t size = sizeof(address);
+		if (fd >= 0 && (bind(fd, reinterpret_cast<sockaddr*>(&address), size) || getsockname(fd, reinterpret_cast<sockaddr*>(&address), &size))) {
+			NetSocket::Close(fd);
+		}
+		return fd;
+	};
+	sockaddr_in hostAddress{};
+	const int hostFD = openLocal(hostAddress);
+	const int aFD = openLocal(a);
+	const int bFD = openLocal(other);
+	NetLinks host(0, hostFD), guest(1, aFD), second(2, bFD);
+	expect("loopback sockets", hostFD >= 0 && aFD >= 0 && bFD >= 0);
+	if (!allPassed) {
+		return false;
+	}
+	expect("loopback bind", host.Bind(1, a, 11, 42, 3) && host.Bind(2, other, 22, 42, 3) && guest.Bind(0, hostAddress, 11, 42, 3) && second.Bind(0, hostAddress, 22, 42, 3));
+	auto read = [](int fd) {
+		char buffer[1201];
+		const int size = NetSocket::WaitToReceive(fd, 200) ? NetSocket::ReceiveNow(fd, buffer, sizeof(buffer)) : -1;
+		return size > 0 ? std::string(buffer, size) : std::string();
+	};
+	const auto before = host.LastHeard(1);
+	sendto(bFD, a0.data(), static_cast<int>(a0.size()), 0, reinterpret_cast<sockaddr*>(&hostAddress), sizeof(hostAddress));
+	host.Pump();
+	expect("wrong endpoint", host.LastHeard(1) == before && !host.Take());
+	expect("queue peers", host.Send(1, original) && host.Send(1, "second") && host.Send(2, "other"));
+	host.Pump();
+	const auto lost = read(aFD);
+	expect("wire size", lost.size() + 44 == 1200);
+	expect("gap", guest.Accept(0, read(aFD)) && guest.Accept(0, read(aFD)) && !guest.Take());
+	second.Pump();
+	auto otherPacket = second.Take();
+	expect("same pump", otherPacket && otherPacket->slot == 0 && otherPacket->payload == "other");
+	expect("no premature ack", !host.Accept(1, wire(1, 11, 0, 0, 0, "", Channel::Input, 3)));
+	std::this_thread::sleep_for(std::chrono::milliseconds(25));
+	host.Pump();
+	expect("retry gap", read(aFD) == lost && guest.Accept(0, lost) && !guest.Accept(0, read(aFD)));
+	NetLinks moved(std::move(guest));
+	auto one = moved.Take();
+	auto two = moved.Take();
+	expect("handoff", one && two && one->payload == original && two->payload == "second" && !moved.Take());
+	moved.Pump();
+	const auto ack = wire(1, 11, 0, 0, 0, "", Channel::Input, 2);
+	expect("contiguous ack", read(hostFD) == ack);
+	std::this_thread::sleep_for(std::chrono::milliseconds(25));
+	host.Pump();
+	moved.Pump();
+	expect("lost ack", read(hostFD) == ack && !moved.Take() && host.Accept(1, ack));
+	for (size_t i = 0; i < NetLinks::c_Window; ++i) {
+		expect("ack frees window", host.Send(1, "new"));
+	}
+
+	// If a retry coincides with an acknowledgement for the reverse stream, the receiver
+	// may discard the entire duplicate. The acknowledgement must still arrive on its own.
+	host.SetScope(42, 4);
+	moved.SetScope(42, 4);
+	expect("simultaneous queues", host.Send(1, "out") && moved.Send(0, "back"));
+	host.Pump();
+	const auto out = read(aFD);
+	moved.Pump();
+	const auto back = read(hostFD);
+	expect("simultaneous arrival", moved.Accept(0, out) && host.Accept(1, back));
+	std::this_thread::sleep_for(std::chrono::milliseconds(25));
+	host.Pump();
+	const auto retry = read(aFD);
+	const auto separateAck = read(aFD);
+	expect("ack survives simultaneous retry", !moved.Accept(0, retry) && moved.Accept(0, separateAck));
+	return allPassed;
+}
+
 bool SecurityCheck::CheckLockDown() {
 	bool allPassed = true;
 	auto expect = [&allPassed](std::string_view name, bool passed) {
@@ -831,9 +998,10 @@ bool SecurityCheck::Run() {
 	bool literalParserPassed = CheckLiteralParser();
 	bool networkRulesPassed = CheckNetworkRules();
 	bool rosterPassed = CheckRoster();
+	bool linksPassed = CheckLinks();
 	bool lockDownPassed = CheckLockDown();
 	bool settingsNamesPassed = CheckSettingsNames(); // Last, since it changes the settings in memory.
-	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && fragmentsPassed && lobbyServerPassed && inputLinesPassed && literalParserPassed && networkRulesPassed && rosterPassed && lockDownPassed && settingsNamesPassed;
+	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && fragmentsPassed && lobbyServerPassed && inputLinesPassed && literalParserPassed && networkRulesPassed && rosterPassed && linksPassed && lockDownPassed && settingsNamesPassed;
 	if (allPassed) {
 		std::cerr << "Security check passed." << std::endl;
 	}
