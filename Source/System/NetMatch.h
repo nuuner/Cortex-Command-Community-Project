@@ -76,6 +76,7 @@ namespace RTE {
 		long long SplitMessages() const { return m_SplitMessages; }
 
 	private:
+		friend bool CheckMatchRepair();
 		using Channel = NetLinks::Channel;
 		NetLinks m_Links;
 		uint64_t m_InitialBytes = m_Links.BytesSent();
@@ -124,14 +125,21 @@ namespace RTE {
 		std::array<uint64_t, 4> m_States{};
 		Tick m_Minimum = 1;
 
-		// At most one unresolved record per requester. A donor replies through P1.
+		// Each requester waits on one gap at a time. An original can arrive
+		// on another path before an earlier donor has answered P1.
 		struct Gap {
 			Tick tick = 0;
 			int origin = -1;
 			int donor = -1;
 		};
 		std::array<Gap, 4> m_Gaps{};
-		std::array<Gap, 4> m_Requests{};
+		struct Request {
+			Tick tick;
+			int origin, requester, donor;
+			auto operator<=>(const Request&) const = default;
+		};
+		// Scoped to this revision and the retained tick window.
+		std::set<Request> m_Requests;
 		NetLinks::Clock::time_point m_GapSince{};
 		Tick m_GapTick = 0;
 		Mask m_Divergent = 0;

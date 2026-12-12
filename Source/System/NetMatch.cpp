@@ -440,19 +440,24 @@ bool NetMatch::RepairControl(int slot, std::string_view kind, Tick tick, int ori
 		if (m_Stop.Survivors() ? !m_Frames.Applied(tick) : origin != m_Local) {
 			return false;
 		}
-		m_Requests[requester] = {tick, origin};
+		m_Requests.insert({tick, origin, requester, m_Local});
 		return true;
 	}
 	if (kind != (m_Local ? "repair" : "copy")) {
 		return false;
 	}
+	const Request reply{tick, origin, requester, slot};
 	const auto& gap = m_Gaps[requester];
-	if (data.empty() || (!known && (gap.tick != tick || gap.origin != origin || (!m_Local && slot != gap.donor)))) {
+	const bool requested = m_Local ? gap.tick == tick && gap.origin == origin : m_Requests.contains(reply);
+	if (data.empty() || (!known && !requested)) {
 		return false;
 	}
 	Tick accepted;
 	if (!m_Frames.Accept({origin, std::string(data)}, &accepted) || accepted != tick) {
 		return false;
+	}
+	if (!m_Local) {
+		m_Requests.erase(reply);
 	}
 	if (!known) {
 		if (m_Log) {
@@ -488,17 +493,23 @@ void NetMatch::Repair() {
 			}
 		}
 	}
-	for (int slot = 0; slot < 4; ++slot) {
-		if (m_Local) {
-			// A live origin may still be sampling. Answer only once it owns
-			// the immutable record, never with a speculative empty completion.
-			auto& request = m_Requests[slot];
-			if (request.tick && m_Outgoing[0].size() < c_Window && m_Frames.Has(request.origin, request.tick)) {
-				Broadcast(StopMessage("copy", revision, request.tick, request.origin) + static_cast<char>(slot) + m_Frames.Record(request.origin, request.tick));
-				request = {};
+	while (!m_Requests.empty() && Next() - m_Requests.begin()->tick > c_Window) {
+		m_Requests.erase(m_Requests.begin());
+	}
+	if (m_Local) {
+		// The origin may still be sampling. Keep all pending requests,
+		// including two from the same requester in one control batch.
+		for (auto it = m_Requests.begin(); it != m_Requests.end() && m_Outgoing[0].size() < c_Window;) {
+			if (!m_Frames.Has(it->origin, it->tick)) {
+				++it;
+				continue;
 			}
-			continue;
+			Broadcast(StopMessage("copy", revision, it->tick, it->origin) + static_cast<char>(it->requester) + m_Frames.Record(it->origin, it->tick));
+			it = m_Requests.erase(it);
 		}
+		return;
+	}
+	for (int slot = 0; slot < 4; ++slot) {
 		auto& gap = m_Gaps[slot];
 		if (!gap.tick) {
 			continue;
@@ -524,7 +535,9 @@ void NetMatch::Repair() {
 				continue;
 			}
 			gap.donor = donor;
-			m_Outgoing[donor].emplace_back(Channel::Control, StopMessage("ask", revision, gap.tick, gap.origin) + static_cast<char>(slot));
+			if (m_Requests.insert({gap.tick, gap.origin, slot, donor}).second) {
+				m_Outgoing[donor].emplace_back(Channel::Control, StopMessage("ask", revision, gap.tick, gap.origin) + static_cast<char>(slot));
+			}
 		}
 	}
 }
@@ -1139,7 +1152,11 @@ void NetMatch::Finish(uint64_t returnMatch) {
 			m_Error = wait.silent ? "Lost the connection to the host." : "Final state comparison stopped progressing.";
 			break;
 		}
-		if (m_Divergent || m_Boundary) {
+		// A leading finisher can report the tick just beyond the final frame
+		// while P1 is repairing that frame. There is no next pre-tick hash
+		// or removal to apply. The normal final digest confirms arrival.
+		const bool terminalStop = m_Mesh && m_Stop.Survivors() && m_Boundary == Next() && Next() == m_Update + 1;
+		if (m_Divergent || (m_Boundary && !terminalStop)) {
 			m_Error = "The final states did not match.";
 			break;
 		}

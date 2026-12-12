@@ -869,6 +869,90 @@ static bool CheckMeshBoundary() {
 	return allPassed;
 }
 
+// Start directly after launch so the fixture can isolate the control and
+// history paths even before group link setup runs in the menu.
+namespace RTE {
+	bool CheckMatchRepair() {
+		using namespace std::chrono_literals;
+		bool allPassed = true;
+		auto expect = [&](std::string_view name, bool passed) {
+			if (!passed) {
+				std::cerr << "Security check failed: mesh repair " << name << std::endl;
+				allPassed = false;
+			}
+		};
+		NetMatch coordinator(NetLinks(), 15, 0, 42);
+		coordinator.m_Compared[3] = 1;
+		expect("first gap", coordinator.RepairControl(3, "gap", 1, 1, {}));
+		coordinator.Repair();
+		// P4 received P2's original directly, then requested P3's record.
+		expect("second gap", coordinator.RepairControl(3, "gap", 1, 2, {}));
+		coordinator.Repair();
+		const auto first = std::string(1, char(3)) + NetFrames::Encode(Contribution{1, {"P2"}});
+		const auto second = std::string(1, char(3)) + NetFrames::Encode(Contribution{1, {"P3"}});
+		expect("wrong donor", !coordinator.RepairControl(2, "copy", 1, 1, first));
+		expect("late first donor", coordinator.RepairControl(1, "copy", 1, 1, first) && coordinator.m_Frames.Has(1, 1));
+		expect("second donor", coordinator.RepairControl(2, "copy", 1, 2, second) && coordinator.m_Frames.Has(2, 1));
+		expect("conflicting retry", !coordinator.RepairControl(1, "copy", 1, 1, second));
+
+		NetMatch host(NetLinks(0, NetSocket::OpenUDP()), 7, 0, 42);
+		NetMatch guest(NetLinks(2, NetSocket::OpenUDP()), 7, 2, 42);
+		auto bindLocal = [](NetMatch& match, NetMatch& peer) {
+			match.m_Mesh.emplace(match.m_Local, 7, 42);
+			match.m_Loaded = match.m_ControlPeers;
+			match.m_InitialDelay = 3;
+			match.m_Agreement = "ready";
+			sockaddr_in address{};
+			address.sin_family = AF_INET;
+			address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+			socklen_t size = sizeof(address);
+			const int socket = match.Links().Socket();
+			return socket >= 0 && !bind(socket, reinterpret_cast<sockaddr*>(&address), size) &&
+			       !getsockname(socket, reinterpret_cast<sockaddr*>(&address), &size) && peer.Links().Bind(match.m_Local, address, 33, 42);
+		};
+		if (!bindLocal(host, guest) || !bindLocal(guest, host)) {
+			expect("loopback bind", false);
+			return false;
+		}
+		host.Submit(1, {"P1"}, 1, 77, false);
+		guest.Submit(1, {"P3"}, 1, 77, false);
+		expect("only P3 has final P2", guest.m_Frames.Submit(1, {1, {"P2"}}));
+		for (int round = 0; round < 8; ++round) {
+			host.Pump();
+			guest.Pump();
+		}
+		const auto final = guest.Take();
+		if (!final || host.Take()) {
+			expect("leading terminal tick", false);
+			return false;
+		}
+		std::thread finishing([&]() { guest.Finish(0); });
+		const auto until = NetLinks::Clock::now() + 2s;
+		while (!host.m_Finished && NetLinks::Clock::now() < until) {
+			host.Pump();
+			std::this_thread::sleep_for(1ms);
+		}
+		expect("P3 finished before drop", host.m_Finished == 4);
+		host.DropGuest(1, "left the game");
+		std::optional<Frame> repaired;
+		while (!repaired && host.Error().empty() && NetLinks::Clock::now() < until) {
+			host.Pump();
+			repaired = host.Take();
+			std::this_thread::sleep_for(1ms);
+		}
+		if (repaired) {
+			host.Finish(0);
+		} else {
+			host.Leave();
+		}
+		finishing.join();
+		expect("terminal repair", repaired && NetFrames::Digest(*final) == NetFrames::Digest(*repaired));
+		expect("final handshake without another tick", host.Error().empty() && guest.Error().empty() && host.Next() == 2 && guest.Next() == 2 &&
+		       host.m_Finished == 4 && guest.m_Finished == 1 && !host.m_Frames.Removed() && !guest.m_Frames.Removed());
+		return allPassed;
+	}
+}
+
 static bool CheckMatchWaits() {
 	using namespace std::chrono_literals;
 	using Clock = NetLinks::Clock;
@@ -2149,11 +2233,12 @@ bool SecurityCheck::Run() {
 	bool framesPassed = CheckFrames();
 	bool meshFramesPassed = CheckMeshFrames();
 	bool meshBoundaryPassed = CheckMeshBoundary();
+	bool meshRepairPassed = CheckMatchRepair();
 	bool waitsPassed = CheckMatchWaits();
 	bool recoveryPassed = CheckRecovery();
 	bool lockDownPassed = CheckLockDown();
 	bool settingsNamesPassed = CheckSettingsNames(); // Last, since it changes the settings in memory.
-	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && fragmentsPassed && lobbyServerPassed && inputLinesPassed && literalParserPassed && networkRulesPassed && permissionsPassed && rosterPassed && linksPassed && meshLinksPassed && meshRoutesPassed && framesPassed && meshFramesPassed && meshBoundaryPassed && waitsPassed && recoveryPassed && lockDownPassed && settingsNamesPassed;
+	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && fragmentsPassed && lobbyServerPassed && inputLinesPassed && literalParserPassed && networkRulesPassed && permissionsPassed && rosterPassed && linksPassed && meshLinksPassed && meshRoutesPassed && framesPassed && meshFramesPassed && meshBoundaryPassed && meshRepairPassed && waitsPassed && recoveryPassed && lockDownPassed && settingsNamesPassed;
 	if (allPassed) {
 		std::cerr << "Security check passed." << std::endl;
 	}
