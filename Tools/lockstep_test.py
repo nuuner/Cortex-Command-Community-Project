@@ -203,6 +203,9 @@ def check_recovery(options, logs, traces, stopped):
     if options.fail_rebuild:
         expected.add(options.fail_rebuild)
         assert logs[options.fail_rebuild - 1].count("Lockstep failed rebuild verification") == 10
+        if options.malformed_reply:
+            assert logs[0].count(f"Lockstep invalid recovery reply from P{options.fail_rebuild}.") == 10
+            assert not any("Host verification failed" in log for log in logs)
     assert stopped == expected, f"Departures {stopped} instead of {expected}"
     resumed = re.compile(r"Lockstep resumed: epoch (\d+) update (\d+) hash ([0-9a-f]{16})")
     result = resumed.findall(logs[0])
@@ -287,6 +290,7 @@ def main():
     parser.add_argument("--force-fog-desync", type=int, metavar="UPDATE", help="change only P2's team's fog on the selected guests")
     parser.add_argument("--drop-during-rebuild", type=int, metavar="SLOT", help="kill this guest while receiving the host snapshot")
     parser.add_argument("--fail-rebuild", type=int, metavar="SLOT", help="keep one guest from verifying the snapshot through the retry limit")
+    parser.add_argument("--malformed-reply", action="store_true", help="send a truncated recovery reply from the --fail-rebuild guest")
     parser.add_argument("--fail-correction", action="store_true", help="fail a guest's correction verification to exercise rebuild fallback")
     parser.add_argument("--fail-host-verification", action="store_true", help="require the host to stop after failing its own verification")
     parser.add_argument("--input-burst", type=int, metavar="UPDATE", help="give the host a long wait's worth of input in this one sim update, as it gets after a wait: mouse movement in a row, gamepad stick movement, then mouse movement between wheel turns, which takes more than one packet to send")
@@ -312,6 +316,8 @@ def main():
     if len(options.teams) != options.players or len(options.input_seeds) != options.players:
         parser.error("give one team and one input seed per player")
     recovery = bool(options.force_resync or options.force_desync or options.force_fog_desync)
+    if options.malformed_reply and not options.fail_rebuild:
+        parser.error("--malformed-reply requires --fail-rebuild SLOT")
     if options.fail_rebuild is not None and (not options.force_resync or not 1 < options.fail_rebuild <= options.players):
         parser.error("--fail-rebuild requires an active guest and --force-resync")
     if options.desync_slots or options.drop_during_rebuild is not None or options.fail_rebuild or options.fail_correction or options.fail_host_verification:
@@ -412,6 +418,8 @@ def main():
                     net_log["CCCP_NET_TEST_DROP_REBUILD"] = "1"
                 if slot == options.fail_rebuild:
                     net_log["CCCP_NET_TEST_FAIL_REBUILD"] = "1"
+                    if options.malformed_reply:
+                        net_log["CCCP_NET_TEST_MALFORMED_REPLY"] = "1"
                 if options.fail_correction and slot == options.desync_slots[0]:
                     net_log["CCCP_NET_TEST_FAIL_CORRECTION"] = "1"
                 if options.fail_host_verification and slot == 1:

@@ -27,7 +27,10 @@ namespace RTE {
 		using Replies = std::array<std::string, 4>;
 		bool Collect(Mask waiting, Replies& answers, const std::function<bool()>& pump);
 		bool Reply(std::string text);
-		bool Pump(NetLinks& links, bool host, int bandwidthKBps = 0);
+		/// Return the source slot of malformed traffic, including zero for an invalid host.
+		std::optional<int> Pump(NetLinks& links, bool host, int bandwidthKBps = 0);
+		/// Fail a pending request on its own link. Unsolicited traffic has no request to retry.
+		bool RejectReply(int slot);
 		std::string Take(int slot);
 		bool Receiving(char kind) const;
 		int Stalled() const;

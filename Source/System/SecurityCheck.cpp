@@ -773,6 +773,23 @@ static bool CheckLinks() {
 		packet += bytes;
 		return packet;
 	};
+	// One identified link answers the wrong request. The other reply must
+	// survive, and only the failing link should owe another answer.
+	NetLinks responders;
+	expect("recovery guests", responders.Bind(1, a, 11, 42, 3) && responders.Bind(2, other, 22, 42, 3));
+	auto reply = [&](int slot, uint32_t sequence, uint32_t id) {
+		uint32_t header[] = {id, 1};
+		std::string payload(reinterpret_cast<const char*>(header), sizeof(header));
+		return responders.Accept(slot, wire(slot, slot * 11, sequence, 0, 1, payload + "Y", Channel::Recovery));
+	};
+	NetRecovery repair(3);
+	repair.Begin(401, 7, 6);
+	const auto request = std::make_shared<const std::string>("snapshot");
+	expect("request both", repair.Request(6, request) && reply(1, 1, 2) && reply(2, 1, 1));
+	expect("wrong reply number", repair.Pump(responders, true) == 1 && repair.RejectReply(1));
+	expect("healthy reply retained", !repair.Pump(responders, true) && repair.Take(1) == "N" && repair.Take(2) == "Y");
+	expect("retry only P2", repair.Request(2, request) && reply(1, 2, 2) && !repair.Pump(responders, true) && repair.Take(1) == "Y");
+	expect("unsolicited reply", reply(2, 2, 1) && repair.Pump(responders, true) == 2 && !repair.RejectReply(2));
 	const std::string first(1119, 'a');
 	const std::string original = first + "end";
 	const auto a0 = wire(1, 11, 1, 0, 2, first);

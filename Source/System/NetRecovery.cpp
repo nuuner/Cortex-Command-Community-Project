@@ -93,7 +93,7 @@ bool NetRecovery::Reply(std::string text) {
 	return true;
 }
 
-bool NetRecovery::Pump(NetLinks& links, bool host, int bandwidthKBps) {
+std::optional<int> NetRecovery::Pump(NetLinks& links, bool host, int bandwidthKBps) {
 	// Leave room for ACKs, retries and control on a known constrained uplink.
 	const int peers = std::max(1, std::popcount(Guests()));
 	const double rate = bandwidthKBps > 0 ? std::min(4000.0, 0.8 * bandwidthKBps / peers) : 4000.0;
@@ -128,7 +128,7 @@ bool NetRecovery::Pump(NetLinks& links, bool host, int bandwidthKBps) {
 		auto& link = m_Transfers[packet->slot];
 		std::string_view part = packet->payload;
 		if (part.size() <= c_Header || link.sending || (host && !link.awaiting)) {
-			return false;
+			return packet->slot;
 		}
 		uint32_t id, total;
 		std::memcpy(&id, part.data(), sizeof(id));
@@ -136,7 +136,7 @@ bool NetRecovery::Pump(NetLinks& links, bool host, int bandwidthKBps) {
 		part.remove_prefix(c_Header);
 		if (!id || id != link.id + (!host && !link.total) || !total || total > (host ? c_MaxReply : c_MaxBlobSize) ||
 		    (link.total && total != link.total) || part.size() != std::min(c_Piece, total - link.incoming.size())) {
-			return false;
+			return packet->slot;
 		}
 		link.id = id;
 		link.total = total;
@@ -144,6 +144,21 @@ bool NetRecovery::Pump(NetLinks& links, bool host, int bandwidthKBps) {
 		link.progress = now;
 		m_Bytes += packet->payload.size();
 	}
+	return {};
+}
+
+bool NetRecovery::RejectReply(int slot) {
+	if (slot <= 0 || slot >= 4) {
+		return false;
+	}
+	auto& link = m_Transfers[slot];
+	if (!link.awaiting || link.sending || link.total) {
+		return false;
+	}
+	// Guest replies fit one piece. A malformed answer to a completed request
+	// follows the same fallback and retry limits as a negative verdict.
+	link.incoming = "N";
+	link.total = link.incoming.size();
 	return true;
 }
 

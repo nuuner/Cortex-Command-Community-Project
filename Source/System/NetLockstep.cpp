@@ -3254,8 +3254,15 @@ bool NetLockstep::RecoverGroup() {
 			}
 		}
 		const auto before = transfer.Bytes();
-		if (!transfer.Pump(links, host, s_ArtificialBandwidthKBps)) {
-			return false;
+		if (auto invalid = transfer.Pump(links, host, s_ArtificialBandwidthKBps)) {
+			if (!host) {
+				return false;
+			}
+			s_Log << std::format("Lockstep invalid recovery reply from P{}.", *invalid + 1) << std::endl;
+			if (!transfer.RejectReply(*invalid)) {
+				DropGuest(*invalid, "sent an unexpected recovery reply");
+				transfer.Remove(*invalid);
+			}
 		}
 		if (transfer.Bytes() != before) {
 			s_Match->NoteProgress();
@@ -3365,6 +3372,13 @@ bool NetLockstep::RecoverGroup() {
 				rebuilt = success = true;
 				if (s_Group.logEvents && std::getenv("CCCP_NET_TEST_FAIL_REBUILD")) {
 					s_Log << "Lockstep failed rebuild verification" << std::endl;
+					if (std::getenv("CCCP_NET_TEST_MALFORMED_REPLY")) {
+						// A real scoped delivery with a truncated recovery header.
+						if (!links.Send(0, "bad", NetLinks::Channel::Recovery)) {
+							return false;
+						}
+						continue;
+					}
 					success = false;
 				}
 			} else if (kind == 'C' && !digestReceived && !rebuilt) {
