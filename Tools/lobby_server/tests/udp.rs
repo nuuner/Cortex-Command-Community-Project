@@ -292,3 +292,56 @@ fn v3_pending_seat_expires_over_udp() {
     }
     assert!(request(&late, srv, &join_v3(&code)).starts_with("CCO3 peer\njoiner\n"));
 }
+
+#[test]
+fn private_guest_pair_over_udp() {
+    let (_server, srv) = start();
+    let (host, b, d) = (sock(), sock(), sock());
+    let (code, secret) = host_v3(&host, srv, "private", 4);
+    let [b_token, d_token] = [&b, &d].map(|guest| {
+        let p = request(guest, srv, &join_v3(&code));
+        let token = p.lines().nth(3).unwrap();
+        assert_eq!(read(&host).lines().nth(3), Some(token));
+        token.to_owned()
+    });
+    let refresh = format!("CCO3 host\n{secret}\nprivate\n23\nAnn\nDuel\nHills\n0\n3\n4\n127.0.0.1:1\n2\n{b_token},{d_token}\n-");
+    assert_eq!(
+        request(&host, srv, &refresh),
+        format!("CCO3 hosted\n{code}\n{secret}\n2")
+    );
+    host.send_to(format!("CCO3 unhost\n{secret}\n3").as_bytes(), srv)
+        .unwrap();
+    let setup = format!("CCO3 pairs\n{secret}\n4\n000000000000000a\n{b_token}\n-\n{d_token}\n-\n000000000000000b\n-");
+    host.send_to(&padded(&setup, 1200), srv).unwrap();
+    let [(token, b_key), (other, d_key)] =
+        [(&b, &d, "3"), (&d, &b, "1")].map(|(guest, peer, slot)| {
+            let reply = read(guest);
+            let f: Vec<_> = reply.lines().collect();
+            assert_eq!(
+                &f[..5],
+                [
+                    "CCO3 pair",
+                    "000000000000000a",
+                    "4",
+                    "000000000000000b",
+                    slot
+                ]
+            );
+            assert_eq!(f[7], peer.local_addr().unwrap().to_string());
+            assert_eq!(f[8], "127.0.0.1:2");
+            (f[5].to_owned(), f[6].to_owned())
+        });
+    assert_eq!(token, other);
+    assert_ne!(b_key, d_key);
+    b.send_to(&padded(&format!("CCO3 relay\n{b_key}"), 64), srv)
+        .unwrap();
+    assert_eq!(read(&d), format!("CCO3 relayasked\n{token}"));
+    assert_eq!(
+        request(&d, srv, &format!("CCO3 relay\n{d_key}")),
+        format!("CCO3 relayed\n{token}")
+    );
+    assert_eq!(read(&b), format!("CCO3 relayed\n{token}"));
+    let frame = |key| padded(&format!("CCO3 data\n{token}\n{key}\nx"), 1200);
+    d.send_to(&frame(&d_key), srv).unwrap();
+    assert_eq!(read_bytes(&b), frame(&b_key));
+}

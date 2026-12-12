@@ -47,7 +47,6 @@ pub enum Request {
         version: String,
     },
     /// Frozen slots, independent of host admission. Empty tokens close all pairs.
-    #[allow(dead_code)] // Decoded but not issued until the pair handler is installed.
     Pairs {
         secret: String,
         revision: u64,
@@ -109,7 +108,6 @@ pub enum Reply {
         name: String,
     },
     /// Only the pair token and this recipient's own key are disclosed.
-    #[allow(dead_code)] // Reserved for the pair handler.
     Pair {
         match_id: u64,
         revision: u64,
@@ -806,7 +804,7 @@ mod tests {
             b"CCO3 host\n-\npublic\nv\nn\na\ns\n0\n1\n4\n1.2.3.4:5\n1\n-\n-\nx",
             b"CCO3 nonsense",
             b"CCO3  whoami",
-            b"cco2 whoami",
+            b"cco3 whoami",
         ] {
             assert!(parse(bad).is_none(), "{:?}", bad);
         }
@@ -855,7 +853,7 @@ mod tests {
             let _ = parse(&d[..i]);
         }
         for b in 0..=255u8 {
-            let _ = parse(&[b'C', b'C', b'O', b'2', b' ', b]);
+            let _ = parse(&[b'C', b'C', b'O', b'3', b' ', b]);
         }
     }
     #[test]

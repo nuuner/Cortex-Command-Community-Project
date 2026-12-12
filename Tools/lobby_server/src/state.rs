@@ -86,6 +86,8 @@ struct Game {
     listed: bool,
     listed_until: Duration,
     held_until: Duration,
+    /// Only exact repeats of the latest pairs operation may reuse its revision.
+    snapshot: Option<PairSnapshot>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -96,24 +98,50 @@ enum Admission {
 
 struct Session {
     admission: Admission,
-    joiner: SocketAddrV4,
-    host: SocketAddrV4,
     code: String,
     token: String,
-    /// Private to each side. Relay requests and data must match both key and socket.
-    joiner_key: String,
-    host_key: String,
     joiner_lan: SocketAddrV4,
     host_lan: SocketAddrV4,
     host_name: String,
-    asked_joiner: bool,
-    asked_host: bool,
-    /// When the last `relayasked` notice for this session went out.
-    last_asked_notice: Option<Duration>,
     expires: Duration,
 }
 
-/// Traffic and silence are measured independently in each direction of one session.
+#[derive(PartialEq, Eq)]
+struct PairSnapshot {
+    match_id: u64,
+    tokens: [Option<String>; 4],
+    pair_ids: [Option<u64>; 3],
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct PairScope {
+    code: String,
+    match_id: u64,
+    seats: [String; 2], // sorted admission tokens
+}
+
+struct GuestPair {
+    scope: PairScope,
+    pair_id: u64,
+    slots: [u8; 2],
+    expires: Duration,
+}
+
+/// Host links and guest pairs share a credential namespace and relay handshake.
+/// For a guest pair the lower slot occupies the joiner end, the higher the host end.
+struct Link {
+    token: String,
+    pair: Option<GuestPair>,
+    joiner: SocketAddrV4,
+    host: SocketAddrV4,
+    joiner_key: String,
+    host_key: String,
+    asked_joiner: bool,
+    asked_host: bool,
+    last_asked_notice: Option<Duration>,
+}
+
+/// Traffic and silence are measured independently in each direction of one link.
 struct Relay {
     from_host: Direction,
     from_joiner: Direction,
@@ -203,17 +231,21 @@ pub struct State {
     /// Unlisted games by last-heard order (their `held_until`).
     unlisted_order: BTreeSet<(Duration, String)>,
     rates: HashMap<Ipv4Addr, (u64, u32)>,
-    /// Introductions by token; relayed ones stay until their relay ends.
+    /// Admissions by token, independent of relay lifetime.
     sessions: HashMap<String, Session>,
     /// Sessions by (joiner, code): finds repeats and counts per joiner.
     by_joiner: BTreeMap<(SocketAddrV4, String), String>,
     /// Sessions by (code, joiner IP, token): counts per game and per game and IP.
     by_game: BTreeSet<(String, Ipv4Addr, String)>,
-    /// Session keys: key -> (token, is it the joiner's).
+    /// One host link per admission plus at most three guest links per game.
+    links: HashMap<String, Link>,
+    pairs: BTreeMap<PairScope, String>,
+    pair_expiry: BTreeSet<(Duration, String)>,
+    /// Endpoint key -> (link token, is it the joiner's).
     by_key: HashMap<String, (String, bool)>,
     /// Introductions with a deadline, by expiry.
     session_expiry: BTreeSet<(Duration, String)>,
-    /// Relays by session token. A socket may participate in several pairs.
+    /// Relays by link token. A socket may participate in several pairs.
     relays: HashMap<String, Relay>,
     /// Each token is indexed by the less recently heard direction.
     relay_expiry: BTreeSet<(Duration, String)>,
@@ -281,13 +313,13 @@ fn lan_or(lan: SocketAddrV4, from: SocketAddrV4) -> SocketAddrV4 {
 }
 
 /// Sends both `peer` notices or neither, so the two sides never disagree.
-fn introduce(s: &Session, budget: usize, out: &mut Out) -> bool {
+fn introduce(s: &Session, link: &Link, budget: usize, out: &mut Out) -> bool {
     let to_joiner = Reply::Peer {
         as_host: false,
         code: s.code.clone(),
         token: s.token.clone(),
-        key: s.joiner_key.clone(),
-        public: s.host,
+        key: link.joiner_key.clone(),
+        public: link.host,
         lan: s.host_lan,
         name: s.host_name.clone(),
     };
@@ -295,12 +327,16 @@ fn introduce(s: &Session, budget: usize, out: &mut Out) -> bool {
         as_host: true,
         code: s.code.clone(),
         token: s.token.clone(),
-        key: s.host_key.clone(),
-        public: s.joiner,
+        key: link.host_key.clone(),
+        public: link.joiner,
         lan: s.joiner_lan,
         name: "-".to_string(),
     };
-    send_all(out, vec![(s.joiner, to_joiner), (s.host, to_host)], budget)
+    send_all(
+        out,
+        vec![(link.joiner, to_joiner), (link.host, to_host)],
+        budget,
+    )
 }
 
 /// The distinct IPs of a pair (one if both ports are on one IP).
@@ -326,6 +362,9 @@ impl State {
             sessions: HashMap::new(),
             by_joiner: BTreeMap::new(),
             by_game: BTreeSet::new(),
+            links: HashMap::new(),
+            pairs: BTreeMap::new(),
+            pair_expiry: BTreeSet::new(),
             by_key: HashMap::new(),
             session_expiry: BTreeSet::new(),
             relays: HashMap::new(),
@@ -445,24 +484,40 @@ impl State {
             self.end_session(&k);
             self.note("session expired unconfirmed".to_string());
         }
-        // either side silent for too long ends the pair
+        while let Some((t, token)) = self.pair_expiry.first().cloned() {
+            if t > now {
+                break;
+            }
+            self.end_link(&token);
+        }
+        // An idle relay never revokes an admission. An expired fallback
+        // needs both endpoints to ask again before it can carry traffic.
         while let Some((t, token)) = self.relay_expiry.first().cloned() {
             if t + RELAY_SILENCE > now {
                 break;
             }
-            self.end_session(&token);
+            if self.sessions.contains_key(&token) {
+                self.end_relay(&token);
+            } else {
+                self.end_link(&token);
+            }
         }
     }
 
-    fn put_session(&mut self, s: Session) {
+    fn put_link(&mut self, link: Link) {
+        self.by_key
+            .insert(link.joiner_key.clone(), (link.token.clone(), true));
+        self.by_key
+            .insert(link.host_key.clone(), (link.token.clone(), false));
+        self.links.insert(link.token.clone(), link);
+    }
+
+    fn put_session(&mut self, s: Session, link: Link) {
         self.by_joiner
-            .insert((s.joiner, s.code.clone()), s.token.clone());
+            .insert((link.joiner, s.code.clone()), s.token.clone());
         self.by_game
-            .insert((s.code.clone(), *s.joiner.ip(), s.token.clone()));
-        self.by_key
-            .insert(s.joiner_key.clone(), (s.token.clone(), true));
-        self.by_key
-            .insert(s.host_key.clone(), (s.token.clone(), false));
+            .insert((s.code.clone(), *link.joiner.ip(), s.token.clone()));
+        self.put_link(link);
         if s.admission == Admission::Pending {
             self.session_expiry.insert((s.expires, s.token.clone()));
         }
@@ -474,18 +529,44 @@ impl State {
         let Some(s) = self.sessions.remove(token) else {
             return;
         };
-        self.by_joiner.remove(&(s.joiner, s.code.clone()));
+        let joiner = self.links[token].joiner;
+        self.by_joiner.remove(&(joiner, s.code.clone()));
         self.by_game
-            .remove(&(s.code.clone(), *s.joiner.ip(), token.to_string()));
-        self.by_key.remove(&s.joiner_key);
-        self.by_key.remove(&s.host_key);
+            .remove(&(s.code.clone(), *joiner.ip(), token.to_string()));
         if s.admission == Admission::Pending {
             self.session_expiry.remove(&(s.expires, token.to_string()));
         }
+        let dependent: Vec<_> = self
+            .game_pairs(&s.code)
+            .filter(|(scope, _)| scope.seats.iter().any(|t| t == token))
+            .map(|(_, t)| t.clone())
+            .collect();
+        for t in dependent {
+            self.end_link(&t);
+        }
+        self.end_link(token);
+    }
+
+    fn end_link(&mut self, token: &str) {
+        self.end_relay(token);
+        let link = self.links.remove(token).unwrap();
+        self.by_key.remove(&link.joiner_key);
+        self.by_key.remove(&link.host_key);
+        if let Some(pair) = link.pair {
+            self.pairs.remove(&pair.scope);
+            self.pair_expiry.remove(&(pair.expires, link.token));
+        }
+    }
+
+    fn end_relay(&mut self, token: &str) {
         let Some(relay) = self.relays.remove(token) else {
             return;
         };
-        self.relay_expiry.remove(&(relay.oldest(), s.token));
+        let s = self.links.get_mut(token).unwrap();
+        s.asked_host = false;
+        s.asked_joiner = false;
+        s.last_asked_notice = None;
+        self.relay_expiry.remove(&(relay.oldest(), s.token.clone()));
         for ip in pair_ips(s.joiner, s.host) {
             if let Some(n) = self.relays_by_ip.get_mut(&ip) {
                 *n -= 1;
@@ -494,10 +575,11 @@ impl State {
                 }
             }
         }
+        let (joiner, host) = (s.joiner, s.host);
         self.note(format!(
             "relay ended {} <-> {}, {} / {} bytes",
-            short(*s.joiner.ip()),
-            short(*s.host.ip()),
+            short(*joiner.ip()),
+            short(*host.ip()),
             relay.from_joiner.bytes,
             relay.from_host.bytes
         ));
@@ -523,7 +605,9 @@ impl State {
         assert!(self.sessions.len() <= MAX_SESSIONS);
         assert_eq!(self.by_joiner.len(), self.sessions.len());
         assert_eq!(self.by_game.len(), self.sessions.len());
-        assert_eq!(self.by_key.len(), 2 * self.sessions.len());
+        assert_eq!(self.links.len(), self.sessions.len() + self.pairs.len());
+        assert_eq!(self.by_key.len(), 2 * self.links.len());
+        assert!(self.pairs.len() <= self.sessions.len());
         assert_eq!(
             self.session_expiry.len(),
             self.sessions
@@ -534,11 +618,35 @@ impl State {
         assert_eq!(self.relay_expiry.len(), self.relays.len());
         assert!(self.relays.len() <= MAX_RELAYS);
         for s in self.sessions.values() {
-            let key = (s.joiner, s.code.clone());
+            let link = &self.links[&s.token];
+            assert!(link.pair.is_none());
+            let key = (link.joiner, s.code.clone());
             assert_eq!(self.by_joiner.get(&key), Some(&s.token));
             assert!(self
                 .by_game
-                .contains(&(s.code.clone(), *s.joiner.ip(), s.token.clone())));
+                .contains(&(s.code.clone(), *link.joiner.ip(), s.token.clone())));
+            assert_eq!(
+                self.session_expiry.contains(&(s.expires, s.token.clone())),
+                s.admission == Admission::Pending
+            );
+        }
+        let mut unused = 0;
+        for s in self.links.values() {
+            if let Some(p) = &s.pair {
+                assert_eq!(self.pairs.get(&p.scope), Some(&s.token));
+                assert!(p.scope.seats[0] < p.scope.seats[1]);
+                for t in &p.scope.seats {
+                    let seat = &self.sessions[t];
+                    assert!(seat.admission == Admission::Confirmed && seat.code == p.scope.code);
+                    assert!([s.joiner, s.host].contains(&self.links[t].joiner));
+                }
+                let pending = !self.relays.contains_key(&s.token);
+                assert_eq!(
+                    pending,
+                    self.pair_expiry.contains(&(p.expires, s.token.clone()))
+                );
+                unused += usize::from(pending);
+            }
             assert_eq!(
                 self.by_key.get(&s.joiner_key),
                 Some(&(s.token.clone(), true))
@@ -548,15 +656,12 @@ impl State {
                 Some(&(s.token.clone(), false))
             );
             assert_ne!(s.joiner_key, s.host_key);
-            assert_eq!(
-                self.session_expiry.contains(&(s.expires, s.token.clone())),
-                s.admission == Admission::Pending
-            );
         }
+        assert_eq!(unused, self.pair_expiry.len());
         let mut per_ip: HashMap<Ipv4Addr, usize> = HashMap::new();
         for (token, r) in &self.relays {
             assert!(self.relay_expiry.contains(&(r.oldest(), token.clone())));
-            let s = &self.sessions[token];
+            let s = &self.links[token];
             assert!(s.asked_joiner && s.asked_host);
             for ip in pair_ips(s.joiner, s.host) {
                 *per_ip.entry(ip).or_insert(0) += 1;
@@ -675,6 +780,7 @@ impl State {
                     listed: true,
                     listed_until: now + GAME_TTL,
                     held_until: now + CODE_HOLD,
+                    snapshot: None,
                 };
                 self.host(budget, secret, game, update, &mut out);
             }
@@ -691,6 +797,7 @@ impl State {
                 {
                     if let Some(mut game) = self.detach(&secret) {
                         game.revision = revision;
+                        game.snapshot = None;
                         if disband {
                             // Keep just the revision briefly so delayed refreshes cannot
                             // recreate a closed listing. Return every quota slot at once.
@@ -713,7 +820,20 @@ impl State {
             Request::Join { code, lan, version } => {
                 return self.join(now, from, budget, code, lan, version)
             }
-            Request::Pairs { .. } => return out,
+            Request::Pairs {
+                secret,
+                revision,
+                match_id,
+                tokens,
+                pair_ids,
+            } => {
+                let snapshot = PairSnapshot {
+                    match_id,
+                    tokens,
+                    pair_ids,
+                };
+                return self.offer_pairs(now, from, budget, secret, revision, snapshot);
+            }
             Request::Relay { key } => self.relay(now, from, budget, key, &mut out),
             Request::Stats { line } => {
                 let q = &mut self.stats_quota;
@@ -764,7 +884,7 @@ impl State {
                 session.admission = Admission::Confirmed;
             } else if session.admission == Admission::Confirmed
                 || update.released.contains(&token)
-                || session.host != game.addr
+                || self.links[&token].host != game.addr
             {
                 self.end_session(&token);
             } else {
@@ -813,7 +933,7 @@ impl State {
                 }
                 return;
             };
-            if session.host != from || !previous.is_some_and(|g| g.code == session.code) {
+            if self.links[token].host != from || previous.is_none_or(|g| g.code != session.code) {
                 return;
             }
         }
@@ -850,6 +970,17 @@ impl State {
         if !send_all(out, vec![(from, reply)], budget) {
             return;
         }
+        // Relisting is also a return to the lobby if the explicit close
+        // was lost. Keep the code and the host links for the next match.
+        if existed && !was_listed {
+            let pairs: Vec<_> = self
+                .game_pairs(&game.code)
+                .map(|(_, t)| t.clone())
+                .collect();
+            for token in pairs {
+                self.end_link(&token);
+            }
+        }
         self.reconcile(&game, &update);
         if existed {
             self.detach(&secret);
@@ -880,7 +1011,7 @@ impl State {
         // A retry gets the original keys without extending the lease or taking a seat.
         let known = self.by_joiner.get(&(from, code.clone()));
         if let Some(s) = known.and_then(|t| self.sessions.get(t)) {
-            introduce(s, budget, &mut out);
+            introduce(s, &self.links[&s.token], budget, &mut out);
             return out;
         }
         if !self.session_slot(from, &code) {
@@ -892,35 +1023,25 @@ impl State {
             return out;
         }
         let (host, host_lan, host_name) = (g.addr, g.lan, g.name.clone());
-        let (Some(token), Some(joiner_key)) = (self.fresh_token(), self.fresh_key("")) else {
-            return out;
-        };
-        let Some(host_key) = self.fresh_key(&joiner_key) else {
+        let Some(link) = self.fresh_link(from, host) else {
             return out;
         };
         let s = Session {
             admission: Admission::Pending,
-            joiner: from,
-            host,
             code,
-            token,
-            joiner_key,
-            host_key,
+            token: link.token.clone(),
             joiner_lan: lan_or(lan, from),
             host_lan,
             host_name,
-            asked_joiner: false,
-            asked_host: false,
-            last_asked_notice: None,
             expires: now + SESSION_TTL,
         };
-        if introduce(&s, budget, &mut out) {
+        if introduce(&s, &link, budget, &mut out) {
             self.note(format!(
                 "joined {} -> {}",
                 short(*from.ip()),
                 short(*host.ip())
             ));
-            self.put_session(s);
+            self.put_session(s, link);
         }
         out
     }
@@ -968,25 +1089,214 @@ impl State {
             && here_ip < MAX_GAME_SESSIONS_PER_IP
     }
 
+    fn fresh_link(&mut self, joiner: SocketAddrV4, host: SocketAddrV4) -> Option<Link> {
+        let token = self.fresh_token()?;
+        let joiner_key = self.fresh_key(&token, "")?;
+        let host_key = self.fresh_key(&token, &joiner_key)?;
+        Some(Link {
+            token,
+            pair: None,
+            joiner,
+            host,
+            joiner_key,
+            host_key,
+            asked_joiner: false,
+            asked_host: false,
+            last_asked_notice: None,
+        })
+    }
+
     fn fresh_token(&mut self) -> Option<String> {
         for _ in 0..CODE_TRIES {
             let t = format!("{:016x}", (self.random)());
-            if !self.sessions.contains_key(&t) {
+            if !self.links.contains_key(&t) && !self.by_key.contains_key(&t) {
                 return Some(t);
             }
         }
         None
     }
 
-    /// A key no session uses and that differs from `other` (the first key made for this session).
-    fn fresh_key(&mut self, other: &str) -> Option<String> {
+    /// Keep private endpoint keys distinct from public tokens and each other.
+    fn fresh_key(&mut self, token: &str, other: &str) -> Option<String> {
         for _ in 0..CODE_TRIES {
             let k = format!("{:016x}", (self.random)());
-            if k != other && !self.by_key.contains_key(&k) {
+            if k != token
+                && k != other
+                && !self.links.contains_key(&k)
+                && !self.by_key.contains_key(&k)
+            {
                 return Some(k);
             }
         }
         None
+    }
+
+    fn game_pairs<'a>(
+        &'a self,
+        code: &'a str,
+    ) -> impl Iterator<Item = (&'a PairScope, &'a String)> + 'a {
+        let start = PairScope {
+            code: code.to_owned(),
+            match_id: 0,
+            seats: Default::default(),
+        };
+        self.pairs
+            .range(start..)
+            .take_while(move |(scope, _)| scope.code == code)
+    }
+
+    /// The host, unhost and pairs verbs share one sequence. Retries may
+    /// resend live notices but only a newer revision renews an unused offer.
+    fn offer_pairs(
+        &mut self,
+        now: Duration,
+        from: SocketAddrV4,
+        budget: usize,
+        secret: String,
+        revision: u64,
+        snapshot: PairSnapshot,
+    ) -> Out {
+        let mut out = Vec::new();
+        let Some(game) = self.games.get(&secret) else {
+            return out;
+        };
+        let retry = revision == game.revision;
+        if game.addr != from
+            || revision < game.revision
+            || (retry && game.snapshot.as_ref() != Some(&snapshot))
+        {
+            return out;
+        }
+        let code = game.code.clone();
+        for t in snapshot.tokens.iter().flatten() {
+            if !self.sessions.get(t).is_some_and(|s| {
+                s.admission == Admission::Confirmed && s.code == code && self.links[t].host == from
+            }) {
+                return out;
+            }
+        }
+
+        // Reserve new credentials in the shared key namespace, but leave
+        // live offers untouched until every reply fits the request.
+        let mut created = Vec::new();
+        let mut keep = Vec::new();
+        let mut replies = Vec::new();
+        let match_id = snapshot.match_id;
+        for ((a, b), id) in [(1, 2), (1, 3), (2, 3)].into_iter().zip(snapshot.pair_ids) {
+            let (Some(left), Some(right), Some(pair_id)) =
+                (&snapshot.tokens[a], &snapshot.tokens[b], id)
+            else {
+                continue;
+            };
+            let mut seats = [left.clone(), right.clone()];
+            seats.sort();
+            let scope = PairScope {
+                code: code.clone(),
+                match_id,
+                seats,
+            };
+            let slots = [a as u8, b as u8];
+            let (joiner, host) = (self.links[left].joiner, self.links[right].joiner);
+            let existing = self.pairs.get(&scope).filter(|token| {
+                let link = &self.links[*token];
+                link.joiner == joiner
+                    && link.host == host
+                    && link
+                        .pair
+                        .as_ref()
+                        .is_some_and(|p| p.slots == slots && p.pair_id == pair_id)
+            });
+            let token = if let Some(t) = existing {
+                keep.push(t.clone());
+                t.clone()
+            } else if retry {
+                continue; // An expired offer cannot be resurrected by a duplicate.
+            } else if let Some(link) = self.fresh_link(joiner, host) {
+                let token = link.token.clone();
+                self.put_link(link);
+                created.push((
+                    token.clone(),
+                    GuestPair {
+                        scope,
+                        pair_id,
+                        slots,
+                        expires: now + SESSION_TTL,
+                    },
+                ));
+                token
+            } else {
+                for (token, _) in created {
+                    self.end_link(&token);
+                }
+                return out;
+            };
+            let link = &self.links[&token];
+            for (to, peer_slot, peer, key, public) in [
+                (joiner, slots[1], right, &link.joiner_key, host),
+                (host, slots[0], left, &link.host_key, joiner),
+            ] {
+                replies.push((
+                    to,
+                    Reply::Pair {
+                        match_id,
+                        revision,
+                        pair_id,
+                        peer_slot,
+                        token: token.clone(),
+                        key: key.clone(),
+                        public,
+                        lan: self.sessions[peer].joiner_lan,
+                    },
+                ));
+            }
+        }
+        if !send_all(&mut out, replies, budget) || retry {
+            for (token, _) in created {
+                self.end_link(&token);
+            }
+            return out;
+        }
+        let old: Vec<_> = self.game_pairs(&code).map(|(_, t)| t.clone()).collect();
+        for token in old {
+            if !keep.contains(&token) {
+                self.end_link(&token);
+            } else if !self.relays.contains_key(&token) {
+                let pair = self.links.get_mut(&token).unwrap().pair.as_mut().unwrap();
+                self.pair_expiry.remove(&(pair.expires, token.clone()));
+                pair.expires = now + SESSION_TTL;
+                self.pair_expiry.insert((pair.expires, token));
+            }
+        }
+        for (token, pair) in created {
+            self.pairs.insert(pair.scope.clone(), token.clone());
+            self.pair_expiry.insert((pair.expires, token.clone()));
+            self.links.get_mut(&token).unwrap().pair = Some(pair);
+        }
+        let game = self.games.get_mut(&secret).unwrap();
+        game.revision = revision;
+        game.snapshot = Some(snapshot);
+        out
+    }
+
+    /// Leave room for this game's host links even if the guest requests arrive first.
+    /// No relay is allocated until both endpoints have requested it.
+    fn relay_room(&self, token: &str, ips: &[Ipv4Addr]) -> bool {
+        let mut reserved = Vec::new();
+        if let Some(pair) = &self.links[token].pair {
+            for t in self.game_tokens(&pair.scope.code) {
+                if !self.relays.contains_key(t) {
+                    reserved.push(&self.links[t]);
+                }
+            }
+        }
+        self.relays.len() + reserved.len() < MAX_RELAYS
+            && ips.iter().all(|ip| {
+                let needed = reserved
+                    .iter()
+                    .filter(|l| l.joiner.ip() == ip || l.host.ip() == ip)
+                    .count();
+                self.relays_by_ip.get(ip).copied().unwrap_or(0) + needed < MAX_RELAYS_PER_IP
+            })
     }
 
     /// Counts only if the key is right and comes from the address it was sent to.
@@ -1001,7 +1311,7 @@ impl State {
         let Some((token, from_joiner)) = self.by_key.get(&key).cloned() else {
             return;
         };
-        let Some(s) = self.sessions.get_mut(&token) else {
+        let Some(s) = self.links.get_mut(&token) else {
             return;
         };
         let (joiner, host) = (s.joiner, s.host);
@@ -1040,13 +1350,12 @@ impl State {
             return;
         }
         let ips = pair_ips(joiner, host);
-        if self.relays.len() >= MAX_RELAYS
-            || ips
-                .iter()
-                .any(|ip| self.relays_by_ip.get(ip).copied().unwrap_or(0) >= MAX_RELAYS_PER_IP)
-        {
+        if !self.relay_room(&token, &ips) {
             self.note("relay refused".to_string());
             return;
+        }
+        if let Some(pair) = &self.links[&token].pair {
+            self.pair_expiry.remove(&(pair.expires, token.clone()));
         }
         let direction = || Direction {
             last_heard: now,
@@ -1082,7 +1391,7 @@ impl State {
         let Some(relay) = self.relays.get_mut(data.token) else {
             return;
         };
-        let s = &self.sessions[data.token];
+        let s = &self.links[data.token];
         let old = relay.oldest();
         let (r, to, key) = if from == s.host && data.key == s.host_key {
             (&mut relay.from_host, s.joiner, &s.joiner_key)
@@ -1966,6 +2275,230 @@ mod tests {
         }
     }
 
+    fn mesh_request(secret: &str, rev: u64, game: u64, peers: &[Intro; 3]) -> Vec<u8> {
+        let [b, c, d] = peers;
+        pad(format!("CCO3 pairs\n{secret}\n{rev}\n{game:016x}\n{}\n{}\n{}\n0000000000000001\n0000000000000002\n0000000000000003", b.token, c.token, d.token), MAX_DATAGRAM)
+    }
+
+    fn mesh_offers(out: &Out) -> Vec<(SocketAddrV4, SocketAddrV4, Intro)> {
+        let mut keys = BTreeSet::new();
+        let mut tokens = BTreeSet::new();
+        let mut pairs = Vec::new();
+        for notices in out.chunks_exact(2) {
+            let fields = |i: usize| {
+                std::str::from_utf8(&notices[i].1)
+                    .unwrap()
+                    .lines()
+                    .collect::<Vec<_>>()
+            };
+            let (left, right) = (fields(0), fields(1));
+            assert_eq!(left[0], "CCO3 pair");
+            assert_eq!(left[..4], right[..4]);
+            assert_ne!(left[4], right[4]);
+            assert_eq!(left[5], right[5]);
+            assert!(tokens.insert(left[5]));
+            assert!(keys.insert(left[6]) && keys.insert(right[6]));
+            assert_eq!(a(left[7]), notices[1].0);
+            assert_eq!(a(right[7]), notices[0].0);
+            pairs.push((
+                notices[0].0,
+                notices[1].0,
+                Intro {
+                    token: left[5].into(),
+                    joiner_key: left[6].into(),
+                    host_key: right[6].into(),
+                },
+            ));
+        }
+        pairs
+    }
+
+    #[test]
+    fn mesh_pair_lifecycle() {
+        let mut s = st();
+        let host = a(HOST_V2);
+        let hosted = host_v2(&mut s, S, "-", 1, 4, "-", "-");
+        let (code, secret) = (&hosted[1], &hosted[2]);
+        let guests = ["127.0.0.2:1", "127.0.0.3:2", "127.0.0.4:3"].map(a);
+        let peers = guests.map(|guest| intro_of(&join_v2(&mut s, S, guest, code)));
+        let accepted = peers.each_ref().map(|p| p.token.clone()).join(",");
+        let req = mesh_request(secret, 4, 42, &peers);
+        assert!(s.handle(S, host, &req).is_empty()); // pending
+        assert_eq!(host_v2(&mut s, S, secret, 2, 4, &accepted, "-"), hosted);
+        let other = host_v2(&mut s, S, "-", 1, 4, "-", "-");
+        assert!(s
+            .handle(S, host, &mesh_request(&other[2], 4, 42, &peers))
+            .is_empty());
+        s.handle(S, host, format!("CCO3 unhost\n{secret}\n3").as_bytes());
+        assert!(s
+            .handle(S, host, &mesh_request(secret, 3, 42, &peers))
+            .is_empty());
+        assert!(s.handle(S, guests[0], &req).is_empty());
+        assert!(s.handle(S, host, &req[..150]).is_empty());
+        assert_eq!(s.games[secret].revision, 3);
+        let out = s.handle(S, host, &req);
+        let pairs = mesh_offers(&out);
+        assert_eq!(pairs.len(), 3);
+        assert!(total_len(&out) <= req.len());
+        assert_eq!(s.handle(S, host, &req), out);
+        assert!(s
+            .handle(S, host, &mesh_request(secret, 4, 43, &peers))
+            .is_empty());
+        assert_eq!(s.occupied(code), 4);
+        assert!(s.relays.is_empty());
+        for (addr, intro) in guests.into_iter().zip(&peers) {
+            s.handle(S, addr, &relay_req(&intro.joiner_key));
+            assert_eq!(s.handle(S, host, &relay_req(&intro.host_key)).len(), 2);
+        }
+        for (j, h, i) in &pairs {
+            assert!(s.handle(S, *h, &relay_req(&i.joiner_key)).is_empty());
+            assert_eq!(s.handle(S, *j, &relay_req(&i.joiner_key))[0].0, *h);
+            assert_eq!(s.handle(S, *h, &relay_req(&i.host_key)).len(), 2);
+            let d = i.guest_data(b"test");
+            assert!(s.handle(S, *h, &d).is_empty());
+            assert!(s
+                .handle(S, *j, &i.frame(&peers[0].joiner_key, b"test"))
+                .is_empty());
+            assert_eq!(s.handle(S, *j, &d), vec![(*h, i.host_data(b"test"))]);
+            assert_eq!(s.handle(S, *h, &i.host_data(b"test")), vec![(*j, d)]);
+        }
+        assert_eq!(s.relays.len(), 6);
+        let (j, _, i) = &pairs[0];
+        let now = S + SESSION_TTL;
+        s.expire(now);
+        assert_eq!(s.relays.len(), 6);
+        let renewed = mesh_offers(&s.handle(now, host, &mesh_request(secret, 5, 42, &peers)));
+        assert_eq!(renewed[0].2.token, i.token);
+        assert_eq!(s.handle(now, *j, &i.guest_data(b"test")).len(), 1);
+        let rematch = mesh_request(secret, 6, 43, &peers);
+        let fresh = mesh_offers(&s.handle(now, host, &rematch));
+        assert_ne!(fresh[0].2.token, i.token);
+        assert!(s.handle(now, *j, &i.guest_data(b"test")).is_empty());
+        assert_eq!(s.relays.len(), 3);
+        let now = now + SESSION_TTL;
+        s.expire(now);
+        assert!(s
+            .handle(now, *j, &relay_req(&fresh[0].2.joiner_key))
+            .is_empty());
+        assert!(s.handle(now, host, &rematch).is_empty());
+        let again = mesh_offers(&s.handle(now, host, &mesh_request(secret, 7, 43, &peers)));
+        assert_ne!(fresh[0].2.token, again[0].2.token);
+        let close = format!("CCO3 pairs\n{secret}\n8\n0000000000000000\n-\n-\n-\n-\n-\n-");
+        s.handle(now, host, close.as_bytes());
+        assert!(s.handle(now, host, &rematch).is_empty());
+        assert!(s
+            .handle(now, *j, &relay_req(&again[0].2.joiner_key))
+            .is_empty());
+        assert_eq!(host_v2(&mut s, now, secret, 9, 4, &accepted, "-"), hosted);
+        let last = mesh_request(secret, 10, 44, &peers);
+        let final_pairs = mesh_offers(&s.handle(now, host, &last));
+        let remaining = format!("{},{}", peers[0].token, peers[1].token);
+        assert_eq!(
+            host_v2(&mut s, now, secret, 11, 4, &remaining, &peers[2].token),
+            hosted
+        );
+        assert!(s
+            .handle(now, *j, &relay_req(&final_pairs[1].2.joiner_key))
+            .is_empty());
+        assert_eq!(s.occupied(code), 3);
+        s.handle(now, host, format!("CCO3 disband\n{secret}\n12").as_bytes());
+        assert!(s.handle(now, host, &last).is_empty());
+        assert!(s
+            .handle(now, *j, &relay_req(&final_pairs[0].2.joiner_key))
+            .is_empty());
+        assert!(s.relays.is_empty() && s.by_key.is_empty());
+    }
+
+    #[test]
+    fn mesh_renewal_and_return() {
+        let mut s = st();
+        let host = a(HOST_V2);
+        let hosted = host_v2(&mut s, S, "-", 1, 4, "-", "-");
+        let (code, secret) = (&hosted[1], &hosted[2]);
+        let guests = [1, 2, 3].map(|p| SocketAddrV4::new(Ipv4Addr::LOCALHOST, p));
+        let mut peers = guests.map(|guest| intro_of(&join_v2(&mut s, S, guest, code)));
+        let accepted = peers.each_ref().map(|p| p.token.clone()).join(",");
+        assert_eq!(host_v2(&mut s, S, secret, 2, 4, &accepted, "-"), hosted);
+        let req = mesh_request(secret, 3, 42, &peers);
+        let pairs = mesh_offers(&s.handle(S, host, &req));
+        let (j, h, i) = &pairs[0];
+        s.handle(S, *j, &relay_req(&i.joiner_key));
+        assert_eq!(s.handle(S, *h, &relay_req(&i.host_key)).len(), 2);
+        s.handle(2 * S, host, format!("CCO3 unhost\n{secret}\n4").as_bytes());
+        assert!(s.handle(2 * S, host, &req).is_empty());
+        let renewal = mesh_request(secret, 5, 42, &peers);
+        let renewed = mesh_offers(&s.handle(20 * S, host, &renewal));
+        assert_eq!(renewed[1].2.token, pairs[1].2.token);
+        assert_eq!(s.handle(40 * S, host, &renewal).len(), 6);
+        assert_eq!(s.handle(60 * S, host, &renewal).len(), 2);
+        assert_eq!(s.handle(60 * S, *j, &i.guest_data(b"x")).len(), 1);
+        // Returning to a listed lobby also closes guest links if the close packet was lost.
+        assert_eq!(
+            host_v2(&mut s, 60 * S, secret, 6, 4, &accepted, "-"),
+            hosted
+        );
+        assert!(s.handle(60 * S, *j, &i.guest_data(b"x")).is_empty());
+        assert_eq!(s.occupied(code), 4);
+        let stale = mesh_request(secret, 10, 42, &peers);
+        let remaining = format!("{},{}", peers[0].token, peers[2].token);
+        assert_eq!(
+            host_v2(&mut s, 60 * S, secret, 7, 4, &remaining, &peers[1].token),
+            hosted
+        );
+        peers[1] = intro_of(&join_v2(&mut s, 60 * S, *h, code));
+        let accepted = peers.each_ref().map(|p| p.token.clone()).join(",");
+        assert_eq!(
+            host_v2(&mut s, 60 * S, secret, 8, 4, &accepted, "-"),
+            hosted
+        );
+        assert!(s.handle(60 * S, host, &stale).is_empty());
+        let rematch = mesh_offers(&s.handle(60 * S, host, &mesh_request(secret, 9, 43, &peers)));
+        assert_ne!(rematch[0].2.token, i.token);
+        assert!(s.handle(60 * S, *h, &relay_req(&i.host_key)).is_empty());
+    }
+
+    #[test]
+    fn mesh_shared_ip() {
+        let mut s = st();
+        let host = a(HOST_V2);
+        let hosted = host_v2(&mut s, S, "-", 1, 4, "-", "-");
+        let (code, secret) = (&hosted[1], &hosted[2]);
+        let guests = [1, 2, 3].map(|p| SocketAddrV4::new(Ipv4Addr::LOCALHOST, p));
+        let peers = guests.map(|guest| intro_of(&join_v2(&mut s, S, guest, code)));
+        let accepted = peers.each_ref().map(|p| p.token.clone()).join(",");
+        assert_eq!(host_v2(&mut s, S, secret, 2, 4, &accepted, "-"), hosted);
+        let req = mesh_request(secret, 3, 42, &peers);
+        let pairs = mesh_offers(&s.handle(S, host, &req));
+        assert_eq!(pairs.len(), 3);
+        // Even when guest requests arrive first, reserve room for all three host links.
+        for (j, h, i) in &pairs {
+            s.handle(S, *j, &relay_req(&i.joiner_key));
+            s.handle(S, *h, &relay_req(&i.host_key));
+        }
+        assert_eq!(s.relays.len(), 1);
+        for (addr, intro) in guests.into_iter().zip(&peers) {
+            s.handle(S, addr, &relay_req(&intro.joiner_key));
+            assert_eq!(s.handle(S, host, &relay_req(&intro.host_key)).len(), 2);
+        }
+        let relays_for_ip = s.relays_by_ip[guests[0].ip()];
+        assert!(relays_for_ip <= 4);
+        assert_eq!(s.occupied(code), 4);
+        let (j, h, i) = &pairs[0];
+        let d = i.guest_data(b"budget");
+        s.relay_total = (0, S);
+        assert!(s.handle(S, *j, &d).is_empty());
+        s.budget = (SEND_BUDGET_RELAY_RESERVE, 2 * S);
+        assert!(s.handle(2 * S, *j, &d).is_empty());
+        assert_eq!(s.handle(3 * S, *h, &i.host_data(b"budget")).len(), 1);
+        s.expire(3 * S + RELAY_SILENCE);
+        assert!(s.relays.is_empty());
+        assert_eq!(s.occupied(code), 4);
+        assert_eq!(
+            host_v2(&mut s, 3 * S + RELAY_SILENCE, secret, 4, 4, &accepted, "-"),
+            hosted
+        );
+    }
+
     #[test]
     fn v2_shared_router() {
         let mut s = st();
@@ -2357,12 +2890,7 @@ mod tests {
         let mut s = st();
         let (h, j) = ("1.1.1.1:1000", "2.2.2.2:2000");
         let i = intro(&mut s, Duration::ZERO, h, j);
-        let asked = |s: &State| {
-            (
-                s.sessions[&i.token].asked_joiner,
-                s.sessions[&i.token].asked_host,
-            )
-        };
+        let asked = |s: &State| (s.links[&i.token].asked_joiner, s.links[&i.token].asked_host);
         assert!(s
             .handle(S, a("9.9.9.9:9"), &relay_req(&i.joiner_key))
             .is_empty());
@@ -2419,7 +2947,7 @@ mod tests {
         assert_eq!(o, vec![(a(j), format!("CCO3 youare\n{j}").into_bytes())]);
     }
     #[test]
-    fn relayed_cco2_request_is_handled_not_forwarded() {
+    fn relayed_cco3_request_is_handled_not_forwarded() {
         let mut s = st();
         let j = "2.2.2.2:2000";
         relayed_pair(&mut s, Duration::ZERO, "1.1.1.1:1000", j);
@@ -2538,7 +3066,14 @@ mod tests {
         let i = relayed_pair(&mut s, Duration::ZERO, h, j);
         s.expire(151 * S);
         assert!(s.handle(151 * S, a(j), &i.guest_data(b"12 a\n")).is_empty());
-        assert!(s.relays.is_empty() && s.sessions.is_empty());
+        assert!(s.relays.is_empty());
+        assert!(s.sessions.contains_key(&i.token));
+        assert_eq!(
+            s.handle(151 * S, a(j), &relay_req(&i.joiner_key))[0].0,
+            a(h)
+        );
+        assert!(s.relays.is_empty());
+        assert_eq!(s.handle(151 * S, a(h), &relay_req(&i.host_key)).len(), 2);
 
         let mut s = st();
         let i = relayed_pair(&mut s, Duration::ZERO, h, j);
@@ -2560,7 +3095,8 @@ mod tests {
             }
         }
         assert_eq!(to_silent_after, 0);
-        assert!(s.relays.is_empty() && s.sessions.is_empty());
+        assert!(s.relays.is_empty());
+        assert!(s.sessions.contains_key(&i.token));
     }
     #[test]
     fn ended_relay_is_logged_with_bytes() {
