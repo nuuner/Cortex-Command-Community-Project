@@ -879,7 +879,9 @@ void NetLobby::SendRequest(const std::string& request) {
 void NetLobby::ReturnFromMatch(NetLinks&& links, Mask guests) {
 	// Never reset to the first lobby's sequence space. Its delayed messages
 	// are still valid for this session, but cannot belong to this return.
-	links.SetScope(s_MatchID, UINT32_MAX);
+	// A normal finish already queued the release in this scope. Setting
+	// the same scope preserves that queue and any early lobby snapshots.
+	links.SetScope(s_MatchID, NetLinks::c_ReturnEpoch);
 	s_Links.emplace(std::move(links));
 	s_GameSocket = s_Links->Socket();
 	s_State = s_LocalPlayer ? State::Joined : State::Hosting;

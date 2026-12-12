@@ -382,7 +382,7 @@ void NetMatch::Control(const NetLinks::Packet& packet) {
 		}
 		return;
 	}
-	if (text == "done") {
+	if (text == "done" && !m_AwaitingReturn) {
 		if (!(m_Finished & (1 << slot))) {
 			m_LastProgress = Clock::now();
 			m_Finished |= 1 << slot;
@@ -484,6 +484,13 @@ void NetMatch::ReceiveDecision(std::string_view packet) {
 
 void NetMatch::Pump() {
 	m_Links.Pump();
+	if (m_AwaitingReturn && !m_Links.AwaitingRelease()) {
+		// NetLinks accepted P1's exact release. Leave any later messages
+		// from the same datagram batch for the returned lobby.
+		m_Links.Take(Channel::Control);
+		m_Finished = m_Peers;
+		return;
+	}
 	while (auto packet = m_Links.Take(Channel::Control)) {
 		Control(*packet);
 		if (!m_Error.empty()) {
@@ -598,7 +605,7 @@ NetMatch::Wait NetMatch::WaitStatus(Clock::time_point start, Clock::time_point n
 	return wait;
 }
 
-void NetMatch::Finish() {
+void NetMatch::Finish(uint64_t returnMatch) {
 	// Keep retransmitting until the slowest player reached the same final tick.
 	const auto start = Clock::now();
 	bool sent = false;
@@ -621,13 +628,33 @@ void NetMatch::Finish() {
 		// to the lobby would otherwise time out while P1 waits for a
 		// missing final confirmation in the old scope.
 		if (!sent && m_Compared[m_Local] == m_Update && (m_Local || m_Finished == m_Peers)) {
+			if (returnMatch && !m_Local) {
+				// Send the release as sequence one in the new scope. The
+				// lobby keeps retrying it until each survivor acknowledges.
+				m_Links.SetScope(returnMatch, NetLinks::c_ReturnEpoch);
+				for (int slot = 1; slot < 4; ++slot) {
+					if (m_Peers & (1 << slot)) {
+						m_Links.Send(slot, "return", Channel::Control);
+					}
+				}
+				m_Links.Flush();
+				return;
+			}
+			if (returnMatch) {
+				m_Finished = 0;
+				m_AwaitingReturn = true;
+				m_Links.ExpectReturn();
+			}
 			Broadcast("done");
 			sent = true;
 		}
 		Pump();
 		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 	}
-	// The peer's acknowledgement can be lost even after we have its final hash.
+	if (returnMatch) {
+		return;
+	}
+	// Command-line matches have no lobby to continue retries after closing.
 	for (auto end = Clock::now() + std::chrono::milliseconds(200); m_Error.empty() && Clock::now() < end;) {
 		Pump();
 		std::this_thread::sleep_for(std::chrono::milliseconds(1));

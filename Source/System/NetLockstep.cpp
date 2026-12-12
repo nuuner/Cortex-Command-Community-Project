@@ -2346,7 +2346,7 @@ void NetLockstep::Stop() {
 		if (s_LeaveIsWanted || (s_StartedFromMenus && System::IsSetToQuit())) {
 			s_Match->Leave();
 		} else if (!s_Desynced && s_SimUpdate > 0 && !s_PeerIsGone) {
-			s_Match->Finish();
+			s_Match->Finish(s_StartedFromMenus ? s_MatchID : 0);
 		}
 		if (!s_Match->Error().empty()) {
 			s_Log << "Lockstep: " << s_Match->Error() << std::endl;

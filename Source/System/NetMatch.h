@@ -48,7 +48,8 @@ namespace RTE {
 		void DropGuest(int slot, std::string_view reason);
 		const std::string& DepartureReason(int slot) const { return m_Reasons[slot]; }
 		void Leave();
-		void Finish();
+		/// For menu matches, hand off to this match's lobby after the final comparison.
+		void Finish(uint64_t returnMatch);
 
 		struct Wait {
 			int slot; //!< Direct peer heard from least recently.
@@ -76,6 +77,7 @@ namespace RTE {
 		Mask m_Loaded = 0;
 		std::optional<NetLinks::Clock::time_point> m_CancelRequestedAt;
 		Mask m_Finished = 0;
+		bool m_AwaitingReturn = false;
 		std::string m_Agreement;
 		std::string m_Error;
 		bool m_Disconnected = false;

@@ -40,6 +40,9 @@ namespace RTE {
 		void SetScope(uint64_t match, uint32_t epoch);
 		/// Guests may accept the first release from P1 only after validating a rebuild.
 		void ExpectRelease(uint32_t epoch);
+		/// The final epoch of each match belongs to its returned lobby.
+		static constexpr uint32_t c_ReturnEpoch = UINT32_MAX;
+		void ExpectReturn();
 		bool AwaitingRelease() const;
 		uint64_t Heartbeats() const;
 		Clock::time_point LastHeard(int slot) const;

@@ -973,6 +973,13 @@ static bool CheckLinks() {
 	expect("only a release changes scope", !survivor.Accept(0, release + "!"));
 	expect("verified release", survivor.Accept(0, release) && survivor.Take(Channel::Control).has_value());
 	expect("stale release", !survivor.Accept(0, old) && !survivor.Take());
+	const auto returning = wire(0, 11, 1, 0, 1, "return", Channel::Control, 0, 1, 42, NetLinks::c_ReturnEpoch);
+	expect("unsolicited return", !survivor.Accept(0, returning));
+	survivor.ExpectReturn();
+	expect("only scoped return", !survivor.Accept(0, wire(0, 11, 1, 0, 1, "resume", Channel::Control, 0, 1, 42, NetLinks::c_ReturnEpoch)) &&
+	       !survivor.Accept(0, wire(0, 11, 1, 0, 1, "return", Channel::Control, 0, 1, 41, NetLinks::c_ReturnEpoch)) &&
+	       !survivor.Accept(0, wire(0, 11, 2, 0, 1, "snapshot", Channel::Control, 0, 1, 42, NetLinks::c_ReturnEpoch)) && survivor.AwaitingRelease());
+	expect("valid return", survivor.Accept(0, returning) && !survivor.AwaitingRelease() && !survivor.Accept(0, release));
 	expect("maximum message", links.Send(1, std::string(16 * 1119, 'a')) && !links.Send(1, std::string(16 * 1119 + 1, 'a')));
 	for (size_t i = 1; i < NetLinks::c_Window; ++i) {
 		expect("fill window", links.Send(1, "input"));
@@ -1110,6 +1117,60 @@ static bool CheckLinks() {
 	host.Dismiss(1);
 	expect("bounded kick retries", notices >= 2 && notices <= 9 && !host.Send(1, "late") && host.Send(2, "still here"));
 	expect("fresh session after kick", host.Bind(1, a, 55) && !host.Accept(1, wire(1, 33, 1, 0, 1, "old", Channel::Control)));
+
+	// Lose P1's first 350 ms of return traffic. P3 must keep the original
+	// session through the handoff and be able to ready with P2 absent.
+	using namespace std::chrono_literals;
+	NetRoster roster;
+	expect("sparse lobby", roster.Join(55, 4) == 1 && roster.Join(44, 4) == 2);
+	roster.Leave(1);
+	host.Unbind(1);
+	host.SetSender({});
+	host.SetScope(42, 4);
+	expect("return binding", second.Bind(0, hostAddress, 44, 42, 4));
+	NetMatch p1(std::move(host), roster.occupied, 0), p3(std::move(second), roster.occupied, 2);
+	for (auto* match: {&p1, &p3}) {
+		match->Loaded(42);
+		match->Submit(1, {}, 1, 23, false);
+	}
+	for (int i = 0; i < 4; ++i) {
+		p1.Pump();
+		p3.Pump();
+	}
+	expect("final comparison", p1.Take() && p3.Take() && p1.Compared(2) == 1 && p3.Compared(0) == 1);
+	if (!allPassed) {
+		return false;
+	}
+	int releasesLost = 0;
+	p1.Links().SetSender([&](int, const sockaddr_in&, std::string_view bytes) {
+		releasesLost += bytes.ends_with("return") || bytes.ends_with("done");
+		return true;
+	});
+	std::thread finishing([&] { p3.Finish(42); });
+	p1.Finish(42);
+	NetLinks lobby(std::move(p1.Links()));
+	lobby.SetScope(42, NetLinks::c_ReturnEpoch);
+	roster.ResetReady();
+	expect("queue returned setup", lobby.Send(2, "snapshot", Channel::Control));
+	for (auto end = NetLinks::Clock::now() + 350ms; NetLinks::Clock::now() < end;) {
+		lobby.Pump();
+		std::this_thread::sleep_for(2ms);
+	}
+	lobby.SetSender({});
+	std::this_thread::sleep_for(25ms);
+	lobby.Pump();
+	finishing.join();
+	lobby.Pump();
+	p3.Links().Pump();
+	expect("retried return", releasesLost >= 2 && p1.Error().empty() && p3.Error().empty() &&
+	       p3.Links().Take(Channel::Control).value_or(NetLinks::Packet{}).payload == "snapshot");
+	const auto ready = std::format("ready {} 1", roster.revision);
+	expect("ready again", p3.Links().Send(0, ready, Channel::Control));
+	p3.Links().Pump();
+	lobby.Pump();
+	const auto message = lobby.Take(Channel::Control);
+	expect("same P3 ready", message && message->slot == 2 && message->payload == ready &&
+	       roster.Ready(roster.GetPlayer(message->slot).session, roster.revision, true) && roster.ready == 4);
 
 	return allPassed;
 }

@@ -258,8 +258,14 @@ void NetLinks::SetScope(uint64_t match, uint32_t epoch) {
 }
 
 void NetLinks::ExpectRelease(uint32_t epoch) {
-	if (auto* peer = m_State->Find(0); peer && epoch == peer->epoch + 1) {
+	if (auto* peer = m_State->Find(0); peer && epoch < c_ReturnEpoch && epoch == peer->epoch + 1) {
 		m_State->releaseEpoch = epoch;
+	}
+}
+
+void NetLinks::ExpectReturn() {
+	if (auto* peer = m_State->Find(0); peer && peer->match && peer->epoch != c_ReturnEpoch) {
+		m_State->releaseEpoch = c_ReturnEpoch;
 	}
 }
 
@@ -322,7 +328,7 @@ bool NetLinks::Accept(int slot, std::string_view wire) {
 		// Keep retrying the old verdict until P1 has it. Only a scoped
 		// release can switch us, even if later traffic overtakes it.
 		if (slot != 0 || m_State->releaseEpoch != epoch || channel != static_cast<uint8_t>(Channel::Control) ||
-		    sequence != 1 || ack || count != 1 || index || wire != "resume") {
+		    sequence != 1 || ack || count != 1 || index || wire != (epoch == c_ReturnEpoch ? "return" : "resume")) {
 			return false;
 		}
 		SetScope(peer->match, epoch);
