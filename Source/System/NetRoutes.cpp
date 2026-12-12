@@ -149,8 +149,18 @@ std::optional<Route> NetRoutes::BestAlternate(Time now, bool requireImprovement)
 	return best;
 }
 
-Route NetRoutes::Choose(Time now, bool failed) {
+Route NetRoutes::Choose(Time now, bool failed, bool setup) {
 	const bool healthy = m_Choice && !failed && m_Paths[static_cast<size_t>(*m_Choice)].Fresh(now);
+	// Forwarding can be measured before the direct challenge is even
+	// issued. Before the first input, settle close calls in favor of direct.
+	const auto& directPath = m_Paths[static_cast<size_t>(Route::Direct)];
+	if (setup && healthy && m_Choice != Route::Direct && directPath.Fresh(now) &&
+	    directPath.Score() < m_Paths[static_cast<size_t>(*m_Choice)].Score() + 10) {
+		m_Choice = Route::Direct;
+		m_Previous.reset();
+		m_Switched = now;
+		return *m_Choice;
+	}
 	if (healthy && now - m_Switched < 2s) {
 		return *m_Choice;
 	}

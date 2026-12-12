@@ -20,6 +20,7 @@ namespace RTE {
 		/// Called once after loading. The host checks all agreements before committing any frame.
 		void Loaded(uint64_t agreement);
 		bool ReleasedForPlay() const { return m_InitialDelay != 0; }
+		NetMesh& Mesh() { return m_Mesh; }
 		Mask Ready() const { return m_Mesh.Ready(); }
 		double MeshRTT() const { return m_Mesh.RTTMS(); }
 		void Stall() { m_Mesh.Stall(); }

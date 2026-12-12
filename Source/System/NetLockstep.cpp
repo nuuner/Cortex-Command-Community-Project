@@ -2524,6 +2524,12 @@ void NetLockstep::Stop() {
 	if (s_Match) {
 		SendHeldBackMessages(s_ArtificialLossPercent, true);
 		for (int slot = 0; slot < c_PlayerCount; ++slot) {
+			if (s_StartedFromMenus && slot != s_LocalPlayer) {
+				const auto& links = s_Match->Links();
+				s_Log << std::format("Mesh inputs to P{}: direct {}, host {}, relay {}.", slot + 1,
+				                     links.SentVia(slot, Route::Direct).inputs, links.SentVia(slot, Route::Host).inputs,
+				                     links.SentVia(slot, Route::Relay).inputs) << std::endl;
+			}
 			if (slot != s_LocalPlayer && IsParticipating(slot)) {
 				s_Log << std::format("Lockstep link: P{} waited {:.3f} ms for P{}.", s_LocalPlayer + 1, s_Group.waitedMS[slot], slot + 1) << std::endl;
 			}
@@ -2794,6 +2800,7 @@ void NetLockstep::StartWhenGameStarts(NetLinks&& links, const NetRoster& roster,
 	links.SetScope(matchID, 0);
 	links.ResetTraffic();
 	s_PendingMatch.emplace(std::move(links), roster.occupied, localPlayer, matchID);
+	NetLobby::ConfigurePairs(s_PendingMatch->Mesh(), s_PendingMatch->Links().Socket());
 }
 
 bool NetLockstep::CancelLoad(std::string_view reason) {

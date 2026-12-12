@@ -32,7 +32,7 @@ namespace RTE {
 		bool AddDirect(const sockaddr_in& endpoint);
 		std::optional<Route> Preferred() const;
 		void Sample(Route path, double rttMS, bool lost, Time now);
-		Route Choose(Time now, bool failed);
+		Route Choose(Time now, bool failed, bool setup = false);
 		std::optional<Route> Backup(Time now, bool overdue) const;
 		double RTTMS() const;
 

@@ -121,6 +121,7 @@ bool ScenarioActivityConfigGUI::CanBeHosted(const Activity& activity) {
 
 void ScenarioActivityConfigGUI::SetEnabled(bool enable, const Activity* selectedActivity, const Scene* selectedScene, const std::vector<Scene*>& scenes) {
 	m_ConfirmReach = -2;
+	m_LANLook = -1;
 	m_CompatibleScenes = scenes;
 	m_CanHost = enable && selectedActivity && CanBeHosted(*selectedActivity);
 	m_SetupApplied = false;
@@ -516,7 +517,12 @@ void ScenarioActivityConfigGUI::UpdateLANLook() {
 	if (int look = joined ? 2 : (inLANGame ? 1 : (askingForName ? 3 : 0)); look != m_LANLook) {
 		m_LANLook = look;
 		// A LAN game always has something to say about how it is coming along, so that gets a row of its own above the button. So does asking for a name, which goes on the row below.
-		const int height = inLANGame ? 352 : askingForName ? 320 : 298;
+		const int contentHeight = inLANGame ? 352 : askingForName ? 320 : 298;
+		auto* notice = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelOnlineNotice"));
+		notice->SetText(NetLobby::c_OnlineNotice);
+		notice->SetPositionRel(10, contentHeight);
+		notice->SetVisible(!joined && m_CanHost && !NetLobby::GetServerAddressText().empty());
+		const int height = contentHeight + (notice->GetVisible() ? notice->GetHeight() : 0);
 		m_ActivityConfigBox->Resize(m_ActivityConfigBox->GetWidth(), height);
 		const int available = dynamic_cast<GUICollectionBox*>(m_GUIControlManager->GetControl("ConfigRoot"))->GetHeight();
 		m_ActivityConfigBox->SetPositionRel(m_ActivityConfigBox->GetRelXPos(), std::min((available - 298) / 2, available - height));

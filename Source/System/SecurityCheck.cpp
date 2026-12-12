@@ -1304,6 +1304,17 @@ static bool CheckMeshRoutes() {
 	routes.Choose(start + 10s, false);
 	expect("stale RTT", routes.RTTMS() == 0);
 
+	NetRoutes setup;
+	setup.Sample(Route::Host, 8, false, start);
+	expect("forward while punching", setup.Choose(start, false, true) == Route::Host);
+	setup.Sample(Route::Direct, 8, false, start + 10ms);
+	expect("direct catches setup tie", setup.Choose(start + 10ms, false, true) == Route::Direct);
+	NetRoutes playing;
+	playing.Sample(Route::Host, 8, false, start);
+	playing.Choose(start, false);
+	playing.Sample(Route::Direct, 8, false, start + 10ms);
+	expect("tie holds during play", playing.Choose(start + 10ms, false) == Route::Host);
+
 	NetRoutes held;
 	held.Sample(Route::Relay, 200, false, start);
 	expect("only proven path", held.Choose(start, false) == Route::Relay);
@@ -1361,6 +1372,99 @@ static bool CheckMeshRoutes() {
 	return allPassed;
 }
 
+static bool CheckOnlineMesh() {
+	bool allPassed = true;
+	auto expect = [&](std::string_view name, bool passed) {
+		if (!passed) {
+			std::cerr << "Security check failed: online mesh " << name << std::endl;
+			allPassed = false;
+		}
+	};
+	NetMesh mesh(1, 7, 42);
+	const std::string wire = "CCO3 pair\n000000000000002a\n7\n0000000000000063\n2\naaaaaaaaaaaaaaaa\nbbbbbbbbbbbbbbbb\n127.0.0.1:34561\n127.0.0.1:34562";
+	auto offer = NetLobbyServer::Parse(wire);
+	auto server = offer.Public;
+	server.sin_port = htons(34560);
+	NetLinks links(1);
+	expect("bind host", links.Bind(0, offer.Public, 88));
+	links.SetService(server, false);
+	links.ExpectMatch(42);
+	expect("early notice before load", links.AcceptFrom(server, wire));
+	links.SetScope(42, 0);
+	NetLobbyServer::Reply notice;
+	expect("early delivery", !links.TakeOffer(6, notice) && links.TakeOffer(7, notice));
+	expect("reject spoof", !links.AcceptFrom(offer.LAN, wire) && !links.TakeOffer(7, notice));
+	expect("no P1 binding", !mesh.AcceptOffer(offer));
+	expect("P1 binding", mesh.Offer(2, 99, {}, 7));
+	auto previousMatch = offer;
+	previousMatch.Match = 41;
+	expect("old offer", !mesh.AcceptOffer(previousMatch));
+	auto stale = offer;
+	stale.Revision = 6;
+	expect("old revision", !mesh.AcceptOffer(stale));
+	stale = offer;
+	stale.PairID = 98;
+	expect("reused slot", !mesh.AcceptOffer(stale));
+	stale = offer;
+	stale.PeerSlot = 3;
+	expect("vacant slot", !mesh.AcceptOffer(stale));
+	expect("current offer and retry", mesh.AcceptOffer(offer) && mesh.AcceptOffer(offer));
+	expect("bind pair", links.BindPair(2, 99, 42, 0));
+	links.AddOffer(2, notice);
+	std::vector<sockaddr_in> probes;
+	links.SetSender([&](int, const sockaddr_in& endpoint, std::string_view packet) {
+		if (packet.starts_with("CCP1") && packet[5] == 2 && packet[7] == 0) {
+			probes.push_back(endpoint);
+		}
+		return true;
+	});
+	links.Flush();
+	expect("public and LAN probes", probes.size() == 2 && probes[0].sin_port == offer.Public.sin_port && probes[1].sin_port == offer.LAN.sin_port);
+	const std::string relayed = "CCO3 relayed\naaaaaaaaaaaaaaaa";
+	expect("reject spoofed relay notice", !links.AcceptFrom(offer.Public, relayed));
+	expect("bind scoped relay", links.AcceptFrom(server, relayed));
+	expect("renew revision", mesh.Renew("renew 0000000000000008") && !mesh.AcceptOffer(offer));
+	notice.Revision = 8;
+	notice.Token.assign(16, 'c');
+	expect("replace expired credentials", mesh.AcceptOffer(notice));
+	links.AddOffer(2, notice);
+	expect("retired relay", !links.AcceptFrom(server, relayed));
+	links.RemovePairs();
+	expect("reject after return", !links.AcceptFrom(server, wire));
+	// An online P1 must not provide unverified LAN addresses by stripping
+	// the service revision from a binding.
+	links.SetScope(43, 0);
+	NetLinks host;
+	expect("rebind host", host.Bind(1, offer.LAN, 88, 43));
+	NetMesh rematch(1, 7, 43);
+	host.SetSender([&](int, const sockaddr_in&, std::string_view packet) {
+		return links.AcceptFrom(offer.Public, packet);
+	});
+	expect("stripped binding", host.Send(1, "pair 200000000000000637f00000112340000000000000000", NetLinks::Channel::Control));
+	host.Flush();
+	expect("no online downgrade", !rematch.Load(links));
+	offer.Revision = 8;
+	mesh.Revoke(2);
+	expect("revoked slot", !mesh.AcceptOffer(offer));
+
+	NetMesh authority(0, 7, 44);
+	NetLinks hostLinks;
+	expect("admitted guests", hostLinks.Bind(1, offer.Public, 10, 44) && hostLinks.Bind(2, offer.LAN, 11, 44));
+	Mask snapshot = 0;
+	std::array<uint64_t, 3> pairIDs{};
+	authority.SetRequest([&](Mask active, const std::array<uint64_t, 3>& ids, uint64_t) {
+		snapshot = active;
+		pairIDs = ids;
+		return uint64_t{1};
+	});
+	expect("frozen guest pair", authority.Load(hostLinks) && snapshot == 7 && pairIDs[0] && !pairIDs[1] && !pairIDs[2]);
+	authority.Revoke(1);
+	authority.Revoke(2);
+	authority.Pump(hostLinks);
+	expect("simultaneous departure closes pairs", snapshot == 1 && !pairIDs[0]);
+	return allPassed;
+}
+
 static bool CheckMeshLinks() {
 	bool allPassed = true;
 	auto expect = [&](std::string_view name, bool passed) {
@@ -1378,6 +1482,27 @@ static bool CheckMeshLinks() {
 		return result;
 	};
 	const auto server = address(34560), a = address(34561), b = address(34562);
+	// A scoped probe cannot be echoed before the first load reaches the
+	// guest. Drop that direct release and look for the same sequence via relay.
+	{
+		NetLinks host;
+		const std::string token(16, 'c'), key(16, 'd');
+		const auto header = NetLobbyServer::RelayHeader(token, key);
+		expect("dual host paths", host.Bind(1, b, 55) && host.AddPath(1, Route::Relay, server) && host.SetRelay(1, token, key));
+		std::vector<std::string> loads;
+		host.SetSender([&](int, const sockaddr_in&, std::string_view wire) {
+			if (wire.ends_with("load")) {
+				loads.emplace_back(wire);
+			}
+			return true;
+		});
+		host.SetScope(92, 0);
+		expect("queue release", host.Send(1, "load", Channel::Control));
+		host.Flush();
+		std::this_thread::sleep_for(std::chrono::milliseconds(25));
+		host.Flush();
+		expect("release via alternate", loads.size() == 2 && loads[1] == header + loads[0]);
+	}
 	// Prove two paths, drop the direct send and acknowledge the retry over
 	// the service. Neither the retry nor its ACK can be an RTT observation.
 	{
@@ -2357,6 +2482,7 @@ bool SecurityCheck::Run() {
 	bool permissionsPassed = CheckPermissions();
 	bool rosterPassed = CheckRoster();
 	bool linksPassed = CheckLinks();
+	bool onlineMeshPassed = CheckOnlineMesh();
 	bool meshLinksPassed = CheckMeshLinks();
 	bool meshRoutesPassed = CheckMeshRoutes();
 	bool framesPassed = CheckFrames();
@@ -2368,7 +2494,7 @@ bool SecurityCheck::Run() {
 	bool recoveryPassed = CheckRecovery();
 	bool lockDownPassed = CheckLockDown();
 	bool settingsNamesPassed = CheckSettingsNames(); // Last, since it changes the settings in memory.
-	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && fragmentsPassed && lobbyServerPassed && inputLinesPassed && literalParserPassed && networkRulesPassed && permissionsPassed && rosterPassed && linksPassed && meshLinksPassed && meshRoutesPassed && framesPassed && meshFramesPassed && meshBoundaryPassed && meshRepairPassed && waitsPassed && groupPassed && recoveryPassed && lockDownPassed && settingsNamesPassed;
+	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && fragmentsPassed && lobbyServerPassed && inputLinesPassed && literalParserPassed && networkRulesPassed && permissionsPassed && rosterPassed && linksPassed && onlineMeshPassed && meshLinksPassed && meshRoutesPassed && framesPassed && meshFramesPassed && meshBoundaryPassed && meshRepairPassed && waitsPassed && groupPassed && recoveryPassed && lockDownPassed && settingsNamesPassed;
 	if (allPassed) {
 		std::cerr << "Security check passed." << std::endl;
 	}

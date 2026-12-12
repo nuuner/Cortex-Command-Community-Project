@@ -4,6 +4,7 @@
 #include "NetRules.h"
 
 #include <array>
+#include <utility>
 
 namespace RTE {
 
@@ -16,7 +17,12 @@ namespace RTE {
 		bool Confirmed() const;
 		/// P1 queues one introduction per remote guest before any load agreement.
 		bool Load(NetLinks& links);
-		bool Offer(int remote, uint64_t pair, const sockaddr_in& candidate);
+		bool Offer(int remote, uint64_t pair, const sockaddr_in& candidate, uint64_t revision = 0);
+		bool AcceptOffer(const NetLobbyServer::Reply& reply);
+		/// P1's lobby owns the registration secret and monotonic service revision.
+		using Request = std::function<uint64_t(Mask, const std::array<uint64_t, 3>&, uint64_t)>;
+		void SetRequest(Request request) { m_Request = std::move(request); }
+		bool Renew(std::string_view message);
 		void Revoke(int remote);
 
 		void Stall() { m_Stalled = true; }
@@ -26,6 +32,13 @@ namespace RTE {
 
 	private:
 		bool Introduce(NetLinks& links);
+		void RequestOffers(NetLinks& links, bool initial);
+		Request m_Request;
+		uint64_t m_Revision = 0;
+		NetLinks::Clock::time_point m_Refresh{};
+		NetLinks::Clock::time_point m_Retry{};
+		Mask m_Notify = 0;
+		bool m_Changed = false;
 		bool BindOffer(NetLinks& links, int remote);
 		int m_Local;
 		Mask m_Active;

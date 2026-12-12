@@ -611,7 +611,7 @@ def start_lobby_server(output, stats_dir=None, bind="127.0.0.1:0"):
     raise RuntimeError("The lobby server didn't start: " + log_path.read_text())
 
 
-def start_delay_proxy(server_address, delay, stop, drop_once=None, race=None, reports=None):
+def start_delay_proxy(server_address, delay, stop, drop_once=None, race=None, reports=None, mesh=None):
     """Puts the lobby server `delay` seconds further away each way, until `stop` is set; returns the thread and the address to use instead.
     Each client gets an upstream socket of its own on its own IP, so the server tells clients apart, introduces and relays them as it would without the proxy.
     By default, drop direct traffic on upstream sockets. In the relay race test, forward the first guest's direct hellos but delay the answer until both peers ask for relay."""
@@ -658,6 +658,20 @@ def start_delay_proxy(server_address, delay, stop, drop_once=None, race=None, re
                                     frozen = int(fields[11])
                                     # A rejection for a confirmed seat must do nothing.
                                     front.sendto(b"CCO3 expired\n" + fields[1] + b"\n" + fields[12].split(b",")[0] + b"\n" + fields[11], sender)
+                        if mesh is not None and mesh.get("replayed") and data.startswith(b"CCO3 data\n"):
+                            link = data[56:] if data[44:48] == b"CCF1" else data[44:]
+                            if link[:4] in (b"CCP1", b"CCL2") and int.from_bytes(link[17:25], "big") == mesh["first"]:
+                                mesh["stale"] = True
+                            if data[10:26] in mesh["retired"]:
+                                mesh["stale"] = True
+                        # Delay the forwarding leg through P3's host relay. A real guest
+                        # relay can beat it, but only one fits the shared-IP quota.
+                        if mesh is not None and data.startswith(b"CCO3 data\n") and data[44:48] == b"CCF1":
+                            heapq.heappush(due, (time.monotonic() + 0.025, next(order), upstreams[sender], data, server))
+                            continue
+                        if mesh is not None and data.startswith(b"CCO3 pairs\n"):
+                            fields = data.rstrip().split(b"\n")
+                            mesh.setdefault(int(fields[3], 16), []).append(tuple(fields[4:]))
                         if reports is not None and data.partition(b"\n")[0].endswith((b" stats", b" desync")):
                             reports.add(data.partition(b"\n")[0])
                         if sender not in upstreams:
@@ -700,6 +714,17 @@ def start_delay_proxy(server_address, delay, stop, drop_once=None, race=None, re
                                 data = prefix + b"\n%d" % (rejected - 1)
                             elif int(rev) > rejected:
                                 race.add("retried stale")
+                        if mesh is not None and data.startswith(b"CCO3 pair\n"):
+                            fields = data.split(b"\n")
+                            match = int(fields[1], 16)
+                            if match == mesh.setdefault("first", match):
+                                mesh.setdefault("retired", set()).add(fields[5])
+                            # Inject an old offer after the retry has a new scope.
+                            old = mesh.setdefault("old", {})
+                            if key.data in old and old[key.data][0] != match:
+                                front.sendto(old[key.data][1], key.data)
+                                mesh["replayed"] = True
+                            old.setdefault(key.data, (match, data))
                         if drop_once and data.startswith(tuple(drop_once)):
                             drop_once.remove(next(prefix for prefix in drop_once if data.startswith(prefix)))
                             continue
@@ -716,7 +741,7 @@ def start_delay_proxy(server_address, delay, stop, drop_once=None, race=None, re
                             upstreams[sender].sendto(data, key.data)
                         elif data.startswith(b"L reply\n"):
                             held_reply = (sender, data, key.data)
-                        elif "released" in race and sender == held_reply[2] and key.data == held_reply[0]:
+                        elif data.startswith(b"CCL2") and "released" in race and sender == held_reply[2] and key.data == held_reply[0]:
                             race.add("accepted late reply")
             while due and due[0][0] <= time.monotonic():
                 _, _, sock, data, to = heapq.heappop(due)
@@ -1300,6 +1325,7 @@ def check_group(exe, output, count=4, chat=False, online=None, stats=None, force
     drop_once = set()
     race = set()
     reports = set()
+    mesh = {}
     try:
         if online or reporting:
             server, address = start_lobby_server(output, stats_dir)
@@ -1307,6 +1333,9 @@ def check_group(exe, output, count=4, chat=False, online=None, stats=None, force
             # Force independent loss of P1's first peer notice and a relay notice.
             drop_once.update((b"CCO3 peer\nhost\n", b"CCO3 relayed\n"))
             proxy, address = start_delay_proxy(address, 0, stop, drop_once, race, reports)
+        elif online == "mixed":
+            drop_once.add(b"CCO3 pair\n")
+            proxy, address = start_delay_proxy(address, 0, stop, drop_once, reports=reports, mesh=mesh)
         elif reporting and not stats and online != "list":
             # Observe requests before parsing so even a rejected packet fails the opt-out test.
             proxy, address = start_delay_proxy(address, 0, stop, reports=reports)
@@ -1379,6 +1408,9 @@ def check_group(exe, output, count=4, chat=False, online=None, stats=None, force
                 time.sleep(0.05)
             return [lan_checks(output / f"P{slot}") for slot in slots]
 
+        if online in ("list", "code"):
+            barrier("SEEN")
+            assert "relayed " not in (output / "lobby_server.log").read_text(), "healthy lobby consumed relay quota"
         group = barrier("CANCEL")
         host = group[0]
         assert group[-1]["games"]["listed"] == ("" if online == "code" else f"{count - 1}/4"), group[-1]["games"]
@@ -1428,6 +1460,14 @@ def check_group(exe, output, count=4, chat=False, online=None, stats=None, force
                 assert f"Code: {code}" in returned[0]["hosting_text"], returned[0]
             if online == "mixed":
                 check_mixed(launched, returned, code)
+                initial = mesh.get(int(host["cancelled"]["match"]), [])
+                retry = mesh.get(int(launched[0]["match"]), [])
+                assert initial and retry and mesh.get("replayed"), "missing online guest pair introductions"
+                assert len(set(retry[0])) == 6 and retry[0][:3] == initial[0][:3], "invalid seat sessions"
+                assert not set(initial[0][3:]).intersection(retry[0][3:]), "reused pair ID"
+                assert 0 in mesh, "missing pair teardown on cancellation"
+                assert not mesh.get("stale"), "traffic from cancelled launch after replayed offer"
+                assert "relay refused" in (output / "lobby_server.log").read_text(), "expected shared-IP relay refusal"
                 if not controls and not reporting:
                     check_relay_loss(output, server, address, code)
         if reporting:
@@ -1449,22 +1489,35 @@ def check_group(exe, output, count=4, chat=False, online=None, stats=None, force
             assert proc.wait(timeout=20) == 0
         if not stats:
             assert not reports, reports
+        routes = {}
         for slot in slots:
             log = (output / f"P{slot}/process.log").read_text(errors="replace")
             played = log.partition("first update released.")[2]
-            if not online:
-                assert f"Lockstep mesh: {count - 1} confirmed peers." in log, log[-2000:]
+            assert f"Lockstep mesh: {count - 1} confirmed peers." in log, log[-2000:]
+            for peer, direct, host_leg, relay in re.findall(r"Mesh inputs to P(\d): direct (\d+), host (\d+), relay (\d+)", played):
+                routes.setdefault((slot, int(peer)), tuple(map(int, (direct, host_leg, relay))))
             largest = int(re.findall(r"largest datagram sent (\d+) bytes", played)[0])
             sent = int(re.findall(r"0 of (\d+) datagrams were thrown away", played)[0])
             assert 0 < int(launched[slot - 1]["max_wire_bytes"]) <= largest <= 1200 and sent > 0, log[-2000:]
             assert "DESYNCED" not in log and log.count("Lockstep: DESYNC!") == int(bool(force_desync) and slot in (1, 3)), log[-2000:]
             assert log.count("launch cancelled before the first update") == 1 and log.count("first update released") == ({1: 4, 2: 2, 3: 3, 4: 4}[slot] if controls else 1), log[-2500:]
+        assert all(sum(routes.get((a, b), ())) > 0 for a in slots for b in slots if a != b), routes
+        if online in ("list", "code"):
+            assert all(routes[a, b][0] > 0 for a in slots for b in slots if a != b), routes
+        if online == "mixed":
+            assert routes[2, 4][0] and routes[4, 2][0], routes
+            assert {max(range(3), key=routes[3, peer].__getitem__) for peer in (2, 4)} == {1, 2}, routes
         if online:
             server_log = (output / "lobby_server.log").read_text()
             assert server_log.count("new game from") == 1
             if online == "list" and not reporting and not controls:
                 # The host quit from the live match. Check release on the
                 # same socket even though no links returned to the lobby.
+                # The service flushes its event log once a second.
+                deadline = time.monotonic() + 3
+                while "disbanded game from" not in server_log and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                    server_log = (output / "lobby_server.log").read_text()
                 assert server_log.count("disbanded game from") == 1, server_log
         listing = "private code" if online == "code" else f"{online or 'LAN'} {count - 1}/4 listing"
         print(f"{listing}, {count} slots, two CPUs, rejected switch, readiness reset, load timeout and retry passed")

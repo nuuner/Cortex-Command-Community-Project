@@ -43,6 +43,7 @@
 #include <utility>
 
 #include "NetLobbyServer.h"
+#include "NetMesh.h"
 #include "NetSocket.h"
 
 using namespace RTE;
@@ -509,6 +510,38 @@ void NetLobby::DisbandOnline(int socket) {
 	}
 }
 
+void NetLobby::ConfigurePairs(NetMesh& mesh, int socket) {
+	if (!IsHosting() || !IsOnline() || std::popcount(s_Roster.occupied) < 3) {
+		return;
+	}
+	// The match exclusively owns this socket until cancellation or return.
+	// Use only the admitted sessions of surviving frozen slots.
+	mesh.SetRequest([socket](Mask active, const std::array<uint64_t, 3>& ids, uint64_t retry) {
+		std::array<std::string, 4> tokens;
+		for (int slot = 1; slot < 4; ++slot) {
+			if (active & (1 << slot)) {
+				tokens[slot] = s_Guests[slot].token;
+			}
+		}
+		const auto revision = retry ? retry : ++s_HostRevision;
+		const auto request = NetLobbyServer::Pairs(s_HostSecret, revision, s_MatchID, tokens, ids);
+		if (!request.empty()) {
+			SendToServer(socket, request, false);
+		}
+		return revision;
+	});
+}
+
+static void ClosePairs(NetLinks& links) {
+	if (!s_LocalPlayer && NetLobby::IsOnline() && std::popcount(s_Roster.occupied) >= 3) {
+		const auto close = NetLobbyServer::Pairs(s_HostSecret, ++s_HostRevision, 0, {}, {});
+		for (int repeat = 0; repeat < 3; ++repeat) {
+			SendToServer(links.Socket(), close, false);
+		}
+	}
+	links.RemovePairs();
+}
+
 void NetLobby::MaintainCode(int socket) {
 	if (s_State == State::Playing && !s_LocalPlayer && IsOnline() && Clock::now() - s_LastUnhost >= std::chrono::minutes(1)) {
 		SendToServer(socket, NetLobbyServer::Unhost(s_HostSecret, ++s_HostRevision), false);
@@ -927,7 +960,7 @@ void NetLobby::ReturnFromMatch(NetLinks&& links, Mask guests) {
 	// are still valid for this session, but cannot belong to this return.
 	// A normal finish already queued the release in this scope. Setting
 	// the same scope preserves that queue and any early lobby snapshots.
-	links.RemovePairs();
+	ClosePairs(links);
 	links.SetScope(s_MatchID, NetLinks::c_ReturnEpoch);
 	s_Links.emplace(std::move(links));
 	s_GameSocket = s_Links->Socket();
@@ -1061,7 +1094,7 @@ void NetLobby::CancelStart(std::string_view reason) {
 }
 
 void NetLobby::ReturnFromStart(NetLinks&& links, std::string_view reason) {
-	links.RemovePairs();
+	ClosePairs(links);
 	// Keep the same sessions and ordered queues: a guest still in its loader
 	// will receive the cancellation before the next unready snapshot.
 	s_Links.emplace(std::move(links));
@@ -1186,6 +1219,9 @@ void NetLobby::HandleHostSide(const std::string& received, const sockaddr_in& se
 			if (!relayed || !s_Roster.GetPlayer(slot).name.empty()) {
 				return;
 			}
+			// A relay notice may already have reached the tentative link.
+			// Require a fresh challenge before trusting that direct endpoint.
+			s_Links->Unbind(slot);
 			break;
 		}
 	}
@@ -1208,6 +1244,10 @@ void NetLobby::HandleHostSide(const std::string& received, const sockaddr_in& se
 	if (!s_Links->Bind(slot, sender, s_Roster.GetPlayer(slot).session) || (relayed && !s_Links->SetRelay(slot, token, intro->Peer.Key))) {
 		RemoveGuest(slot);
 		return;
+	}
+	if (IsOnline()) {
+		s_Links->SetService(*s_ServerAddress, s_ForceRelay);
+		s_Links->AddOffer(slot, intro->Peer);
 	}
 	if (!s_Guests[slot].pendingRevision) {
 		answer(std::format("{}\n{}", slot, s_Roster.GetPlayer(slot).session));
@@ -1335,7 +1375,9 @@ void NetLobby::UpdateRoster() {
 		if (IsHosting()) {
 			HandleRequest(packet->slot, packet->payload);
 		} else {
-			Fuzzing::SaveSeed("lobby-joiner", packet->payload);
+			if (!packet->payload.starts_with("pair ")) {
+				Fuzzing::SaveSeed("lobby-joiner", packet->payload);
+			}
 			HandleJoinerSide(packet->payload);
 			if (!s_Links || s_GameIsToStart) {
 				return;
@@ -1416,10 +1458,17 @@ void NetLobby::HandleServerMessage(std::string_view datagram, const sockaddr_in&
 	// Server notices can contain private keys. Never record the raw traffic.
 	using Kind = NetLobbyServer::Reply::Kind;
 	NetLobbyServer::Reply reply = NetLobbyServer::Parse(datagram);
-	if (reply.What == Kind::None || reply.What == Kind::Pair) {
+	if (reply.What == Kind::None) {
 		return;
 	}
-	if (reply.What != Kind::Peer && reply.What != Kind::Hosted && reply.What != Kind::Expired) {
+	const bool relayNotice = reply.What == Kind::RelayAsked || reply.What == Kind::Relayed;
+	if (s_Links && (relayNotice || reply.What == Kind::Pair)) {
+		s_Links->AcceptFrom(sender, datagram);
+	}
+	if (reply.What == Kind::Pair) {
+		return;
+	}
+	if (!relayNotice && reply.What != Kind::Peer && reply.What != Kind::Hosted && reply.What != Kind::Expired && reply.What != Kind::YouAre) {
 		Fuzzing::SaveSeed("lobby-server-message", std::string(datagram));
 	}
 	s_ServerAnswered = true;
@@ -1723,6 +1772,10 @@ void NetLobby::Update() {
 				if (!s_Links->Bind(0, sender, session) || (s_RelayedTime && !s_Links->SetRelay(0, s_Session->Token, s_Session->Key))) {
 					LeaveBecause("Could not establish the host link.");
 					return;
+				}
+				if (s_Session) {
+					s_Links->SetService(*s_ServerAddress, s_ForceRelay);
+					s_Links->AddOffer(0, *s_Session);
 				}
 			}
 		}

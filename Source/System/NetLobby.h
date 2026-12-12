@@ -13,12 +13,14 @@ namespace RTE {
 	class GameActivity;
 
 	class NetLinks;
+	class NetMesh;
 	class NetRoster;
 
 	/// Discovery, admission, setup and launch for a host and up to three guests.
 	class NetLobby {
 
 	public:
+		static constexpr auto c_OnlineNotice = "In listed and private online games, all players may see your IP address.\nRelays do not encrypt traffic.";
 		static constexpr int c_SimVersion = 23; //!< Goes up with every change to the game that makes its simulation play out differently, or that an older build couldn't start a game with, since builds of the same game version can't be told apart otherwise.
 
 		/// Who can join a hosted game: machines on the network, anyone through the lobby server's list, or only those who have its code.
@@ -91,6 +93,9 @@ namespace RTE {
 
 		/// Gets who can join the hosted game.
 		static Reach GetHostedReach();
+
+		/// Give only the online host authority to request introductions for this match.
+		static void ConfigurePairs(NetMesh& mesh, int socket);
 
 		/// Keep an unlisted match's code reserved on the original game socket.
 		static void MaintainCode(int socket);

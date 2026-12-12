@@ -11,6 +11,7 @@
 #include "NetRoutes.h"
 
 using namespace RTE;
+using namespace std::chrono_literals;
 
 namespace {
 	using namespace NetFragments;
@@ -56,7 +57,16 @@ namespace {
 		Clock::time_point nextRecoveryRetry{};
 	};
 
+	struct RelayOffer {
+		std::string token;
+		std::string key;
+		bool requested = false;
+		Clock::time_point next{};
+		std::chrono::milliseconds retry{500};
+	};
+
 	struct Peer {
+		RelayOffer offer;
 		NetRoutes routes;
 		int slot = 0;
 		uint64_t session = 0;
@@ -128,6 +138,9 @@ struct NetLinks::State {
 	int local;
 	int socket;
 	Sender sender;
+	sockaddr_in service{};
+	bool forceRelay = false;
+	std::array<std::optional<NetLobbyServer::Reply>, 4> offers;
 	std::array<std::optional<Peer>, 4> peers;
 	size_t next = 0;
 	std::array<std::array<Traffic, 3>, 4> traffic{};
@@ -202,6 +215,11 @@ struct NetLinks::State {
 			if (retry && path == message->lastPath) {
 				if (auto alternate = peer.routes.Backup(now, true)) {
 					path = alternate;
+				} else if (channel == static_cast<uint8_t>(Channel::Control) && path == Route::Direct &&
+				           !peer.routes.RTTMS() && !peer.routes.relayHeader.empty()) {
+					// Before load/resume/return arrives the remote cannot echo
+					// a new-scope probe. Try the authenticated relay on retry.
+					path = Route::Relay;
 				}
 			} else if (!retry) {
 				overlap = peer.routes.Backup(now, false);
@@ -254,8 +272,12 @@ struct NetLinks::State {
 				}
 				return false;
 			}
-			if (overlap) {
-				SendVia(peer, *overlap, wire);
+			const bool duplicate = overlap && SendVia(peer, *overlap, wire);
+			if (message && channel == static_cast<uint8_t>(Channel::Input)) {
+				++traffic[slot][static_cast<size_t>(*path)].inputs;
+				if (duplicate) {
+					++traffic[slot][static_cast<size_t>(*overlap)].inputs;
+				}
 			}
 			if (message) {
 				// Neither a redundant history copy nor a retry has an unambiguous send time.
@@ -375,6 +397,7 @@ const sockaddr_in* NetLinks::DirectEndpoint(int slot) const {
 
 void NetLinks::RemovePairs() {
 	m_State->forwarding = false;
+	m_State->offers = {};
 	if (m_State->local) {
 		for (int slot = 1; slot < 4; ++slot) {
 			m_State->peers[slot].reset();
@@ -402,6 +425,51 @@ bool NetLinks::SetRelay(int slot, std::string_view token, std::string_view key) 
 		routes.relayHeader = std::move(header);
 	}
 	return true;
+}
+
+void NetLinks::SetService(const sockaddr_in& endpoint, bool forceRelay) {
+	m_State->service = endpoint;
+	m_State->forceRelay = forceRelay;
+}
+
+bool NetLinks::HasService() const { return m_State->service.sin_port != 0; }
+
+void NetLinks::AddOffer(int slot, const NetLobbyServer::Reply& offer) {
+	auto* peer = m_State->Find(slot);
+	const auto& service = m_State->service;
+	if (!peer || !service.sin_port || NetLobbyServer::RelayHeader(offer.Token, offer.Key).empty()) {
+		return;
+	}
+	if (!m_State->forceRelay) {
+		for (const auto& candidate: {offer.Public, offer.LAN}) {
+			// A remote service must not be able to target local ports.
+			if (!SameEndpoint(candidate, service) && (ntohl(candidate.sin_addr.s_addr) >> 24 != 127 || ntohl(service.sin_addr.s_addr) >> 24 == 127)) {
+				AddPath(slot, Route::Direct, candidate);
+			}
+		}
+	}
+	auto& relay = peer->offer;
+	if (relay.token != offer.Token || relay.key != offer.Key) {
+		// Expired guest credentials may be replaced. Leave all direct
+		// candidates, forwarding and the logical streams intact.
+		if (!relay.token.empty()) {
+			peer->routes.Forget(Route::Relay);
+			peer->routes.relayHeader.clear();
+		}
+		relay = {offer.Token, offer.Key, false, Clock::now() + 500ms};
+	}
+}
+
+bool NetLinks::TakeOffer(uint64_t revision, NetLobbyServer::Reply& offer) {
+	for (auto& pending: m_State->offers) {
+		// A service notice may overtake P1's reliable binding or renewal.
+		if (pending && pending->Revision <= revision) {
+			offer = std::move(*pending);
+			pending.reset();
+			return true;
+		}
+	}
+	return false;
 }
 
 bool NetLinks::IsRelayed(int slot) const {
@@ -439,7 +507,12 @@ void NetLinks::Dismiss(int slot) {
 	Unbind(slot);
 }
 
-void NetLinks::ExpectMatch(uint64_t match) { m_State->nextMatch = match; }
+void NetLinks::ExpectMatch(uint64_t match) {
+	if (m_State->nextMatch != match) {
+		m_State->offers = {};
+	}
+	m_State->nextMatch = match;
+}
 
 std::chrono::milliseconds NetLinks::LongestSilence() const {
 	return std::chrono::duration_cast<std::chrono::milliseconds>(m_State->longestSilence);
@@ -466,6 +539,8 @@ void NetLinks::SetScope(uint64_t match, uint32_t epoch) {
 			peer->epoch = epoch;
 			peer->streams = {};
 			peer->routes.ResetMeasurements();
+			// A new scope needs fresh measurements even on healthy paths.
+			peer->offer.next = Clock::now() + 500ms;
 			for (auto& candidate: peer->routes.direct) {
 				candidate.nonce = 0;
 				candidate.retry = {};
@@ -739,6 +814,37 @@ void NetLinks::SetSender(Sender sender) { m_State->sender = std::move(sender); }
 int NetLinks::Socket() const { return m_State->socket; }
 
 bool NetLinks::AcceptFrom(const sockaddr_in& source, std::string_view wire) {
+	if (NetLobbyServer::IsServerMessage(wire) && !wire.starts_with(NetLobbyServer::c_DataPrefix)) {
+		if (!m_State->service.sin_port || !SameEndpoint(source, m_State->service)) {
+			return false;
+		}
+		using Kind = NetLobbyServer::Reply::Kind;
+		auto reply = NetLobbyServer::Parse(wire);
+		if (reply.What == Kind::Pair) {
+			const auto* host = m_State->Find(0);
+			const bool prepared = m_State->nextMatch == reply.Match;
+			if (!host || reply.PeerSlot == m_State->local || (!prepared && (!m_State->forwarding || host->match != reply.Match))) {
+				return false;
+			}
+			auto& pending = m_State->offers[reply.PeerSlot];
+			if (!pending || pending->Revision < reply.Revision) {
+				pending = std::move(reply);
+			}
+			return true;
+		}
+		if (reply.What == Kind::RelayAsked || reply.What == Kind::Relayed) {
+			for (auto& peer: m_State->peers) {
+				if (peer && peer->offer.token == reply.Token) {
+					if (reply.What == Kind::RelayAsked) {
+						peer->offer.requested = true;
+						return true;
+					}
+					return AddPath(peer->slot, Route::Relay, source) && SetRelay(peer->slot, reply.Token, peer->offer.key);
+				}
+			}
+		}
+		return false;
+	}
 	for (int slot = 0; slot < 4; ++slot) {
 		Peer* peer = m_State->Find(slot);
 		if (!peer) {
@@ -827,7 +933,19 @@ void NetLinks::Flush() {
 				m_State->SendVia(*peer, path, Probe(m_State->local, slot, *peer, id, false, true));
 			}
 		}
-		peer->routes.Choose(now, false);
+		const bool setup = peer->match && !peer->epoch && !peer->streams[static_cast<size_t>(Channel::Input)].queued;
+		const auto selected = peer->routes.Choose(now, false, setup);
+		auto& offer = peer->offer;
+		// During admission the guest alone decides when punching has failed.
+		if (!offer.key.empty() && now >= offer.next && ((peer->match && m_State->forwarding) || offer.requested)) {
+			// Request standby on demand. A refusal never affects admission.
+			const double rtt = peer->routes.RTTMS();
+			const bool need = !rtt || (peer->routes.relayHeader.empty() && (offer.requested || selected == Route::Host || rtt > 80));
+			if (need && m_State->Write(*peer, Route::Relay, m_State->service, NetLobbyServer::Relay(offer.key))) {
+				offer.next = now + offer.retry;
+				offer.retry = std::min(5000ms, 2 * offer.retry);
+			}
+		}
 	}
 	// Drain interactive traffic across every peer before starting any bulk transfer.
 	for (uint8_t channel = 0; channel < c_Channels; ++channel) {

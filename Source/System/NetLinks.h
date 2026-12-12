@@ -12,6 +12,7 @@
 struct sockaddr_in;
 
 namespace RTE {
+	namespace NetLobbyServer { struct Reply; }
 
 	enum class Route { Direct, Host, Relay };
 
@@ -45,6 +46,11 @@ namespace RTE {
 		void RemovePairs();
 		/// Bind or add the service endpoint first. Only this slot uses these credentials.
 		bool SetRelay(int slot, std::string_view token, std::string_view key);
+		/// The lobby authenticates admission, the mesh authenticates pair scope.
+		void SetService(const sockaddr_in& endpoint, bool forceRelay);
+		bool HasService() const;
+		void AddOffer(int slot, const NetLobbyServer::Reply& offer);
+		bool TakeOffer(uint64_t revision, NetLobbyServer::Reply& offer);
 		bool IsRelayed(int slot) const;
 		void Unbind(int slot);
 		/// Retry the final host removal notice up to a short deadline, then revoke the session.
@@ -69,6 +75,7 @@ namespace RTE {
 		size_t MaxWireBytes() const;
 		struct Traffic {
 			uint64_t datagrams = 0;
+			uint64_t inputs = 0;
 			uint64_t bytes = 0;
 		};
 		Traffic SentVia(int slot, Route path) const;

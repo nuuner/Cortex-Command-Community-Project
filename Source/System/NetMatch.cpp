@@ -676,6 +676,12 @@ void NetMatch::Control(const NetLinks::Packet& packet) {
 		m_Error = "The host removed you from the game.";
 		return;
 	}
+	if (m_Local && text.starts_with("renew ")) {
+		if (!m_Mesh.Renew(text)) {
+			m_Error = "Invalid guest pair renewal.";
+		}
+		return;
+	}
 	if (text.starts_with("paths ")) {
 		if (!m_Mesh.Report(packet)) {
 			m_Error = "Invalid path report.";

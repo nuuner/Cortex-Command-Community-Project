@@ -1,5 +1,6 @@
 #include "NetMesh.h"
 #include "InputDelayRule.h"
+#include "NetLobbyServer.h"
 
 #include <charconv>
 #include <cmath>
@@ -14,22 +15,63 @@ using namespace std::chrono_literals;
 
 NetMesh::NetMesh(int local, Mask active, uint64_t match): m_Local(local), m_Active(active), m_Match(match) {}
 
+void NetMesh::RequestOffers(NetLinks& links, bool initial) {
+	if (!m_Request) {
+		return;
+	}
+	const auto now = NetLinks::Clock::now();
+	if (initial || m_Changed || now >= m_Retry) {
+		const bool refresh = initial || m_Changed || now >= m_Refresh;
+		m_Revision = m_Request(m_Active, {m_Pairs[1][2], m_Pairs[1][3], m_Pairs[2][3]}, refresh ? 0 : m_Revision);
+		if (refresh) {
+			// Renew unused offers before their 30-second expiry. Repeating
+			// this exact request in between also repairs lost introductions.
+			m_Refresh = now + 15s;
+			m_Notify = initial ? 0 : m_Active & ~1;
+			m_Changed = false;
+		}
+		m_Retry = now + (refresh ? 1s : 4s);
+	}
+	for (int slot = 1; slot < 4; ++slot) {
+		if ((m_Notify & (1 << slot)) && links.Send(slot, std::format("renew {:016x}", m_Revision), NetLinks::Channel::Control)) {
+			m_Notify &= ~(1 << slot);
+		}
+	}
+}
+
+bool NetMesh::Renew(std::string_view message) {
+	if (!m_Local || !m_Revision || !message.starts_with("renew ") || message.size() != 22) {
+		return false;
+	}
+	uint64_t revision;
+	const auto end = message.data() + message.size();
+	const auto parsed = std::from_chars(message.data() + 6, end, revision, 16);
+	if (parsed.ec != std::errc{} || parsed.ptr != end || revision < m_Revision) {
+		return false;
+	}
+	m_Revision = revision;
+	return true;
+}
+
 bool NetMesh::Introduce(NetLinks& links) {
-	// The host link scopes each offer to its recipient and this match.
-	// Only the new pair ID and the remote's direct candidate cross it.
 	for (int a = 1; a < 4; ++a) {
 		for (int b = a + 1; b < 4; ++b) {
-			if (!(m_Active & (1 << a)) || !(m_Active & (1 << b))) {
-				continue;
+			if ((m_Active & (1 << a)) && (m_Active & (1 << b))) {
+				std::random_device device;
+				m_Pairs[a][b] = m_Pairs[b][a] = std::uniform_int_distribution<uint64_t>(1)(device);
 			}
-			std::random_device device;
-			const auto id = std::uniform_int_distribution<uint64_t>(1)(device);
-			for (int recipient: {a, b}) {
-				const int remote = a + b - recipient;
-				m_Pairs[recipient][remote] = id;
-				const auto* address = links.DirectEndpoint(remote);
-				const auto message = std::format("pair {}{:016x}{:08x}{:04x}", remote, id,
-				                                 address ? ntohl(address->sin_addr.s_addr) : 0, address ? ntohs(address->sin_port) : 0);
+		}
+	}
+	RequestOffers(links, true);
+	// The host link scopes each offer to its recipient and this match.
+	// Only LAN candidates come from P1. Online addresses and per-endpoint
+	// relay keys arrive separately from the service.
+	for (int recipient = 1; recipient < 4; ++recipient) {
+		for (int remote = 1; remote < 4; ++remote) {
+			if (const auto id = m_Pairs[recipient][remote]) {
+				const auto* address = m_Request ? nullptr : links.DirectEndpoint(remote);
+				const auto message = std::format("pair {}{:016x}{:08x}{:04x}{:016x}", remote, id,
+				                                 address ? ntohl(address->sin_addr.s_addr) : 0, address ? ntohs(address->sin_port) : 0, m_Revision);
 				if (!links.Send(recipient, message, NetLinks::Channel::Control)) {
 					return false;
 				}
@@ -39,15 +81,24 @@ bool NetMesh::Introduce(NetLinks& links) {
 	return true;
 }
 
-bool NetMesh::Offer(int remote, uint64_t pair, const sockaddr_in& candidate) {
+bool NetMesh::AcceptOffer(const NetLobbyServer::Reply& reply) {
+	const int slot = reply.PeerSlot;
+	return reply.What == NetLobbyServer::Reply::Kind::Pair && m_Local > 0 && m_Local < 4 &&
+	       slot > 0 && slot < 4 && slot != m_Local && (m_Active & (1 << slot)) &&
+	       reply.Match == m_Match && m_Revision && reply.Revision == m_Revision &&
+	       reply.PairID && m_Pairs[m_Local][slot] == reply.PairID;
+}
+
+bool NetMesh::Offer(int remote, uint64_t pair, const sockaddr_in& candidate, uint64_t revision) {
 	if (m_Local <= 0 || m_Local >= 4 || remote <= 0 || remote >= 4 || !(m_Active & (1 << remote)) || remote == m_Local ||
 	    !m_Match || !pair || (candidate.sin_port && candidate.sin_family != AF_INET)) {
 		return false;
 	}
 	auto& id = m_Pairs[m_Local][remote];
-	if (id && id != pair) {
+	if ((id && id != pair) || (m_Bound && revision != m_Revision) || (revision && candidate.sin_port)) {
 		return false;
 	}
+	m_Revision = revision;
 	id = pair;
 	m_Candidates[remote] = {candidate.sin_addr.s_addr, candidate.sin_port};
 	return true;
@@ -95,11 +146,12 @@ bool NetMesh::Load(NetLinks& links) {
 			auto result = std::from_chars(field.data(), end, value, 16);
 			return result.ec == std::errc{} && result.ptr == end;
 		};
-		uint64_t pair;
+		uint64_t pair, revision;
 		uint32_t address;
 		uint16_t port;
-		if (packet->slot || text.size() != 34 || !text.starts_with("pair ") || !read(text.substr(6, 16), pair) ||
-		    !read(text.substr(22, 8), address) || !read(text.substr(30), port) || ((port == 0) != (address == 0))) {
+		if (packet->slot || text.size() != 50 || !text.starts_with("pair ") || !read(text.substr(6, 16), pair) ||
+		    !read(text.substr(22, 8), address) || !read(text.substr(30, 4), port) || !read(text.substr(34), revision) ||
+		    ((port == 0) != (address == 0)) || ((revision != 0) != links.HasService())) {
 			return false;
 		}
 		const int remote = text[5] - '0';
@@ -107,7 +159,7 @@ bool NetMesh::Load(NetLinks& links) {
 		candidate.sin_family = AF_INET;
 		candidate.sin_addr.s_addr = htonl(address);
 		candidate.sin_port = htons(port);
-		if (!Offer(remote, pair, candidate) || !BindOffer(links, remote)) {
+		if (!Offer(remote, pair, candidate, revision) || !BindOffer(links, remote)) {
 			return false;
 		}
 	}
@@ -121,6 +173,7 @@ void NetMesh::Revoke(int slot) {
 	for (int peer = 1; peer < 4; ++peer) {
 		m_Pairs[slot][peer] = m_Pairs[peer][slot] = 0;
 	}
+	m_Changed = true;
 	m_Candidates[slot] = {};
 	m_Bound &= ~(1 << slot);
 	m_Active &= ~(1 << slot);
@@ -133,7 +186,19 @@ void NetMesh::Pump(NetLinks& links) {
 			BindOffer(links, slot);
 		}
 	}
+	// An empty survivor snapshot still has to retire the previous pairs.
+	if (!m_Local && m_Revision) {
+		RequestOffers(links, false);
+	}
 	links.Pump();
+	if (m_Local && m_Revision && m_Bound == (m_Active & ~1 & ~(1 << m_Local))) {
+		NetLobbyServer::Reply reply;
+		while (links.TakeOffer(m_Revision, reply)) {
+			if (AcceptOffer(reply)) {
+				links.AddOffer(reply.PeerSlot, reply);
+			}
+		}
+	}
 	const auto now = NetLinks::Clock::now();
 	const auto previous = m_Ready;
 	m_Ready = 0;
