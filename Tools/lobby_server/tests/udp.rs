@@ -39,9 +39,67 @@ fn padded(text: &str, n: usize) -> Vec<u8> {
 }
 
 fn read(s: &UdpSocket) -> String {
-    let mut buf = [0u8; 2048];
+    String::from_utf8(read_bytes(s)).unwrap()
+}
+
+fn read_bytes(s: &UdpSocket) -> Vec<u8> {
+    let mut buf = [0; 2048];
     let n = s.recv(&mut buf).unwrap();
-    String::from_utf8_lossy(&buf[..n]).into_owned()
+    buf[..n].to_vec()
+}
+
+// Return one complete binary datagram for each sender.
+fn establish_relay(
+    host: &UdpSocket,
+    guest: &UdpSocket,
+    srv: SocketAddr,
+    code: &str,
+) -> (Vec<u8>, Vec<u8>) {
+    let credentials = |s: &UdpSocket, role: &str| {
+        let n = read(s);
+        let f: Vec<&str> = n.split('\n').collect();
+        assert_eq!((f[0], f[1], f[2]), ("CCO2 peer", role, code));
+        (f[3].to_string(), f[4].to_string())
+    };
+    let (token, h) = credentials(host, "host");
+    let (other, g) = credentials(guest, "joiner");
+    assert_eq!(token, other);
+    assert_ne!(h, g);
+    guest
+        .send_to(&padded(&format!("CCO2 relay\n{g}"), 64), srv)
+        .unwrap();
+    assert_eq!(read(host), format!("CCO2 relayasked\n{token}"));
+    host.send_to(&padded(&format!("CCO2 relay\n{h}"), 64), srv)
+        .unwrap();
+    for socket in [host, guest] {
+        assert_eq!(read(socket), format!("CCO2 relayed\n{token}"));
+    }
+    let frame = |key| {
+        let mut d = format!("CCO2 data\n{token}\n{key}\n").into_bytes();
+        d.extend_from_slice(&guest.local_addr().unwrap().port().to_be_bytes());
+        d.extend_from_slice(b"\xff\n\0");
+        d.resize(1200, b' ');
+        d
+    };
+    (frame(h), frame(g))
+}
+
+#[test]
+fn v2_shared_router_over_udp() {
+    let (_server, srv) = start();
+    let host = sock();
+    let (code, _) = host_v2(&host, srv, "public", 4);
+    let guests = [sock(), sock(), sock()];
+    let frames = guests.each_ref().map(|guest| {
+        guest.send_to(&padded(&join_v2(&code), 300), srv).unwrap();
+        establish_relay(&host, guest, srv, &code)
+    });
+    for (guest, (from_host, from_guest)) in guests.iter().zip(frames) {
+        host.send_to(&from_host, srv).unwrap();
+        assert_eq!(read_bytes(guest), from_guest);
+        guest.send_to(&from_guest, srv).unwrap();
+        assert_eq!(read_bytes(&host), from_host);
+    }
 }
 
 #[test]
@@ -83,28 +141,12 @@ fn whoami_host_join_relay() {
         srv,
     )
     .unwrap();
-    let key_of = |s: &UdpSocket, role: &str| {
-        let n = read(s);
-        let f: Vec<&str> = n.split('\n').collect();
-        assert_eq!((f[0], f[1], f[2]), ("CCO2 peer", role, code.as_str()));
-        f[4].to_string()
-    };
-    let key_a = key_of(&a, "host");
-    let key_b = key_of(&b, "joiner");
-
-    for (s, key) in [(&a, &key_a), (&b, &key_b)] {
-        s.send_to(&padded(&format!("CCO2 relay\n{key}"), 64), srv)
-            .unwrap();
-    }
-    // The first side's reply may be `relayasked` for the other; wait for `relayed` on both.
-    for s in [&a, &b] {
-        while !read(s).starts_with("CCO2 relayed") {}
-    }
-
+    let (from_host, from_guest) = establish_relay(&a, &b, srv, &code);
     b.send_to(b"12 a\n", srv).unwrap();
-    assert_eq!(read(&a), "12 a\n");
-    a.send_to(b"12 a\n", srv).unwrap();
-    assert_eq!(read(&b), "12 a\n");
+    b.send_to(&from_guest, srv).unwrap();
+    assert_eq!(read_bytes(&a), from_host);
+    a.send_to(&from_host, srv).unwrap();
+    assert_eq!(read_bytes(&b), from_guest);
 
     // Obsolete service requests must neither receive a reply nor cross a live relay.
     b.send_to(&padded("CCO1 whoami", 64), srv).unwrap();

@@ -2,6 +2,7 @@
 use std::net::SocketAddrV4;
 
 pub const MAGIC: &[u8] = b"CCO2 ";
+pub const DATA_PREFIX: &[u8] = b"CCO2 data\n";
 pub const NAME_MAX: usize = 32;
 pub const TITLE_MAX: usize = 64;
 pub const VERSION_MAX: usize = 32;
@@ -161,9 +162,51 @@ pub fn clean_name(text: &str, max: usize) -> String {
         .collect()
 }
 
+fn is_hex16(s: &str) -> bool {
+    s.len() == 16 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 fn hex16(s: &str) -> Option<String> {
-    (s.len() == 16 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
-        .then(|| s.to_string())
+    is_hex16(s).then(|| s.to_string())
+}
+
+/// Relay data has a 44-byte header. The rest is binary, including any trailing spaces.
+pub struct RelayData<'a> {
+    pub token: &'a str,
+    pub key: &'a str,
+    payload: &'a [u8],
+}
+
+pub fn parse_data(datagram: &[u8]) -> Option<RelayData<'_>> {
+    if datagram.len() > crate::state::MAX_DATAGRAM {
+        return None;
+    }
+    let body = datagram.strip_prefix(DATA_PREFIX)?;
+    let mut fields = body.splitn(3, |b| *b == b'\n');
+    let token = std::str::from_utf8(fields.next()?).ok()?;
+    let key = std::str::from_utf8(fields.next()?).ok()?;
+    let payload = fields.next()?;
+    (is_hex16(token) && is_hex16(key) && !payload.is_empty()).then_some(RelayData {
+        token,
+        key,
+        payload,
+    })
+}
+
+impl RelayData<'_> {
+    /// Build a fresh header so the sender's key never reaches the other peer.
+    pub fn with_key(&self, recipient_key: &str) -> Vec<u8> {
+        debug_assert!(is_hex16(recipient_key));
+        [
+            DATA_PREFIX,
+            self.token.as_bytes(),
+            b"\n",
+            recipient_key.as_bytes(),
+            b"\n",
+            self.payload,
+        ]
+        .concat()
+    }
 }
 
 fn code(s: &str) -> Option<String> {
@@ -396,6 +439,29 @@ pub fn parse(datagram: &[u8]) -> Option<Request> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn v2_data_has_fixed_credentials_and_opaque_payload() {
+        let d = b"CCO2 data\n0123456789abcdef\n123456789abcdef0\n\xff\0\n ";
+        for n in 0..=44 {
+            assert!(parse_data(&d[..n]).is_none());
+        }
+        let data = parse_data(d).unwrap();
+        assert_eq!(data.token, "0123456789abcdef");
+        assert_eq!(data.key, "123456789abcdef0");
+        assert_eq!(
+            data.with_key("aaaaaaaaaaaaaaaa"),
+            b"CCO2 data\n0123456789abcdef\naaaaaaaaaaaaaaaa\n\xff\0\n "
+        );
+        for pos in 0..44 {
+            let mut bad = *d;
+            bad[pos] = b'A';
+            assert!(parse_data(&bad).is_none());
+        }
+        let mut too_big = d.to_vec();
+        too_big.resize(1201, 0);
+        assert!(parse_data(&too_big).is_none());
+    }
 
     #[test]
     fn v2_validates_counts_revision_and_token_lists() {

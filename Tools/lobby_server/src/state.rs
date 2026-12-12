@@ -1,7 +1,8 @@
 //! Hosted games, join codes and the public list. No clock or socket in here.
 //! Every request costs O(log n) in the number of held games (list: O(page returned), at most MAX_LIST_PAGES pages).
 use crate::proto::{
-    parse, AdmissionUpdate, GameLine, Reply, Request, CODE_ALPHABET, CODE_LEN, MAGIC,
+    parse, parse_data, AdmissionUpdate, GameLine, Reply, Request, CODE_ALPHABET, CODE_LEN,
+    DATA_PREFIX, MAGIC,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -25,7 +26,7 @@ pub const SESSION_TTL: Duration = Duration::from_secs(30);
 pub const MAX_SESSIONS: usize = 2000;
 /// Caps relayed pairs, since we pay the bandwidth for each.
 pub const MAX_RELAYS: usize = 200;
-/// A relay with no datagram either way this long ends (the game's own load timeout is 120 s).
+/// A relay with either side silent this long ends (the game's own load timeout is 120 s).
 pub const RELAY_SILENCE: Duration = Duration::from_secs(150);
 /// Per direction; the burst is one second's worth. Bounds what we spend on one pair.
 pub const RELAY_BYTES_PER_SEC: u64 = 1_000_000;
@@ -99,7 +100,7 @@ struct Session {
     host: SocketAddrV4,
     code: String,
     token: String,
-    /// Private to each side; only a `relay` carrying it from that side's address counts.
+    /// Private to each side. Relay requests and data must match both key and socket.
     joiner_key: String,
     host_key: String,
     joiner_lan: SocketAddrV4,
@@ -109,17 +110,24 @@ struct Session {
     asked_host: bool,
     /// When the last `relayasked` notice for this session went out.
     last_asked_notice: Option<Duration>,
-    relayed: bool,
     expires: Duration,
 }
 
-/// One entry per address of a relayed pair; the counters are for traffic *from* this address.
+/// Traffic and silence are measured independently in each direction of one session.
 struct Relay {
-    other: SocketAddrV4,
-    /// The session this pair came from.
-    session: String,
+    from_host: Direction,
+    from_joiner: Direction,
+}
+
+impl Relay {
+    fn oldest(&self) -> Duration {
+        self.from_host.last_heard.min(self.from_joiner.last_heard)
+    }
+}
+
+struct Direction {
     last_heard: Duration,
-    /// Bytes this address may still send; refilled at `RELAY_BYTES_PER_SEC` up to one second's worth.
+    /// Bytes this direction may still send; refilled at `RELAY_BYTES_PER_SEC` up to one second's worth.
     allowance: u64,
     refilled: Duration,
     bytes: u64,
@@ -205,9 +213,10 @@ pub struct State {
     by_key: HashMap<String, (String, bool)>,
     /// Introductions with a deadline, by expiry.
     session_expiry: BTreeSet<(Duration, String)>,
-    relays: HashMap<SocketAddrV4, Relay>,
-    /// Relayed addresses by when they last sent a datagram.
-    relay_expiry: BTreeSet<(Duration, SocketAddrV4)>,
+    /// Relays by session token. A socket may participate in several pairs.
+    relays: HashMap<String, Relay>,
+    /// Each token is indexed by the less recently heard direction.
+    relay_expiry: BTreeSet<(Duration, String)>,
     /// Relayed pairs each IP is part of.
     relays_by_ip: HashMap<Ipv4Addr, usize>,
     /// Games held but no longer listed are capped at this many.
@@ -402,15 +411,6 @@ impl State {
         }
     }
 
-    /// Retire the entire introduction, including its relay if active.
-    fn end_session(&mut self, token: &str) {
-        if let Some(session) = self.sessions.get(token).filter(|s| s.relayed) {
-            self.end_relay(session.joiner);
-        } else {
-            self.remove_session(token);
-        }
-    }
-
     /// Moves a listed game to the unlisted state.
     fn unlist(&mut self, secret: &str, now: Duration) {
         if let Some(mut g) = self.detach(secret) {
@@ -442,11 +442,11 @@ impl State {
             self.note("session expired unconfirmed".to_string());
         }
         // either side silent for too long ends the pair
-        while let Some((t, a)) = self.relay_expiry.first().cloned() {
+        while let Some((t, token)) = self.relay_expiry.first().cloned() {
             if t + RELAY_SILENCE > now {
                 break;
             }
-            self.end_relay(a);
+            self.end_session(&token);
         }
     }
 
@@ -465,8 +465,11 @@ impl State {
         self.sessions.insert(s.token.clone(), s);
     }
 
-    fn remove_session(&mut self, token: &str) -> Option<Session> {
-        let s = self.sessions.remove(token)?;
+    /// Retire the entire introduction, including its relay if active.
+    fn end_session(&mut self, token: &str) {
+        let Some(s) = self.sessions.remove(token) else {
+            return;
+        };
         self.by_joiner.remove(&(s.joiner, s.code.clone()));
         self.by_game
             .remove(&(s.code.clone(), *s.joiner.ip(), token.to_string()));
@@ -475,45 +478,11 @@ impl State {
         if s.admission == Admission::Pending {
             self.session_expiry.remove(&(s.expires, token.to_string()));
         }
-        Some(s)
-    }
-
-    /// Pairs the two addresses of a session, each with a full burst allowance.
-    fn create_relay(
-        &mut self,
-        session: &str,
-        joiner: SocketAddrV4,
-        host: SocketAddrV4,
-        now: Duration,
-    ) {
-        for (a, b) in [(joiner, host), (host, joiner)] {
-            let r = Relay {
-                other: b,
-                session: session.to_string(),
-                last_heard: now,
-                allowance: RELAY_BYTES_PER_SEC,
-                refilled: now,
-                bytes: 0,
-            };
-            self.relays.insert(a, r);
-            self.relay_expiry.insert((now, a));
-        }
-        for ip in pair_ips(joiner, host) {
-            *self.relays_by_ip.entry(ip).or_insert(0) += 1;
-        }
-    }
-
-    /// Ends the pair `a` is in, both addresses together, and its session.
-    fn end_relay(&mut self, a: SocketAddrV4) {
-        let Some(r) = self.relays.remove(&a) else {
+        let Some(relay) = self.relays.remove(token) else {
             return;
         };
-        let back = self.relays.remove(&r.other);
-        self.relay_expiry.remove(&(r.last_heard, a));
-        if let Some(b) = &back {
-            self.relay_expiry.remove(&(b.last_heard, r.other));
-        }
-        for ip in pair_ips(a, r.other) {
+        self.relay_expiry.remove(&(relay.oldest(), s.token));
+        for ip in pair_ips(s.joiner, s.host) {
             if let Some(n) = self.relays_by_ip.get_mut(&ip) {
                 *n -= 1;
                 if *n == 0 {
@@ -521,13 +490,12 @@ impl State {
                 }
             }
         }
-        self.remove_session(&r.session);
         self.note(format!(
             "relay ended {} <-> {}, {} / {} bytes",
-            short(*a.ip()),
-            short(*r.other.ip()),
-            r.bytes,
-            back.map_or(0, |b| b.bytes)
+            short(*s.joiner.ip()),
+            short(*s.host.ip()),
+            relay.from_joiner.bytes,
+            relay.from_host.bytes
         ));
     }
 
@@ -548,7 +516,6 @@ impl State {
         }
         assert_eq!(recount, self.by_ip);
 
-        let unrelayed = self.sessions.values().filter(|s| !s.relayed).count();
         assert!(self.sessions.len() <= MAX_SESSIONS);
         assert_eq!(self.by_joiner.len(), self.sessions.len());
         assert_eq!(self.by_game.len(), self.sessions.len());
@@ -560,9 +527,8 @@ impl State {
                 .filter(|s| s.admission == Admission::Pending)
                 .count()
         );
-        assert_eq!(self.relays.len(), 2 * (self.sessions.len() - unrelayed));
         assert_eq!(self.relay_expiry.len(), self.relays.len());
-        assert!(self.relays.len() <= 2 * MAX_RELAYS);
+        assert!(self.relays.len() <= MAX_RELAYS);
         for s in self.sessions.values() {
             let key = (s.joiner, s.code.clone());
             assert_eq!(self.by_joiner.get(&key), Some(&s.token));
@@ -584,23 +550,15 @@ impl State {
             );
         }
         let mut per_ip: HashMap<Ipv4Addr, usize> = HashMap::new();
-        for (a, r) in &self.relays {
-            assert!(self.relay_expiry.contains(&(r.last_heard, *a)));
-            let back = &self.relays[&r.other];
-            assert_eq!(back.other, *a);
-            assert_eq!(back.session, r.session);
-            let s = &self.sessions[&r.session];
-            assert!(s.relayed);
-            assert!(
-                (s.joiner, s.host) == (*a, r.other) || (s.host, s.joiner) == (*a, r.other),
-                "pair is not exactly the session's two addresses"
-            );
-            if *a == s.joiner {
-                for ip in pair_ips(s.joiner, s.host) {
-                    *per_ip.entry(ip).or_insert(0) += 1;
-                }
+        for (token, r) in &self.relays {
+            assert!(self.relay_expiry.contains(&(r.oldest(), token.clone())));
+            let s = &self.sessions[token];
+            assert!(s.asked_joiner && s.asked_host);
+            for ip in pair_ips(s.joiner, s.host) {
+                *per_ip.entry(ip).or_insert(0) += 1;
             }
         }
+        assert!(per_ip.values().all(|&n| n <= MAX_RELAYS_PER_IP));
         assert_eq!(per_ip, self.relays_by_ip);
     }
 
@@ -619,8 +577,15 @@ impl State {
     }
 
     pub fn handle(&mut self, now: Duration, from: SocketAddrV4, datagram: &[u8]) -> Out {
-        let out = self.handle_inner(now, from, datagram);
-        let out = self.spend(now, out, !datagram.starts_with(MAGIC));
+        let relayed = datagram.starts_with(DATA_PREFIX);
+        let out = if relayed {
+            let mut out = Vec::new();
+            self.forward(now, from, datagram, &mut out);
+            out
+        } else {
+            self.handle_control(now, from, datagram)
+        };
+        let out = self.spend(now, out, relayed);
         self.check();
         out
     }
@@ -667,17 +632,9 @@ impl State {
         kept
     }
 
-    fn handle_inner(&mut self, now: Duration, from: SocketAddrV4, datagram: &[u8]) -> Out {
+    fn handle_control(&mut self, now: Duration, from: SocketAddrV4, datagram: &[u8]) -> Out {
         let mut out = Vec::new();
-        if !datagram.starts_with(MAGIC) {
-            // Reserve the entire service namespace. Obsolete or malformed
-            // control packets must never become game traffic.
-            if !datagram.starts_with(b"CCO") {
-                self.forward(now, from, datagram, &mut out);
-            }
-            return out;
-        }
-        if !self.rate_ok(now, *from.ip()) {
+        if !datagram.starts_with(MAGIC) || !self.rate_ok(now, *from.ip()) {
             return out;
         }
         let Some(req) = parse(datagram) else {
@@ -923,7 +880,6 @@ impl State {
             asked_joiner: false,
             asked_host: false,
             last_asked_notice: None,
-            relayed: false,
             expires: now + SESSION_TTL,
         };
         if introduce(&s, budget, &mut out) {
@@ -1020,7 +976,7 @@ impl State {
         if from != if from_joiner { joiner } else { host } {
             return;
         }
-        if s.relayed {
+        if self.relays.contains_key(&token) {
             send(out, from, Reply::Relayed(token), budget);
             return;
         }
@@ -1051,36 +1007,32 @@ impl State {
         if need > budget {
             return;
         }
-        // Pairs these two addresses are in now; they end if the new one is made.
-        let mut old: Vec<(SocketAddrV4, SocketAddrV4)> = [joiner, host]
-            .iter()
-            .filter_map(|a| {
-                self.relays
-                    .get(a)
-                    .map(|r| ((*a).min(r.other), (*a).max(r.other)))
-            })
-            .collect();
-        old.dedup();
-        let ips_ok = pair_ips(joiner, host).iter().all(|ip| {
-            let freed = old
+        let ips = pair_ips(joiner, host);
+        if self.relays.len() >= MAX_RELAYS
+            || ips
                 .iter()
-                .filter(|(x, y)| pair_ips(*x, *y).contains(ip))
-                .count();
-            let have = self.relays_by_ip.get(ip).copied().unwrap_or(0);
-            have - freed < MAX_RELAYS_PER_IP
-        });
-        if self.relays.len() / 2 - old.len() >= MAX_RELAYS || !ips_ok {
+                .any(|ip| self.relays_by_ip.get(ip).copied().unwrap_or(0) >= MAX_RELAYS_PER_IP)
+        {
             self.note("relay refused".to_string());
             return;
         }
-        self.end_relay(joiner);
-        self.end_relay(host);
-        let Some(mut s) = self.remove_session(&token) else {
-            return;
+        let direction = || Direction {
+            last_heard: now,
+            allowance: RELAY_BYTES_PER_SEC,
+            refilled: now,
+            bytes: 0,
         };
-        s.relayed = true;
-        self.put_session(s);
-        self.create_relay(&token, joiner, host, now);
+        self.relays.insert(
+            token.clone(),
+            Relay {
+                from_host: direction(),
+                from_joiner: direction(),
+            },
+        );
+        self.relay_expiry.insert((now, token));
+        for ip in ips {
+            *self.relays_by_ip.entry(ip).or_insert(0) += 1;
+        }
         self.note(format!(
             "relayed {} <-> {}",
             short(*joiner.ip()),
@@ -1089,16 +1041,25 @@ impl State {
         send_all(out, both, budget);
     }
 
-    /// Game traffic of a relayed address goes to its partner, within the byte rate.
+    /// Only authenticated traffic can renew a direction or use its byte allowance.
     fn forward(&mut self, now: Duration, from: SocketAddrV4, datagram: &[u8], out: &mut Out) {
-        if datagram.len() > MAX_DATAGRAM {
-            return;
-        }
-        self.sweep(now);
-        let Some(r) = self.relays.get_mut(&from) else {
+        let Some(data) = parse_data(datagram) else {
             return;
         };
-        let old = std::mem::replace(&mut r.last_heard, now);
+        self.sweep(now);
+        let Some(relay) = self.relays.get_mut(data.token) else {
+            return;
+        };
+        let s = &self.sessions[data.token];
+        let old = relay.oldest();
+        let (r, to, key) = if from == s.host && data.key == s.host_key {
+            (&mut relay.from_host, s.joiner, &s.joiner_key)
+        } else if from == s.joiner && data.key == s.joiner_key {
+            (&mut relay.from_joiner, s.host, &s.host_key)
+        } else {
+            return;
+        };
+        r.last_heard = now;
         refill(&mut r.allowance, &mut r.refilled, now, RELAY_BYTES_PER_SEC);
         let (total, total_at) = &mut self.relay_total;
         refill(total, total_at, now, RELAY_BYTES_PER_SEC_TOTAL);
@@ -1107,10 +1068,13 @@ impl State {
             r.allowance -= len;
             *total -= len;
             r.bytes += len;
-            out.push((r.other, datagram.to_vec()));
+            out.push((to, data.with_key(key)));
         }
-        self.relay_expiry.remove(&(old, from));
-        self.relay_expiry.insert((now, from));
+        let oldest = relay.oldest();
+        if old != oldest {
+            self.relay_expiry.remove(&(old, s.token.clone()));
+            self.relay_expiry.insert((oldest, s.token.clone()));
+        }
     }
 
     /// A free code and a new secret, or None if the random source can't find one.
@@ -1212,6 +1176,8 @@ mod tests {
     use super::*;
 
     const S: Duration = Duration::from_secs(1);
+    // The byte-rate tests use 1,000-byte datagrams including the relay envelope.
+    const RATE_PAYLOAD: &[u8] = &[b'x'; 1000 - 44];
 
     fn st() -> State {
         let mut x = 88172645463325252u64;
@@ -1623,17 +1589,19 @@ mod tests {
     #[test]
     fn relay_total_bytes_are_capped_across_pairs() {
         let mut s = st();
-        let pairs: Vec<String> = (0..3).map(|i| format!("2.2.2.{}:2000", i + 1)).collect();
-        for (i, j) in pairs.iter().enumerate() {
-            relayed_pair(&mut s, Duration::ZERO, &format!("1.1.1.{}:1000", i + 1), j);
-        }
-        let d = vec![b'x'; 1000];
+        let pairs: Vec<_> = (1..=3)
+            .map(|i| {
+                let j = format!("2.2.2.{i}:2000");
+                let intro = relayed_pair(&mut s, Duration::ZERO, &format!("1.1.1.{i}:1000"), &j);
+                (a(&j), intro.guest_data(RATE_PAYLOAD))
+            })
+            .collect();
         let sent = |s: &mut State, now| {
             pairs
                 .iter()
-                .map(|j| {
+                .map(|(guest, d)| {
                     (0..1000)
-                        .filter(|_| !s.handle(now, a(j), &d).is_empty())
+                        .filter(|_| !s.handle(now, *guest, d).is_empty())
                         .count()
                         * 1000
                 })
@@ -1874,6 +1842,98 @@ mod tests {
         joiner_key: String,
         host_key: String,
     }
+    impl Intro {
+        fn frame(&self, key: &str, data: &[u8]) -> Vec<u8> {
+            let mut d = format!("CCO2 data\n{}\n{key}\n", self.token).into_bytes();
+            d.extend_from_slice(data);
+            d
+        }
+        fn host_data(&self, data: &[u8]) -> Vec<u8> {
+            self.frame(&self.host_key, data)
+        }
+        fn guest_data(&self, data: &[u8]) -> Vec<u8> {
+            self.frame(&self.joiner_key, data)
+        }
+    }
+
+    #[test]
+    fn v2_shared_router() {
+        let mut s = st();
+        let host = a(HOST_V2);
+        let [p2, p3, p4] =
+            [2000, 3000, 4000].map(|port| SocketAddrV4::new(Ipv4Addr::new(2, 2, 2, 2), port));
+        let hosted = host_v2(&mut s, S, "-", 1, 4, "-", "-");
+        let (code, secret) = (&hosted[1], &hosted[2]);
+        let peers = [p2, p3, p4].map(|guest| {
+            let i = intro_of(&join_v2(&mut s, S, guest, code));
+            s.handle(S, guest, &relay_req(&i.joiner_key));
+            assert_eq!(s.handle(S, host, &relay_req(&i.host_key)).len(), 2);
+            i
+        });
+        let accepted = format!("{},{},{}", peers[0].token, peers[1].token, peers[2].token);
+        assert_eq!(host_v2(&mut s, S, secret, 2, 4, &accepted, "-"), hosted);
+        assert_eq!(s.relays_by_ip[host.ip()], 3);
+        assert_eq!(s.relays_by_ip[p2.ip()], 3);
+        let data = [0xff; 1156];
+        let mut wire_sizes = Vec::new();
+        let mut destinations = Vec::new();
+        for (i, guest) in peers.iter().zip([p2, p3, p4]) {
+            let out = s.handle(2 * S, host, &i.host_data(&data));
+            assert_eq!(out.len(), 1);
+            destinations.push(out[0].0);
+            wire_sizes.push(out[0].1.len());
+            assert_eq!(out[0].1, i.guest_data(&data));
+            assert_eq!(
+                s.handle(2 * S, guest, &i.guest_data(b"\n\0 ")),
+                vec![(host, i.host_data(b"\n\0 "))]
+            );
+        }
+        assert_eq!(destinations, vec![p2, p3, p4]);
+        assert!(wire_sizes.iter().all(|n| *n <= 1200));
+        let [b, c, d] = &peers;
+        let wrong_key_out = s.handle(2 * S, host, &b.frame(&c.host_key, b"x"));
+        assert!(s.handle(2 * S, p3, &b.guest_data(b"x")).is_empty());
+        assert!(s.handle(2 * S, host, &b.guest_data(b"x")).is_empty());
+        assert!(s.handle(2 * S, p2, b"raw").is_empty());
+        // Exhaust the host's P3 direction without charging the host's P2 direction.
+        let to_p3 = c.host_data(&data);
+        for _ in 1..RELAY_BYTES_PER_SEC / to_p3.len() as u64 {
+            assert_eq!(s.handle(2 * S, host, &to_p3).len(), 1);
+        }
+        assert!(s.handle(2 * S, host, &to_p3).is_empty());
+        assert_eq!(s.handle(2 * S, host, &b.host_data(&data)).len(), 1);
+
+        let remaining = format!("{},{}", b.token, d.token);
+        assert_eq!(
+            host_v2(&mut s, 3 * S, secret, 3, 4, &remaining, &c.token),
+            hosted
+        );
+        let after_p3_left: Vec<_> = peers
+            .iter()
+            .flat_map(|i| s.handle(3 * S, host, &i.host_data(b"x")))
+            .map(|(to, _)| to)
+            .collect();
+        assert_eq!(after_p3_left, vec![p2, p4]);
+        assert!(s.handle(3 * S, p3, &c.guest_data(b"x")).is_empty());
+        assert_eq!(s.relays_by_ip[p2.ip()], 2);
+
+        // Only P4 answers the host. P2's invalid traffic cannot renew its lease.
+        assert_eq!(s.handle(100 * S, p4, &d.guest_data(b"x")).len(), 1);
+        assert!(s.handle(100 * S, p2, &b.guest_data(b"")).is_empty());
+        assert!(s
+            .handle(100 * S, p2, &b.frame(&d.joiner_key, b"x"))
+            .is_empty());
+        assert_eq!(s.handle(100 * S, host, &d.host_data(b"x")).len(), 1);
+        let expired_out = s.handle(152 * S, p2, &b.guest_data(b"x"));
+        assert!(wrong_key_out.is_empty() && expired_out.is_empty());
+        assert_eq!(
+            s.handle(152 * S, host, &d.host_data(b"x")),
+            vec![(p4, d.guest_data(b"x"))]
+        );
+        assert_eq!(s.relays_by_ip[p2.ip()], 1);
+        assert_eq!(s.relays_by_ip[host.ip()], 1);
+    }
+
     fn intro_of(out: &Out) -> Intro {
         let field = |i: usize, n: usize| {
             String::from_utf8(out[i].1.clone())
@@ -2056,7 +2116,7 @@ mod tests {
         s.handle(S, a(j), &relay_req(&i.joiner_key));
         s.handle(S, a(h), &relay_req(&i.host_key));
         assert_eq!(s.handle(2 * S, a(j), &req), first);
-        assert_eq!(s.relays.len(), 2);
+        assert_eq!(s.relays.len(), 1);
     }
     #[test]
     fn repeat_join_resends_if_full_but_not_after_unlisting() {
@@ -2165,19 +2225,21 @@ mod tests {
             let o = s.handle(S, a(first), &relay_req(fk));
             let wait = format!("CCO2 relayasked\n{}", i.token).into_bytes();
             assert_eq!(o, vec![(a(second), wait)]);
-            assert!(s.handle(S, a(j), b"L join\n...").is_empty());
+            assert!(s.handle(S, a(j), &i.guest_data(b"L join\n...")).is_empty());
             let o = s.handle(S, a(second), &relay_req(sk));
             let ok = format!("CCO2 relayed\n{}", i.token).into_bytes();
             assert_eq!(o, vec![(a(j), ok.clone()), (a(h), ok)]);
             assert_eq!(
-                s.handle(S, a(j), b"12 a\n"),
-                vec![(a(h), b"12 a\n".to_vec())]
+                s.handle(S, a(j), &i.guest_data(b"12 a\n")),
+                vec![(a(h), i.host_data(b"12 a\n"))]
             );
             assert_eq!(
-                s.handle(S, a(h), b"12 a\n"),
-                vec![(a(j), b"12 a\n".to_vec())]
+                s.handle(S, a(h), &i.host_data(b"12 a\n")),
+                vec![(a(j), i.guest_data(b"12 a\n"))]
             );
-            assert!(s.handle(S, a("9.9.9.9:9"), b"12 a\n").is_empty());
+            assert!(s
+                .handle(S, a("9.9.9.9:9"), &i.guest_data(b"12 a\n"))
+                .is_empty());
         }
     }
     #[test]
@@ -2210,7 +2272,7 @@ mod tests {
             o,
             vec![(a(j), format!("CCO2 relayed\n{}", i.token).into_bytes())]
         );
-        assert_eq!(s.relays.len(), 2);
+        assert_eq!(s.relays.len(), 1);
     }
     #[test]
     fn relay_asked_goes_out_once_a_second() {
@@ -2259,8 +2321,8 @@ mod tests {
     fn relay_drops_over_the_byte_rate() {
         let mut s = st();
         let j = "2.2.2.2:2000";
-        relayed_pair(&mut s, Duration::ZERO, "1.1.1.1:1000", j);
-        let d = vec![b'x'; 1000];
+        let i = relayed_pair(&mut s, Duration::ZERO, "1.1.1.1:1000", j);
+        let d = i.guest_data(RATE_PAYLOAD);
         let per = (RELAY_BYTES_PER_SEC / 1000) as usize;
         let sent = |s: &mut State, now| {
             (0..3000)
@@ -2269,14 +2331,18 @@ mod tests {
         };
         assert_eq!(sent(&mut s, Duration::ZERO), per);
         assert_eq!(sent(&mut s, S), per);
-        assert_eq!(s.handle(S, a("1.1.1.1:1000"), &d).len(), 1); // its own bucket
+        assert_eq!(
+            s.handle(S, a("1.1.1.1:1000"), &i.host_data(RATE_PAYLOAD))
+                .len(),
+            1
+        ); // its own bucket
     }
     #[test]
     fn byte_rate_keeps_the_fraction_of_a_refill() {
         let mut s = st();
         let j = "2.2.2.2:2000";
-        relayed_pair(&mut s, Duration::ZERO, "1.1.1.1:1000", j);
-        let d = vec![b'x'; 1000];
+        let i = relayed_pair(&mut s, Duration::ZERO, "1.1.1.1:1000", j);
+        let d = i.guest_data(RATE_PAYLOAD);
         for _ in 0..1000 {
             s.handle(Duration::ZERO, a(j), &d);
         }
@@ -2291,9 +2357,9 @@ mod tests {
     fn send_budget_stops_relay_at_the_reserve_but_not_replies() {
         let mut s = st();
         let j = "2.2.2.2:2000";
-        relayed_pair(&mut s, Duration::ZERO, "1.1.1.1:1000", j);
+        let i = relayed_pair(&mut s, Duration::ZERO, "1.1.1.1:1000", j);
         s.budget.0 = SEND_BUDGET_RELAY_RESERVE + 1500;
-        let d = vec![b'x'; 1000];
+        let d = i.guest_data(RATE_PAYLOAD);
         assert_eq!(s.handle(Duration::ZERO, a(j), &d).len(), 1);
         assert!(s.handle(Duration::ZERO, a(j), &d).is_empty());
         assert_eq!(
@@ -2316,17 +2382,20 @@ mod tests {
             .any(|l| l.contains("limits all sending")));
         // an hour earns about 347 MB: whoami works, relay (reserve 1 GB) does not
         let hour = Duration::from_secs(3600);
-        relayed_pair(&mut s, hour, "4.4.4.4:1000", "5.5.5.5:2000"); // the first relay ended in the silence
+        let i = relayed_pair(&mut s, hour, "4.4.4.4:1000", "5.5.5.5:2000"); // the first relay ended in the silence
         let j = "5.5.5.5:2000";
         s.take_log();
         assert_eq!(s.handle(hour, w, &whoami()).len(), 1);
-        assert!(s.handle(hour, a(j), b"x").is_empty());
+        assert!(s.handle(hour, a(j), &i.guest_data(b"x")).is_empty());
         assert!(s.take_log().iter().any(|l| l.contains("limits relaying")));
-        assert!(s.handle(hour, a(j), b"x").is_empty());
+        assert!(s.handle(hour, a(j), &i.guest_data(b"x")).is_empty());
         assert!(s.take_log().is_empty()); // logged once per hour
         let day = Duration::from_secs(86_400);
-        relayed_pair(&mut s, day, "6.6.6.6:1000", "7.7.7.7:2000");
-        assert_eq!(s.handle(day, a("7.7.7.7:2000"), b"x").len(), 1);
+        let i = relayed_pair(&mut s, day, "6.6.6.6:1000", "7.7.7.7:2000");
+        assert_eq!(
+            s.handle(day, a("7.7.7.7:2000"), &i.guest_data(b"x")).len(),
+            1
+        );
     }
     #[test]
     fn send_budget_charges_the_header_overhead() {
@@ -2356,26 +2425,26 @@ mod tests {
     fn relay_ends_after_silence() {
         let mut s = st();
         let (h, j) = ("1.1.1.1:1000", "2.2.2.2:2000");
-        relayed_pair(&mut s, Duration::ZERO, h, j);
+        let i = relayed_pair(&mut s, Duration::ZERO, h, j);
         s.expire(151 * S);
-        assert!(s.handle(151 * S, a(j), b"12 a\n").is_empty());
+        assert!(s.handle(151 * S, a(j), &i.guest_data(b"12 a\n")).is_empty());
         assert!(s.relays.is_empty() && s.sessions.is_empty());
 
         let mut s = st();
-        relayed_pair(&mut s, Duration::ZERO, h, j);
-        assert_eq!(s.handle(100 * S, a(h), b"12 a\n").len(), 1);
-        assert_eq!(s.handle(100 * S, a(j), b"12 a\n").len(), 1);
-        assert_eq!(s.handle(200 * S, a(j), b"12 a\n").len(), 1);
+        let i = relayed_pair(&mut s, Duration::ZERO, h, j);
+        assert_eq!(s.handle(100 * S, a(h), &i.host_data(b"12 a\n")).len(), 1);
+        assert_eq!(s.handle(100 * S, a(j), &i.guest_data(b"12 a\n")).len(), 1);
+        assert_eq!(s.handle(200 * S, a(j), &i.guest_data(b"12 a\n")).len(), 1);
         assert!(s.take_log().iter().all(|l| !l.contains("ended")));
     }
     #[test]
     fn one_silent_side_ends_the_relay() {
         let mut s = st();
         let (h, j) = ("1.1.1.1:1000", "2.2.2.2:2000");
-        relayed_pair(&mut s, Duration::ZERO, h, j);
+        let i = relayed_pair(&mut s, Duration::ZERO, h, j);
         let mut to_silent_after = 0;
         for k in 1..=300u64 {
-            let o = s.handle(Duration::from_secs(k), a(h), b"12 a\n");
+            let o = s.handle(Duration::from_secs(k), a(h), &i.host_data(b"12 a\n"));
             if k > 150 {
                 to_silent_after += o.len();
             }
@@ -2386,15 +2455,15 @@ mod tests {
     #[test]
     fn ended_relay_is_logged_with_bytes() {
         let mut s = st();
-        relayed_pair(&mut s, Duration::ZERO, "1.1.1.1:1000", "2.2.2.2:2000");
-        s.handle(S, a("2.2.2.2:2000"), b"12 a\n");
+        let i = relayed_pair(&mut s, Duration::ZERO, "1.1.1.1:1000", "2.2.2.2:2000");
+        s.handle(S, a("2.2.2.2:2000"), &i.guest_data(b"12 a\n"));
         s.expire(500 * S);
         let log = s.take_log().join("\n");
         assert!(log.contains("joined 2.2.x.x -> 1.1.x.x"));
         assert!(log.contains("relayed"));
         assert!(
-            log.contains("relay ended 1.1.x.x <-> 2.2.x.x, 0 / 5 bytes")
-                || log.contains("relay ended 2.2.x.x <-> 1.1.x.x, 5 / 0 bytes")
+            log.contains("relay ended 1.1.x.x <-> 2.2.x.x, 0 / 49 bytes")
+                || log.contains("relay ended 2.2.x.x <-> 1.1.x.x, 49 / 0 bytes")
         );
     }
     #[test]
@@ -2413,9 +2482,9 @@ mod tests {
     fn oversized_is_dropped() {
         let mut s = st();
         let j = "2.2.2.2:2000";
-        relayed_pair(&mut s, Duration::ZERO, "1.1.1.1:1000", j);
-        assert!(s.handle(S, a(j), &vec![b'x'; 1201]).is_empty());
-        assert_eq!(s.handle(S, a(j), &vec![b'x'; 1200]).len(), 1);
+        let i = relayed_pair(&mut s, Duration::ZERO, "1.1.1.1:1000", j);
+        assert!(s.handle(S, a(j), &i.guest_data(&[b'x'; 1157])).is_empty());
+        assert_eq!(s.handle(S, a(j), &i.guest_data(&[b'x'; 1156])).len(), 1);
     }
     #[test]
     fn forged_host_is_not_a_reflector() {
@@ -2467,30 +2536,32 @@ mod tests {
     fn a_spoofed_relay_cannot_take_over_a_live_pair() {
         let mut s = st();
         let (h, b, att) = ("1.1.1.1:1000", "2.2.2.2:2000", "6.6.6.6:6000");
-        relayed_pair(&mut s, Duration::ZERO, h, b);
+        let live = relayed_pair(&mut s, Duration::ZERO, h, b);
         let y = game(&mut s, att);
         let i = intro_of(&s.handle(2 * S, a(h), &join_req(&y, "10.0.0.1:1", 300))); // spoofed
         s.handle(2 * S, a(att), &relay_req(&i.host_key));
         assert!(s.handle(2 * S, a(h), &relay_req(&i.host_key)).is_empty());
         assert_eq!(
-            s.handle(3 * S, a(b), b"12 a\n"),
-            vec![(a(h), b"12 a\n".to_vec())]
+            s.handle(3 * S, a(b), &live.guest_data(b"12 a\n")),
+            vec![(a(h), live.host_data(b"12 a\n"))]
         );
         assert_eq!(
-            s.handle(3 * S, a(h), b"12 a\n"),
-            vec![(a(b), b"12 a\n".to_vec())]
+            s.handle(3 * S, a(h), &live.host_data(b"12 a\n")),
+            vec![(a(b), live.guest_data(b"12 a\n"))]
         );
     }
     #[test]
     fn two_behind_one_router() {
         let mut s = st();
         let (h, j) = ("5.5.5.5:1000", "5.5.5.5:2000");
-        relayed_pair(&mut s, Duration::ZERO, h, j);
+        let i = relayed_pair(&mut s, Duration::ZERO, h, j);
         assert_eq!(
-            s.handle(S, a(j), b"12 a\n"),
-            vec![(a(h), b"12 a\n".to_vec())]
+            s.handle(S, a(j), &i.guest_data(b"12 a\n")),
+            vec![(a(h), i.host_data(b"12 a\n"))]
         );
-        assert!(s.handle(S, a("5.5.5.5:3000"), b"12 a\n").is_empty());
+        assert!(s
+            .handle(S, a("5.5.5.5:3000"), &i.guest_data(b"12 a\n"))
+            .is_empty());
         assert_eq!(s.relays_by_ip[&Ipv4Addr::new(5, 5, 5, 5)], 1); // counts once
     }
     #[test]
@@ -2512,61 +2583,64 @@ mod tests {
             }
             s.handle(now, a(&hp), format!("CCO2 unhost\n{secret}\n2").as_bytes());
         }
-        assert_eq!(s.relays.len(), 2 * MAX_RELAYS_PER_IP);
+        assert_eq!(s.relays.len(), MAX_RELAYS_PER_IP);
         // honest pairs elsewhere still work
         relayed_pair(&mut s, now + S, "1.1.1.1:1000", "2.2.2.2:2000");
     }
     #[test]
-    fn a_new_relay_ends_the_old_pair_of_either_address() {
+    fn v2_pending_relay_refusal_keeps_direct_guest_and_releases_budget() {
         let mut s = st();
-        let j = "2.2.2.2:2000";
-        relayed_pair(&mut s, Duration::ZERO, "1.1.1.1:1000", j);
-        relayed_pair(&mut s, S, "3.3.3.3:3000", j);
-        assert_eq!(s.relays.len(), 2);
-        assert!(s.handle(2 * S, a("1.1.1.1:1000"), b"12 a\n").is_empty());
-        assert_eq!(s.handle(2 * S, a(j), b"12 a\n")[0].0, a("3.3.3.3:3000"));
+        let host = a(HOST_V2);
+        let hosted = host_v2(&mut s, S, "-", 1, 4, "-", "-");
+        let (code, secret) = (&hosted[1], &hosted[2]);
+        let direct = a("2.2.2.2:1");
+        let guest = a("2.2.2.2:2");
+        let notice = join_v2(&mut s, S, direct, code);
+        let first = intro_of(&notice);
+        assert_eq!(host_v2(&mut s, S, secret, 2, 4, &first.token, "-"), hosted);
+        let second = intro_of(&join_v2(&mut s, S, guest, code));
+        s.handle(S, guest, &relay_req(&second.joiner_key));
+        assert_eq!(s.handle(S, host, &relay_req(&second.host_key)).len(), 2);
+        assert!(s.handle(S, direct, &first.guest_data(b"x")).is_empty());
+        assert_eq!(
+            host_v2(&mut s, S, secret, 3, 4, &first.token, &second.token),
+            hosted
+        );
+        assert!(s.handle(S, guest, &second.guest_data(b"x")).is_empty());
+        assert!(s.relays.is_empty() && s.relays_by_ip.is_empty() && s.relay_expiry.is_empty());
+        assert_eq!(join_v2(&mut s, 2 * S, direct, code), notice);
+        assert_eq!(s.occupied(code), 2);
     }
     #[test]
-    fn a_new_relay_ends_two_different_old_pairs_and_a_host_side_pair() {
+    fn v2_data_and_control_have_independent_limits() {
         let mut s = st();
-        let (h1, b1, h2, b2) = (
-            "1.1.1.1:1000",
-            "2.2.2.2:2000",
-            "3.3.3.3:3000",
-            "4.4.4.4:4000",
-        );
-        relayed_pair(&mut s, Duration::ZERO, h1, b1);
-        relayed_pair(&mut s, Duration::ZERO, h2, b2);
-        assert_eq!(s.relays.len(), 4);
-        // b1 joins the game hosted at h2: it is in one pair as a joiner, h2 in another as host
-        let code = s
-            .games
-            .values()
-            .find(|g| g.addr == a(h2))
-            .unwrap()
-            .code
-            .clone();
-        let i = intro_of(&s.handle(S, a(b1), &join_req(&code, "10.0.0.1:1", 300)));
-        s.handle(S, a(b1), &relay_req(&i.joiner_key));
-        assert_eq!(s.handle(S, a(h2), &relay_req(&i.host_key)).len(), 2);
-        assert_eq!(s.relays.len(), 2);
-        assert!(s.handle(2 * S, a(h1), b"12 a\n").is_empty());
-        assert!(s.handle(2 * S, a(b2), b"12 a\n").is_empty());
-        assert_eq!(s.handle(2 * S, a(b1), b"12 a\n")[0].0, a(h2));
+        let guest = "2.2.2.2:2";
+        let i = relayed_pair(&mut s, S, HOST_V2, guest);
+        let d = i.guest_data(b"x");
+        for _ in 0..REQUESTS_PER_SEC_PER_IP {
+            assert_eq!(s.handle(2 * S, a(guest), &d).len(), 1);
+            assert_eq!(s.handle(2 * S, a(guest), &whoami()).len(), 1);
+        }
+        assert!(s.handle(2 * S, a(guest), &whoami()).is_empty());
+        assert_eq!(s.handle(2 * S, a(guest), &d).len(), 1);
     }
     #[test]
     fn relays_are_capped_and_never_evict() {
         let mut s = st();
+        let mut first = Vec::new();
         for i in 0..=MAX_RELAYS {
             let h = ip(i);
             let j = format!("40.{}.{}.1:1", i / 250, i % 250);
             let n = intro(&mut s, Duration::ZERO, &h, &j);
+            if i == 0 {
+                first = n.host_data(b"x");
+            }
             s.handle(Duration::ZERO, a(&j), &relay_req(&n.joiner_key));
             let o = s.handle(Duration::ZERO, a(&h), &relay_req(&n.host_key));
             assert_eq!(o.len(), if i < MAX_RELAYS { 2 } else { 0 });
         }
-        assert_eq!(s.relays.len(), 2 * MAX_RELAYS);
-        assert_eq!(s.handle(S, a(&ip(0)), b"12 a\n").len(), 1);
+        assert_eq!(s.relays.len(), MAX_RELAYS);
+        assert_eq!(s.handle(S, a(&ip(0)), &first).len(), 1);
     }
     #[test]
     fn refresh_of_an_unlisted_game_respects_the_total_limit() {
