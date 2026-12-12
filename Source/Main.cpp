@@ -21,6 +21,7 @@
 #include "allegro.h"
 #include <SDL3/SDL.h>
 #include <fstream>
+#include <iostream>
 #include <filesystem>
 #include <deque>
 #include <chrono>
@@ -187,6 +188,8 @@ void DestroyManagers() {
 /// <param name="argCount">Argument count.</param>
 /// <param name="argValue">Argument values.</param>
 void HandleEarlyMainArgs(int argCount, char** argValue) {
+	std::string testTeams, testSlot;
+	bool testRoster = false;
 	// Skip the first argument because it's always the executable path/name
 	for (int i = 1; i < argCount; ++i) {
 		std::string currentArg = argValue[i];
@@ -242,6 +245,9 @@ void HandleEarlyMainArgs(int argCount, char** argValue) {
 			NetLockstep::SetHostPort(argValue[++i]);
 		} else if (!lastArg && currentArg == "-net-join") {
 			NetLockstep::SetJoinAddress(argValue[++i]);
+		} else if (currentArg == "-net-teams" || currentArg == "-net-slot") {
+			testRoster = true;
+			(currentArg == "-net-teams" ? testTeams : testSlot) = lastArg ? "" : argValue[++i];
 		} else if (currentArg == "-net-no-stats") {
 			NetLockstep::SetStatsDisabled();
 		} else if (!lastArg && currentArg == "-net-delay") {
@@ -275,6 +281,23 @@ void HandleEarlyMainArgs(int argCount, char** argValue) {
 		} else if (!lastArg && currentArg == "-seed") {
 			SetRNGSeedOffset(static_cast<uint32_t>(std::atoll(argValue[++i])));
 		}
+	}
+	if (testRoster) {
+		auto invalidRoster = [] {
+			std::cerr << "Lockstep: specify -net-teams 1,2[,3[,4]] and a matching -net-slot 1 through 4.\n";
+			std::exit(EXIT_FAILURE);
+		};
+		if (testTeams.size() < 3 || testTeams.size() > 7 || testTeams.size() % 2 == 0 || testSlot.size() != 1 || testSlot[0] < '1' || testSlot[0] > '4') {
+			invalidRoster();
+		}
+		Teams teams{-1, -1, -1, -1};
+		for (size_t i = 0; i < testTeams.size(); i += 2) {
+			if ((i && testTeams[i - 1] != ',') || testTeams[i] < '1' || testTeams[i] > '4') {
+				invalidRoster();
+			}
+			teams[i / 2] = testTeams[i] - '1';
+		}
+		NetLockstep::SetTestRoster(teams, testSlot[0] - '1');
 	}
 	NetLockstep::Connect();
 }
@@ -671,6 +694,12 @@ void RunGameLoop() {
 
 			InputRecorder::BeginSimUpdate();
 			NetLockstep::BeginSimUpdate();
+			// A failed wait has no committed frame. Don't run the activity once more on stale input.
+			if (NetLockstep::IsActive() && System::IsSetToQuit()) {
+				g_PerformanceMan.StopPerformanceMeasurement(PerformanceMan::SimTotal);
+				g_UInputMan.EndFrame();
+				break;
+			}
 			Fuzzing::BeginSimUpdate();
 			updateLocalBuyMenu();
 			if (!lockstepWasPaused && !NetLockstep::IsPaused()) {

@@ -4,7 +4,7 @@ their games stop matching. For each game in the pair it prints whether the two m
 for each desync which parts of the state hash differed, and which actors differed in which values at the correction.
 Logs from before alpha 12 have only the objects and the random number, and no actors.
 
-Usage: compare_lockstep_logs.py HOST_LOG JOINER_LOG [--last]
+Usage: compare_lockstep_logs.py HOST_LOG JOINER_LOG [P3_LOG [P4_LOG]] [--last]
        compare_lockstep_logs.py --self-check"""
 import argparse
 import re
@@ -166,7 +166,13 @@ def compare_game(number, count, host_lines, joiner_lines):
         report.append(f"  DESYNC by update {update}: {', '.join(states)}.")
         report += ["  " + line for line in compare_checkpoints(host["checkpoints"], joiner["checkpoints"])]
         report += ["  " + line for line in compare_actors(host["dump"], joiner["dump"])]
-    if not host_desyncs and not joiner_desyncs:
+    mismatches = set()
+    for machine, lines in (("Host", host_lines), ("Guest", joiner_lines)):
+        for line in lines:
+            if mismatch := re.search(r"DESYNC with P[1-4] by update \d+\. Local hash [0-9a-f]+, remote [0-9a-f]+\.", line):
+                mismatches.add(f"  {machine} reported {mismatch[0]}")
+    report.extend(sorted(mismatches))
+    if not mismatches and not host_desyncs and not joiner_desyncs:
         report.append("  No desyncs, " + (f"but actor dumps at updates {', '.join(str(dump['update']) for dump in host_loose)}." if host_loose else "no actor dumps."))
     return report
 
@@ -246,23 +252,30 @@ def self_check():
     assert "Actors: the two logged different updates, 331 on the host and 332 on the joiner." in late_joiner and "Actors at update" not in late_joiner, late_joiner
     no_desync = game_start + "\n" + timing.format(60) + "\n" + other_input.format(1) + "\n"
     assert "No desyncs, no actor dumps." in compare(no_desync, no_desync)[1], compare(no_desync, no_desync)
+    group = no_desync + "10:00:02 Lockstep: DESYNC with P3 by update 77. Local hash 1234, remote 4567.\n"
+    assert "Host reported DESYNC with P3 by update 77" in compare(group, no_desync)[1]
     print("Self-check passed.")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("host", nargs="?", help="the host's log")
-    parser.add_argument("joiner", nargs="?", help="the joiner's log")
+    parser.add_argument("guests", nargs="*", help="one to three guest logs in slot order")
     parser.add_argument("--last", action="store_true", help="compare only the last game of each log")
     parser.add_argument("--self-check", action="store_true", help="check this script on made up log lines")
     options = parser.parse_args()
     if options.self_check:
         self_check()
         return 0
-    if not options.host or not options.joiner:
-        parser.error("give the host's and the joiner's log")
-    host, joiner = (open(path, encoding="utf-8", errors="replace").read() for path in (options.host, options.joiner))
-    print("\n".join(compare(host, joiner, options.last)))
+    if not options.host or not 1 <= len(options.guests) <= 3:
+        parser.error("give the host log and one to three guest logs")
+    with open(options.host, encoding="utf-8", errors="replace") as log:
+        host = log.read()
+    for slot, path in enumerate(options.guests, 2):
+        if len(options.guests) > 1:
+            print(f"P1 and P{slot} ({path})")
+        with open(path, encoding="utf-8", errors="replace") as log:
+            print("\n".join(compare(host, log.read(), options.last)))
     return 0
 
 

@@ -549,11 +549,7 @@ bool ActivityMan::SetStartActivitySetToLaunchInto() {
 			gameActivityToStart->SetFogOfWarEnabled(true);
 		}
 		if (NetLockstep::IsActive()) {
-			// The two machines each play a team.
-			gameActivityToStart->ClearPlayers(false);
-			for (int player = Players::PlayerOne; player <= Players::PlayerTwo; ++player) {
-				gameActivityToStart->AddPlayer(player, true, Activity::Teams::TeamOne + player, 0);
-			}
+			NetLockstep::SetUpTestPlayers(*gameActivityToStart);
 			NetLockstep::SetUpControlSchemes();
 		} else if (gameActivityToStart->GetCPUTeam() == Activity::Teams::NoTeam) {
 			// Activities come set up with just player one, so give them the CPU to play against, unless the Activity decides that by itself.

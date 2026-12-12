@@ -26,6 +26,8 @@
 #include "NetChatGlyphs.h"
 #include "NetFragments.h"
 #include "NetLobby.h"
+#include "NetMatch.h"
+#include "NetRoster.h"
 #include "UInputMan.h"
 #include "RTETools.h"
 #include "SecurityCheck.h"
@@ -100,7 +102,12 @@ namespace {
 	constexpr size_t c_ChatShownLines = 5; //!< The most chat lines that are kept and shown.
 	constexpr double c_ChatShownSeconds = 10.0; //!< How long a chat line is shown for after it has applied, unless the chat box is open.
 	constexpr const char* c_NoPeerName = "the other player"; //!< What the other machine's player is called when no name was set.
-	constexpr int c_PlayerCount = 2; //!< How many machines, and so players, there are.
+	constexpr int c_PlayerCount = Players::MaxPlayerCount;
+	Mask s_Participants = 3; //!< The original pair unless a roster was supplied.
+	Teams s_TestTeams{0, 1, -1, -1};
+	bool s_TestRoster = false;
+	std::optional<NetMatch> s_Match;
+	std::optional<NetMatch> s_PendingMatch;
 	constexpr long long c_HashInterval = 1; //!< How many simulation updates there are between the state hashes that get compared. Every one, so that a desync outside the fog names the update it started at; one only in the fog is found up to c_FogHashSlices - 1 updates late.
 	constexpr int c_FogHashSlices = 60; //!< How many slices of rows the fog is hashed in, one slice an update, so that all of it is compared once a second. All of it every update took about 7 ms on the biggest modded scenes, which slowed the game down.
 	constexpr size_t c_ResentHashCount = 3; //!< How many of the latest state hashes each message repeats.
@@ -253,7 +260,13 @@ namespace {
 	NetFragments::Joiner s_Joiner; //!< Puts what comes in back together.
 
 	std::mutex s_HeldBackMutex; //!< Guards what is being held back, which the sender thread shares with the main thread.
-	std::deque<std::pair<Clock::time_point, std::string>> s_HeldBackMessages; //!< What is being held back for the artificial latency, with when each is to be sent.
+	struct HeldMessage {
+		Clock::time_point when;
+		std::string text;
+		int socket = -1;
+		sockaddr_in endpoint{};
+	};
+	std::deque<HeldMessage> s_HeldBackMessages; //!< What is being held back for the artificial latency, with when each is to be sent.
 	Clock::time_point s_ArtificialLinkFreeAt; //!< When the artificially slow connection is done sending what it was given so far.
 	double s_WaitedMS = 0.0; //!< How long this machine waited for the other one's input in all, since the first wait, in milliseconds.
 	double s_WaitedSinceTakenS = 0.0; //!< How long this machine waited for the other one's input since TakeWaitedSeconds last took it, in seconds.
@@ -726,9 +739,10 @@ namespace {
 	}
 
 	/// Starts this machine's log of a game, after those of the games before it, so that a game that crashed is still there once the next one is played.
-	/// @param isHost Whether this machine is the host. Two games on one machine each write their own log.
-	void OpenLog(bool isHost) {
-		const char* fileName = isHost ? "LogMultiplayerHost.txt" : "LogMultiplayerJoiner.txt";
+	void OpenLog(int slot) {
+		constexpr const char* names[] = {"LogMultiplayerHost.txt", "LogMultiplayerJoiner.txt", "LogMultiplayerP3.txt", "LogMultiplayerP4.txt"};
+		const char* testPath = s_TestRoster ? std::getenv("CCCP_NET_TEST_LOG") : nullptr;
+		const char* fileName = testPath ? testPath : names[slot];
 		s_LogFile.close();
 		std::error_code error;
 		// shortcut: the log starts over once it is past 5 MB, losing the games before. Keep a file per game if older ones turn out to be wanted.
@@ -959,21 +973,86 @@ namespace {
 		return inputEvent.type == SDL_EVENT_KEY_DOWN || inputEvent.type == SDL_EVENT_KEY_UP || inputEvent.type == SDL_EVENT_TEXT_INPUT;
 	}
 
+	bool SendLinkDatagram(int socket, const sockaddr_in& endpoint, std::string_view wire, int lossPercent) {
+		std::lock_guard<std::mutex> lock(s_SendMutex);
+		s_LargestDatagramSent = std::max(s_LargestDatagramSent, wire.size());
+		++s_SentMessageCount;
+		if (lossPercent > 0 && static_cast<int>(s_SendRandom() % 100) < lossPercent) {
+			++s_LostMessageCount;
+			return true; // Lost in transit, not backpressure on this socket.
+		}
+#ifdef _WIN32
+		constexpr int flags = 0;
+#else
+		constexpr int flags = MSG_DONTWAIT;
+#endif
+		const int size = static_cast<int>(wire.size());
+		return sendto(socket, wire.data(), size, flags, reinterpret_cast<const sockaddr*>(&endpoint), sizeof(endpoint)) == size;
+	}
+
 	/// Sends what has been held back for long enough, or all of it.
 	void SendHeldBackMessages(int lossPercent, bool everything = false) {
 		std::lock_guard<std::mutex> lock(s_HeldBackMutex);
-		while (!s_HeldBackMessages.empty() && (everything || s_HeldBackMessages.front().first <= Clock::now())) {
-			SendNow(s_HeldBackMessages.front().second, lossPercent);
+		while (!s_HeldBackMessages.empty() && (everything || s_HeldBackMessages.front().when <= Clock::now())) {
+			const auto& message = s_HeldBackMessages.front();
+			if (message.socket >= 0) {
+				SendLinkDatagram(message.socket, message.endpoint, message.text, lossPercent);
+			} else {
+				SendNow(message.text, lossPercent);
+			}
 			s_HeldBackMessages.pop_front();
 		}
 	}
 } // namespace
 
+void NetLockstep::SetTestRoster(const Teams& teams, int slot) {
+	s_Participants = 0;
+	for (int player = 0; player < c_PlayerCount; ++player) {
+		if (teams[player] >= 0 && teams[player] < 4) {
+			s_Participants |= 1 << player;
+		} else if (teams[player] != -1) {
+			FailSetup("Invalid team.");
+		}
+	}
+	if (s_Participants <= 1 || !(s_Participants & 1) || slot < 0 || slot >= c_PlayerCount || !(s_Participants & (1 << slot))) {
+		FailSetup("Invalid test roster or slot.");
+	}
+	s_TestRoster = true;
+	s_TestTeams = teams;
+	s_LocalPlayer = slot;
+}
+
+bool NetLockstep::IsParticipating(int slot) {
+	return s_Active && slot >= 0 && slot < c_PlayerCount && (s_Participants & (1 << slot));
+}
+
+void NetLockstep::SetUpTestPlayers(GameActivity& activity) {
+	const int cpu = activity.GetCPUTeam();
+	if (s_TestRoster) {
+		const Mask cpus = cpu >= 0 && cpu < 4 ? 1 << cpu : 0;
+		if (auto error = NetRules::Error(activity, s_Participants, s_TestTeams, cpus); !error.empty()) {
+			FailSetup(error);
+		}
+	}
+	activity.ClearPlayers(false);
+	for (int player = 0; player < c_PlayerCount; ++player) {
+		if (IsParticipating(player)) {
+			activity.AddPlayer(player, true, s_TestTeams[player], 0);
+		}
+	}
+	if (s_TestRoster && cpu != Activity::NoTeam) {
+		activity.SetCPUTeam(cpu);
+	}
+}
+
 void NetLockstep::Connect() {
+	if (s_TestRoster && ((s_LocalPlayer == 0) != !s_HostPort.empty() || (s_LocalPlayer != 0) != !s_JoinAddress.empty())) {
+		FailSetup("P1 must host and every other slot must join.");
+	}
 	if (s_HostPort.empty() && s_JoinAddress.empty()) {
 		return;
 	}
-	OpenLog(!s_HostPort.empty());
+	OpenLog(s_TestRoster ? s_LocalPlayer : s_HostPort.empty() ? 1 : 0);
 	s_Socket = NetSocket::OpenUDP();
 	char buffer[2048];
 
@@ -986,8 +1065,21 @@ void NetLockstep::Connect() {
 			FailSetup("Failed to listen on port " + s_HostPort + "!");
 		}
 		s_LocalPlayer = 0;
-		s_Log << "Lockstep: waiting for the other player to connect to port " << s_HostPort << "..." << std::endl;
-
+		s_Log << "Lockstep: waiting for guests to connect to port " << s_HostPort << "..." << std::endl;
+	}
+	if (s_TestRoster) {
+		if (s_Socket < 0) {
+			FailSetup("Could not open a UDP socket.");
+		}
+		NetSocket::Set(s_Socket, SO_SNDBUF, c_SocketBufferBytes);
+		NetSocket::Set(s_Socket, SO_RCVBUF, s_ReceiveBufferBytes > 0 ? s_ReceiveBufferBytes : c_SocketBufferBytes);
+		auto links = NetMatch::ConnectTest(std::exchange(s_Socket, -1), s_JoinAddress, s_LocalPlayer, s_TestTeams, s_MatchID);
+		if (!links) {
+			FailSetup("Could not confirm the requested slots and teams.");
+		}
+		links->SetSender(QueueDatagram);
+		s_Match.emplace(std::move(*links), s_Participants, s_LocalPlayer);
+	} else if (!s_HostPort.empty()) {
 		// Whoever says hello first is the other player, and nothing from anywhere else gets through after that.
 		sockaddr_storage joinerAddress{};
 		socklen_t joinerAddressSize = sizeof(joinerAddress);
@@ -1042,15 +1134,6 @@ void NetLockstep::Connect() {
 	s_Active = true;
 	// A game started from the command line has no first epoch to start keeping the history at.
 	DeterminismChecker::KeepHistory(true);
-	if (HoldsBackMessages()) {
-		s_SenderThreadRunning = true;
-		s_SenderThread = std::thread([]() {
-			while (s_SenderThreadRunning) {
-				SendHeldBackMessages(s_ArtificialLossPercent);
-				std::this_thread::sleep_for(std::chrono::milliseconds(1));
-			}
-		});
-	}
 	s_Log << "Lockstep: connected, playing as player " << s_LocalPlayer + 1 << "." << std::endl;
 	s_Log << "Lockstep: input is delayed by " << s_InputDelay << " updates" << (s_InputDelayIsFixed ? "" : " to begin with") << ". What this machine sends is held back by " << s_ArtificialLatencyMS << " ms" << (s_ArtificialJitterMS > 0 ? std::format(" and up to {} ms more at random", s_ArtificialJitterMS) : "") << ", and " << s_ArtificialLossPercent << "% of it is thrown away." << (s_ArtificialHitchMS > 0 ? std::format(" It stalls for {} ms once a second.", s_ArtificialHitchMS) : "") << (s_ArtificialSlowMS > 0 ? std::format(" Each update takes {} ms longer.", s_ArtificialSlowMS) : "") << std::endl;
 	if (s_SpikeFromUpdate >= 0) {
@@ -1260,6 +1343,65 @@ double NetLockstep::TakeWaitedSeconds() {
 	return std::exchange(s_WaitedSinceTakenS, 0.0);
 }
 
+bool NetLockstep::AwaitFrame(Tick inputUpdate, Lines lines) {
+	auto start = Clock::now();
+	auto progress = start;
+	Clock::time_point draw{};
+	if (s_SimUpdate == 1) {
+		// Include the completed mod hashes, never the temporary loading marker.
+		std::string agreement = NetLobby::GetAgreementText();
+		while (agreement.find("checking mod files\tyes\n") != std::string::npos) {
+			if (!KeepWaiting(start, draw, progress)) {
+				return false;
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+			agreement = NetLobby::GetAgreementText();
+		}
+		StateHasher digest;
+		digest.Add(agreement);
+		digest.Add(g_ActivityMan.GetActivity()->GetPresetName());
+		digest.Add(g_SceneMan.GetScene()->GetPresetName());
+		digest.Add(GetStateHash());
+		s_Match->Loaded(digest.GetHash());
+	}
+	DeterminismChecker::StartHistoryUpdate(s_SimUpdate);
+	s_Match->Submit(inputUpdate, lines, s_SimUpdate, GetStateHash(nullptr, static_cast<int>(s_SimUpdate % c_FogHashSlices)));
+	s_LocalCompleteThrough = inputUpdate;
+	s_UnconfirmedLines[inputUpdate] = std::move(lines);
+	while (s_Match->Error().empty()) {
+		s_Match->Pump();
+		if (!s_Match->Error().empty()) {
+			break;
+		}
+		if (auto frame = s_Match->Take()) {
+			const auto submitted = s_UnconfirmedLines.find(s_SimUpdate);
+			const auto& approved = frame->inputs[s_LocalPlayer];
+			if (frame->tick != s_SimUpdate || frame->active != s_Participants ||
+			    (submitted == s_UnconfirmedLines.end() ? !approved.empty() : submitted->second != approved)) {
+				break;
+			}
+			s_RemoteCompleteThrough = s_Match->Next() - 1;
+			s_UnconfirmedLines.erase(s_SimUpdate);
+			for (int slot = 0; slot < c_PlayerCount; ++slot) {
+				if (frame->active & (1 << slot)) {
+					s_InputLines[slot][s_SimUpdate] = std::move(frame->inputs[slot]);
+				}
+			}
+			return true;
+		}
+		if (!KeepWaiting(start, draw, progress)) {
+			if (s_PeerIsGone && !s_StartedFromMenus) {
+				s_Desynced = true;
+			}
+			return false;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	s_Desynced = true;
+	EndGame(s_Match->Error().empty() ? "Host decision does not match the submitted input or roster." : s_Match->Error(), "desync");
+	return false;
+}
+
 void NetLockstep::BeginSimUpdate() {
 	// Cleared before anything else, so that an update after the game ended doesn't have the last game's wait taken off its work.
 	s_LastUpdateWaitS = 0.0;
@@ -1319,14 +1461,14 @@ void NetLockstep::BeginSimUpdate() {
 			g_SceneMan.GetScene()->GetSeenPixels(Activity::TeamTwo).push_back(Vector(0, 1));
 		}
 	}
-	if (s_LocalPlayer == 0 && s_Epoch == 0 && s_SimUpdate == s_ForcedResyncUpdate) {
+	if (!s_Match && s_LocalPlayer == 0 && s_Epoch == 0 && s_SimUpdate == s_ForcedResyncUpdate) {
 		s_CorrectionIsWanted = true;
 		s_ReloadIsForced = true;
 		// Only once, in the first game that gets there, since a later one from the menus can be over by then, which can't be rebuilt from.
 		s_ForcedResyncUpdate = -1;
 	}
 
-	if (s_LocalPlayer == 0) {
+	if (!s_Match && s_LocalPlayer == 0) {
 		if (s_CorrectionIsWanted && s_CorrectionUpdate == 0) {
 			// The other machine can't begin an update that it doesn't have all of this machine's input for, so the first one that it hasn't been told that about is one that both machines will be at the start of.
 			s_CorrectionUpdate = std::max(s_LocalCompleteThrough + 1, s_SimUpdate);
@@ -1349,10 +1491,10 @@ void NetLockstep::BeginSimUpdate() {
 		}
 	}
 
-	if (s_SimUpdate == 1 && s_Epoch == 0 && !MeetAtStart()) {
+	if (!s_Match && s_SimUpdate == 1 && s_Epoch == 0 && !MeetAtStart()) {
 		return;
 	}
-	std::string extraLines = AdaptInputDelay();
+	std::string extraLines = s_Match ? "" : AdaptInputDelay();
 	s_Report.LargestDelay = std::max(s_Report.LargestDelay, s_InputDelay);
 	if (s_LocalPlayer != 0 && s_CorrectionIsWanted) {
 		// Only the host can do something about the machines not matching, so the other one keeps asking it to.
@@ -1370,60 +1512,67 @@ void NetLockstep::BeginSimUpdate() {
 		}
 	}
 	s_PendingLines.clear();
-	for (std::string& line: lines) {
-		s_UnconfirmedLines[inputUpdate].emplace_back(line);
-		s_InputLines[s_LocalPlayer][inputUpdate].emplace_back(std::move(line));
-	}
-
-	// The checkpoints from here on are made during this update, after its hash.
-	DeterminismChecker::StartHistoryUpdate(s_SimUpdate);
-	static_assert(c_HashInterval == 1, "The fog slice is picked by s_SimUpdate % c_FogHashSlices, which skips slices if hashes aren't made every update.");
-	if (s_SimUpdate % c_HashInterval == 0) {
-		// The fog is compared a slice an update, the same slice on both machines, so a difference in it is found within a second instead of at once.
-		uint64_t stateHash = GetStateHash(&s_StateHashParts[s_SimUpdate], static_cast<int>(s_SimUpdate % c_FogHashSlices));
-		s_StateHashes[s_LocalPlayer][s_SimUpdate] = stateHash;
-		s_LatestStateHashes.emplace_back(s_SimUpdate, stateHash);
-		if (s_LatestStateHashes.size() > c_ResentHashCount) {
-			s_LatestStateHashes.pop_front();
-		}
-		CompareStateHashes(s_SimUpdate);
-	}
-
-	if (s_CorrectionUpdate != 0) {
-		// Input for the update that the other machine gets corrected at isn't said to be complete until that is done, which is what keeps the other machine from getting past it.
-		s_LocalCompleteThrough = std::max(s_LocalCompleteThrough, std::min(inputUpdate, s_CorrectionUpdate - 1));
-	} else if (s_LeaveInputUpdateOpen) {
-		// The next update's input goes to this same update now, which is what makes the delay one shorter.
-		s_LeaveInputUpdateOpen = false;
-		LogInputDelayChange(s_InputDelay - 1);
-		--s_InputDelay;
-	} else {
-		s_LocalCompleteThrough = inputUpdate;
-	}
-	SendState(extraLines);
-
 	auto waitStart = Clock::now();
-	long long remoteCompleteAtWaitStart = s_RemoteCompleteThrough;
-	auto lastSend = waitStart;
-	Receive();
-	if (UseReceivedBlob()) {
-		return;
-	}
-	Clock::time_point lastWaitDraw{};
-	Clock::time_point lastProgressLog = waitStart;
-	while (s_RemoteCompleteThrough < s_SimUpdate && !s_Desynced) {
-		if (!KeepWaiting(waitStart, lastWaitDraw, lastProgressLog)) {
+	const Tick remoteCompleteAtWaitStart = s_RemoteCompleteThrough;
+	if (s_Match) {
+		if (!AwaitFrame(inputUpdate, std::move(lines))) {
 			return;
 		}
-		// Both machines could be waiting on a message of the other's that got lost, so what the other one may be missing is sent again every so often.
-		if (Clock::now() - lastSend > std::chrono::milliseconds(c_ResendIntervalMS)) {
-			SendState();
-			lastSend = Clock::now();
+	} else {
+		for (std::string& line: lines) {
+			s_UnconfirmedLines[inputUpdate].emplace_back(line);
+			s_InputLines[s_LocalPlayer][inputUpdate].emplace_back(std::move(line));
 		}
-		NetSocket::WaitToReceive(s_Socket, 1);
+
+		// The checkpoints from here on are made during this update, after its hash.
+		DeterminismChecker::StartHistoryUpdate(s_SimUpdate);
+		static_assert(c_HashInterval == 1, "The fog slice is picked by s_SimUpdate % c_FogHashSlices, which skips slices if hashes aren't made every update.");
+		if (s_SimUpdate % c_HashInterval == 0) {
+			// The fog is compared a slice an update, the same slice on both machines, so a difference in it is found within a second instead of at once.
+			uint64_t stateHash = GetStateHash(&s_StateHashParts[s_SimUpdate], static_cast<int>(s_SimUpdate % c_FogHashSlices));
+			s_StateHashes[s_LocalPlayer][s_SimUpdate] = stateHash;
+			s_LatestStateHashes.emplace_back(s_SimUpdate, stateHash);
+			if (s_LatestStateHashes.size() > c_ResentHashCount) {
+				s_LatestStateHashes.pop_front();
+			}
+			CompareStateHashes(s_SimUpdate);
+		}
+
+		if (s_CorrectionUpdate != 0) {
+			// Input for the update that the other machine gets corrected at isn't said to be complete until that is done, which is what keeps the other machine from getting past it.
+			s_LocalCompleteThrough = std::max(s_LocalCompleteThrough, std::min(inputUpdate, s_CorrectionUpdate - 1));
+		} else if (s_LeaveInputUpdateOpen) {
+			// The next update's input goes to this same update now, which is what makes the delay one shorter.
+			s_LeaveInputUpdateOpen = false;
+			LogInputDelayChange(s_InputDelay - 1);
+			--s_InputDelay;
+		} else {
+			s_LocalCompleteThrough = inputUpdate;
+		}
+		SendState(extraLines);
+
+		waitStart = Clock::now();
+		auto lastSend = waitStart;
 		Receive();
 		if (UseReceivedBlob()) {
 			return;
+		}
+		Clock::time_point lastWaitDraw{};
+		Clock::time_point lastProgressLog = waitStart;
+		while (s_RemoteCompleteThrough < s_SimUpdate && !s_Desynced) {
+			if (!KeepWaiting(waitStart, lastWaitDraw, lastProgressLog)) {
+				return;
+			}
+			// Both machines could be waiting on a message of the other's that got lost, so what the other one may be missing is sent again every so often.
+			if (Clock::now() - lastSend > std::chrono::milliseconds(c_ResendIntervalMS)) {
+				SendState();
+				lastSend = Clock::now();
+			}
+			NetSocket::WaitToReceive(s_Socket, 1);
+			Receive();
+			if (UseReceivedBlob()) {
+				return;
+			}
 		}
 	}
 	if (!s_WaitText.empty()) {
@@ -1466,7 +1615,7 @@ void NetLockstep::BeginSimUpdate() {
 		++s_StalledUpdateCount;
 		s_StalledMS += waitedMS;
 		// The other machine's input is getting here too late, so ask it to hold its input back for longer. The start is left out, since the machines are still falling into step then.
-		if (s_SimUpdate > c_StartSettleUpdates && s_SimUpdate - s_LastStallNotice >= c_StallNoticeInterval) {
+		if (!s_Match && s_SimUpdate > c_StartSettleUpdates && s_SimUpdate - s_LastStallNotice >= c_StallNoticeInterval) {
 			s_LastStallNotice = s_SimUpdate;
 			SendToPeer(std::format("{} g\n", s_SimUpdate));
 		}
@@ -1554,6 +1703,13 @@ void NetLockstep::BeginSimUpdate() {
 					}
 					continue;
 				}
+				// A wire line cannot name another player's virtual device or issue
+				// recorder-only commands such as focus changes or end-of-replay.
+				const bool pad = line.starts_with("j a ") || line.starts_with("j b ");
+				const bool device = line.starts_with("m ") || line.starts_with("k ") || line.starts_with("w ") || line.starts_with("b ");
+				if ((!pad && !device) || !std::string_view(line).substr(pad ? 4 : 2).starts_with(std::to_string(GetPlayerDeviceID(player)) + " ")) {
+					continue;
+				}
 				InputRecorder::ApplyLine(line);
 				if (size_t kind = std::string_view("kmb").find(line.empty() ? ' ' : line[0]); kind != std::string_view::npos) {
 					++appliedCounts[player][kind];
@@ -1574,6 +1730,9 @@ void NetLockstep::BeginSimUpdate() {
 	}
 	if (s_SimUpdate % 60 == 0) {
 		for (int player = 0; player < c_PlayerCount; ++player) {
+			if (!IsParticipating(player)) {
+				continue;
+			}
 			Vector aim = g_UInputMan.AnalogAimValues(player);
 			std::string drawnAhead = player == s_LocalPlayer ? std::format(", drawn aim ahead by up to {:.0f} degrees", RadiansToDegrees(InstantAim::TakeLargestTurn())) : "";
 			s_DetailLog << std::format("Lockstep input: player {} on device {}, got {} key, {} mouse move and {} mouse button events, aim {:.2f} {:.2f}{}.", player + 1, static_cast<int>(g_UInputMan.GetControlScheme(player)->GetDevice()), appliedCounts[player][0], appliedCounts[player][1], appliedCounts[player][2], aim.m_X, aim.m_Y, drawnAhead) << std::endl;
@@ -1599,7 +1758,7 @@ std::vector<std::vector<std::string>> NetLockstep::GetPendingLocalLines() {
 		return {};
 	}
 	// What came in since the last update goes where BeginSimUpdate will put it, after all of those.
-	return LayOutPendingLines(s_InputLines[s_LocalPlayer], s_SimUpdate + 1, std::max(s_SimUpdate + 1 + s_InputDelay, s_LocalCompleteThrough + 1), s_PendingLines);
+	return LayOutPendingLines(s_Match ? s_UnconfirmedLines : s_InputLines[s_LocalPlayer], s_SimUpdate + 1, std::max(s_SimUpdate + 1 + s_InputDelay, s_LocalCompleteThrough + 1), s_PendingLines);
 }
 
 std::vector<std::vector<std::string>> NetLockstep::LayOutPendingLines(const std::map<long long, std::vector<std::string>>& inputLines, long long firstUpdate, long long currentUpdate, const std::vector<std::string>& currentLines) {
@@ -1813,11 +1972,34 @@ void NetLockstep::Stop() {
 	if (!s_Active) {
 		return;
 	}
+	if (s_Match) {
+		if (g_ActivityMan.GetActivity() && g_ActivityMan.GetActivity()->IsOver()) {
+			s_Log << "Lockstep: activity completed." << std::endl;
+		}
+		if (!s_Desynced && s_SimUpdate > 0 && !s_PeerIsGone && !s_LeaveIsWanted) {
+			s_Match->Finish();
+		}
+		if (!s_Match->Error().empty()) {
+			s_Log << "Lockstep: " << s_Match->Error() << std::endl;
+			s_Desynced = true;
+		}
+		s_MatchedHashCount = s_Match->Compared(s_LocalPlayer);
+		s_SplitMessageCount = s_Match->SplitMessages();
+		for (int slot = 0; slot < c_PlayerCount; ++slot) {
+			if (slot != s_LocalPlayer && IsParticipating(slot) && (!slot || !s_LocalPlayer)) {
+				s_Log << std::format("Lockstep: P{} matched through update {}.", slot + 1, s_Match->Compared(slot)) << std::endl;
+			}
+		}
+	}
 	DeterminismChecker::KeepHistory(false);
 	// The thread has to be joined whether or not there is still a connection, or the program can't exit properly.
 	if (s_SenderThread.joinable()) {
 		s_SenderThreadRunning = false;
 		s_SenderThread.join();
+	}
+	if (s_Match) {
+		SendHeldBackMessages(s_ArtificialLossPercent, true);
+		s_Match.reset();
 	}
 	if (s_Socket >= 0) {
 		// The other machine may still need this machine's last input to get as far as this one did, so it is sent a few more times in case it gets lost, and so is the goodbye.
@@ -2010,6 +2192,9 @@ void NetLockstep::SetUpControlSchemes() {
 		if (!s_ControlSchemesAreTakenOver) {
 			s_OwnControlSchemes[player].Create(*controlScheme);
 		}
+		if (!IsParticipating(player)) {
+			continue;
+		}
 		// Both machines read the same line, so the player's controls work the same on both, whatever each has in its own settings.
 		Fuzzing::SaveSeed("control-scheme", s_ControlSchemeTexts[player]);
 		if (!controlScheme->FromFixedFields(s_ControlSchemeTexts[player])) {
@@ -2029,12 +2214,29 @@ void NetLockstep::SetUpControlSchemes() {
 	g_UInputMan.TakeOverGamepads(gamepadIDs);
 	s_ControlSchemesAreTakenOver = true;
 	g_UInputMan.CheckMultiMouseKeyboardEnabled();
-	s_ControlSchemesAreTakenOver = true;
+}
+
+void NetLockstep::StartWhenGameStarts(NetLinks&& links, const NetRoster& roster, int localPlayer, uint64_t matchID) {
+	Stop();
+	if (localPlayer < 0 || localPlayer >= c_PlayerCount || !(roster.occupied & (1 << localPlayer)) || !(roster.occupied & 1) || roster.occupied > 15 || roster.occupied == 1) {
+		s_LastGameEnding = "Invalid player roster.";
+		return;
+	}
+	s_Participants = roster.occupied;
+	s_PendingLocalPlayer = localPlayer;
+	s_MatchID = matchID;
+	for (int slot = 0; slot < c_PlayerCount; ++slot) {
+		s_ControlSchemeTexts[slot] = roster.GetPlayer(slot).scheme;
+	}
+	links.SetScope(matchID, 0);
+	s_PendingMatch.emplace(std::move(links), roster.occupied, localPlayer);
 }
 
 void NetLockstep::StartWhenGameStarts(int connectedSocket, int localPlayer, uint64_t matchID) {
 	// A game still on would otherwise say its goodbye on the new socket, and close that, when the next one starts.
 	Stop();
+	s_Participants = 3;
+	s_PendingMatch.reset();
 	s_PendingSocket = connectedSocket;
 	s_PendingLocalPlayer = localPlayer;
 	s_MatchID = matchID;
@@ -2054,8 +2256,9 @@ void NetLockstep::SetRelayed(bool relayed) {
 }
 
 void NetLockstep::PrepareGameStart() {
-	if (s_PendingSocket >= 0) {
+	if (s_PendingSocket >= 0 || s_PendingMatch) {
 		Stop();
+		s_Match = std::exchange(s_PendingMatch, std::nullopt);
 		s_Socket = s_PendingSocket;
 		s_PendingSocket = -1;
 		s_Joiner.Clear();
@@ -2112,12 +2315,14 @@ void NetLockstep::PrepareGameStart() {
 		}
 		s_LastHeardFrom = Clock::now();
 		s_Active = true;
-		OpenLog(s_LocalPlayer == 0);
+		OpenLog(s_LocalPlayer);
 		s_Log << "Lockstep: starting a game from the menus with " << s_PeerName << ", playing as player " << s_LocalPlayer + 1 << "." << std::endl;
 		s_EvidenceSetup = "The game as set up in the lobby:\n" + NetLobby::GetSetup().ToText() + "\nWhat both machines agreed on:\n" + NetLobby::GetAgreementText();
 		s_DetailLog << s_EvidenceSetup << std::flush;
 		// Loading the game sends nothing, until the first simulation update.
-		StartKeepAlive(0);
+		if (!s_Match) {
+			StartKeepAlive(0);
+		}
 		// Test only: the first game takes this many seconds longer to load, for trying out how the connection gets through a long load. Only the first, so that the Duel test's later matches keep their timing.
 		static const char* s_TestLoadDelayS = std::getenv("CCCP_NET_TEST_LOAD_DELAY_S");
 		if (const char* delay = std::exchange(s_TestLoadDelayS, nullptr)) {
@@ -2127,11 +2332,22 @@ void NetLockstep::PrepareGameStart() {
 	if (!s_Active) {
 		return;
 	}
-	// A game being rebuilt keeps coming in while this machine draws, which is more than some systems keep by default. This is where games started from the menus and from the command line both come through.
-	NetSocket::Set(s_Socket, SO_SNDBUF, c_SocketBufferBytes);
-	NetSocket::Set(s_Socket, SO_RCVBUF, s_ReceiveBufferBytes > 0 ? s_ReceiveBufferBytes : c_SocketBufferBytes);
-	// Systems can give less than asked for.
-	s_Log << std::format("Lockstep: the socket keeps {} KB of what is sent and {} KB of what comes in.", NetSocket::Get(s_Socket, SO_SNDBUF) / 1024, NetSocket::Get(s_Socket, SO_RCVBUF) / 1024) << std::endl;
+	if (HoldsBackMessages() && !s_SenderThread.joinable()) {
+		s_SenderThreadRunning = true;
+		s_SenderThread = std::thread([]() {
+			while (s_SenderThreadRunning) {
+				SendHeldBackMessages(s_ArtificialLossPercent);
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			}
+		});
+	}
+	if (!s_Match) {
+		// A game being rebuilt keeps coming in while this machine draws, which is more than some systems keep by default. This is where games started from the menus and from the command line both come through.
+		NetSocket::Set(s_Socket, SO_SNDBUF, c_SocketBufferBytes);
+		NetSocket::Set(s_Socket, SO_RCVBUF, s_ReceiveBufferBytes > 0 ? s_ReceiveBufferBytes : c_SocketBufferBytes);
+		// Systems can give less than asked for.
+		s_Log << std::format("Lockstep: the socket keeps {} KB of what is sent and {} KB of what comes in.", NetSocket::Get(s_Socket, SO_SNDBUF) / 1024, NetSocket::Get(s_Socket, SO_RCVBUF) / 1024) << std::endl;
+	}
 	s_Log << (s_Relayed ? "Lockstep: playing through the server's relay." : "Lockstep: playing directly.") << std::endl;
 	// The match's reports start over, and go to the lobby server that the lobby uses, which a thread looks up so that a name that takes long to look up can't hold the game up.
 	s_Report = {};
@@ -2221,6 +2437,10 @@ void NetLockstep::SendToPeer(const std::string& text) {
 	if (s_Socket < 0 || s_PeerIsGone) {
 		return;
 	}
+	QueueDatagram(-1, {}, text);
+}
+
+bool NetLockstep::QueueDatagram(int socket, const sockaddr_in& endpoint, std::string_view text) {
 	if (HoldsBackMessages()) {
 		auto sendAt = Clock::now();
 		if (s_ArtificialBandwidthKBps > 0) {
@@ -2229,7 +2449,7 @@ void NetLockstep::SendToPeer(const std::string& text) {
 				std::lock_guard<std::mutex> countLock(s_SendMutex);
 				++s_SentMessageCount;
 				++s_LostMessageCount;
-				return;
+				return true;
 			}
 			s_ArtificialLinkFreeAt = sendAt + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(static_cast<double>(text.size()) / (s_ArtificialBandwidthKBps * 1024.0)));
 		}
@@ -2244,11 +2464,18 @@ void NetLockstep::SendToPeer(const std::string& text) {
 		}
 		sendAt += std::chrono::milliseconds(holdMS);
 		std::lock_guard<std::mutex> lock(s_HeldBackMutex);
-		// Kept in the order they're to be sent in, so that a message held back for less can overtake one held back for more.
-		s_HeldBackMessages.emplace(std::upper_bound(s_HeldBackMessages.begin(), s_HeldBackMessages.end(), sendAt, [](const Clock::time_point& time, const auto& message) { return time < message.first; }), sendAt, text);
-	} else {
-		SendNow(text, s_ArtificialLossPercent);
+		if (s_HeldBackMessages.size() >= 8192) {
+			return false;
+		}
+		auto position = std::upper_bound(s_HeldBackMessages.begin(), s_HeldBackMessages.end(), sendAt, [](const auto& time, const auto& message) { return time < message.when; });
+		s_HeldBackMessages.emplace(position, sendAt, std::string(text), socket, endpoint);
+		return true;
 	}
+	if (socket >= 0) {
+		return SendLinkDatagram(socket, endpoint, text, s_ArtificialLossPercent);
+	}
+	SendNow(std::string(text), s_ArtificialLossPercent);
+	return true;
 }
 
 void NetLockstep::Receive() {

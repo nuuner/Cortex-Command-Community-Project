@@ -511,7 +511,7 @@ void InstantInput::Prepare() {
 	s_DrawnMarkedID = 0;
 	s_HideSimRings = false;
 	GameActivity* activity = dynamic_cast<GameActivity*>(g_ActivityMan.GetActivity());
-	if (!NetLockstep::IsActive() || !activity) {
+	if (!NetLockstep::IsParticipating(NetLockstep::GetLocalPlayer()) || !activity) {
 		ForgetPieMenu();
 		ForgetRing();
 		return;

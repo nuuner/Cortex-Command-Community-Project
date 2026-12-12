@@ -1,0 +1,50 @@
+#pragma once
+
+#include "NetFrames.h"
+
+#include <deque>
+
+namespace RTE {
+
+	/// Drives one host-mediated match. The simulation owns the clock and applies only Take()'s frames.
+	class NetMatch {
+	public:
+		NetMatch(NetLinks&& links, Mask active, int local);
+		/// Test-only handshake on an unconnected UDP socket. The returned links own the socket.
+		static std::optional<NetLinks> ConnectTest(int socket, const std::string& address, int local, const Teams& teams, uint64_t& match);
+
+		/// Called once after loading. The host checks all agreements before committing any frame.
+		void Loaded(uint64_t agreement);
+		/// Complete every missing tick through inputTick and exchange this update's pre-simulation hash.
+		void Submit(Tick inputTick, const Lines& lines, Tick update, uint64_t hash);
+		void Pump();
+		std::optional<Frame> Take();
+		void Finish();
+		const std::string& Error() const { return m_Error; }
+		Tick Compared(int slot) const { return m_Compared[slot]; }
+		Tick Next() const { return m_Frames.Next(); }
+		long long SplitMessages() const { return m_SplitMessages; }
+
+	private:
+		using Channel = NetLinks::Channel;
+		NetLinks m_Links;
+		NetFrames m_Frames;
+		int m_Local;
+		Mask m_Peers;
+		Mask m_Loaded = 0;
+		Mask m_Finished = 0;
+		std::string m_Agreement;
+		std::string m_Error;
+		Tick m_Submitted = 0;
+		Tick m_Update = 0;
+		long long m_SplitMessages = 0;
+		std::deque<Frame> m_Ready;
+		std::array<std::deque<std::pair<Channel, std::string>>, 4> m_Outgoing;
+		std::array<std::map<Tick, uint64_t>, 4> m_Hashes;
+		std::array<Tick, 4> m_Compared{};
+
+		void Control(const NetLinks::Packet& packet);
+		void Broadcast(std::string_view text);
+		void Compare();
+	};
+} // namespace RTE

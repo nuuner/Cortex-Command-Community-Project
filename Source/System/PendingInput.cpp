@@ -177,7 +177,7 @@ std::vector<PendingInputUpdate> PendingInput::Read(const std::vector<std::vector
 }
 
 std::vector<PendingInputUpdate> PendingInput::ReadLocal() {
-	if (!NetLockstep::IsActive()) {
+	if (!NetLockstep::IsParticipating(NetLockstep::GetLocalPlayer())) {
 		return {};
 	}
 	int player = NetLockstep::GetLocalPlayer();

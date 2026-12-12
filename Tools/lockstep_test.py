@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Checks that two instances of the game stay in sync when playing in lockstep over the network.
+"""Checks that two to four instances of the game stay in sync when playing in lockstep over the network.
 
-A host and a joiner are run on this machine, each with a random player mashing their keyboard and waving their mouse about.
-Each of them records a trace of determinism checkpoints, and the two traces have to come out the same. The game also compares state hashes between the two as it goes.
+A host and guests are run on this machine, each with a random player mashing their keyboard and waving their mouse about.
+Each of them records a trace of determinism checkpoints, and all traces have to come out the same. The game also compares state hashes between players as it goes.
 
 Run this from the game's working directory. For example:
     python Tools/lockstep_test.py
@@ -12,6 +12,7 @@ Run this from the game's working directory. For example:
 """
 
 import argparse
+from contextlib import ExitStack
 import os
 import re
 import shutil
@@ -21,6 +22,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from compare_lockstep_logs import read_game, split_games
 from determinism_test import write_random_input, write_test_settings
 from lockstep_delay_report import report_lines
 
@@ -90,12 +92,27 @@ def attack_verdict(attack, processes, timed_out, logs, log_starts):
     return 1 if failed else 0
 
 
+def check_traces(traces, players):
+    """Compare every checkpoint, including the final full-state hash."""
+    return (len(traces) == players and all(t and t == traces[0] for t in traces)
+            and " End of run - " in traces[0][-1]
+            and any(line.endswith(" End of run - Terrain material") for line in traces[0]))
+
+
+def stop_process(process):
+    if process.poll() is None:
+        process.kill()
+    process.wait()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--exe", default="Cortex Command.exe", help="the game executable to test (default: %(default)s)")
     parser.add_argument("--activity", nargs=3, default=["GAScripted", "Duel", "Ketanot Hills"], metavar=("TYPE", "ACTIVITY", "SCENE"), help="the Activity and Scene to play (default: %(default)s)")
     parser.add_argument("--updates", type=int, default=1500, help="how many sim updates to play for (default: %(default)s)")
-    parser.add_argument("--input-seeds", type=int, nargs=2, default=[1, 2], metavar=("HOST", "JOINER"), help="the seeds to make each player's random input from (default: %(default)s)")
+    parser.add_argument("--players", type=int, choices=range(2, 5), help="number of processes (default: two, using the original pair protocol)")
+    parser.add_argument("--teams", type=int, nargs="+", choices=range(1, 5), help="team numbers for P1 through PN (default: one team per player)")
+    parser.add_argument("--input-seeds", type=int, nargs="+", help="one input seed per player (default: 1 through N)")
     parser.add_argument("--port", type=int, default=47531, help="the port to play over (default: %(default)s)")
     parser.add_argument("--delay", type=int, help="how many sim updates each one has its input held back for, instead of adapting it to the connection")
     parser.add_argument("--loss", type=int, default=0, help="how many of each hundred messages each one throws away instead of sending (default: %(default)s)")
@@ -115,9 +132,17 @@ def main():
     parser.add_argument("--windowed", action="store_true", help="run both with the game window, audio and real time pacing, instead of headless")
     parser.add_argument("--real-time", action="store_true", help="keep both to real time without a window, so that how long they wait for each other means something, and report on their input delay and waits")
     parser.add_argument("--trace-dir", type=Path, help="where to keep the inputs and traces, instead of a temporary directory")
-    parser.add_argument("--timeout", type=int, default=600, help="how many seconds the two can take before they are given up on (default: %(default)s)")
+    parser.add_argument("--timeout", type=int, default=600, help="how many seconds the group can take (default: %(default)s)")
     parser.add_argument("--attack", choices=ATTACKS, help="have the host attack the joiner through a correction, as a modified game could, and check that the attack leaves no file behind instead of comparing the traces")
     options = parser.parse_args()
+    explicit_roster = options.players is not None or options.teams is not None
+    options.players = options.players or 2
+    options.teams = options.teams or list(range(1, options.players + 1))
+    options.input_seeds = options.input_seeds or list(range(1, options.players + 1))
+    if len(options.teams) != options.players or len(options.input_seeds) != options.players:
+        parser.error("give one team and one input seed per player")
+    if explicit_roster and (options.attack or options.force_resync):
+        parser.error("correction tests currently require the original pair protocol")
     exe = str(Path(options.exe).resolve())
     if options.attack:
         set_up_attack()
@@ -126,15 +151,21 @@ def main():
         else:
             options.force_desync = options.force_desync or 300
 
-    with tempfile.TemporaryDirectory() as temp_dir:
+    with tempfile.TemporaryDirectory() as temp_dir, ExitStack() as cleanup:
         trace_dir = (options.trace_dir or Path(temp_dir)).resolve()
         trace_dir.mkdir(parents=True, exist_ok=True)
 
         # The logs get each game added to the end, so only what this run adds counts.
-        logs = {"host": Path("LogMultiplayerHost.txt"), "joiner": Path("LogMultiplayerJoiner.txt")}
+        names = ["host", "joiner", "p3", "p4"][:options.players]
+        logs = dict(zip(names, map(Path, ("LogMultiplayerHost.txt", "LogMultiplayerJoiner.txt", "LogMultiplayerP3.txt", "LogMultiplayerP4.txt"))))
+        if explicit_roster:
+            logs = {name: trace_dir / log for name, log in logs.items()}
         log_starts = {name: log.stat().st_size if log.exists() else 0 for name, log in logs.items()}
-        processes, traces = [], []
-        for name, seed, net_args in zip(("host", "joiner"), options.input_seeds, (["-net-host", str(options.port)], ["-net-join", f"127.0.0.1:{options.port}"])):
+        processes, traces, reports = [], [], []
+        for slot, (name, seed) in enumerate(zip(names, options.input_seeds), 1):
+            net_args = ["-net-host", str(options.port)] if slot == 1 else ["-net-join", f"127.0.0.1:{options.port}"]
+            if explicit_roster:
+                net_args += ["-net-teams", ",".join(map(str, options.teams)), "-net-slot", str(slot)]
             player_input, trace, settings = trace_dir / f"{name}.input", trace_dir / f"{name}.trace", trace_dir / f"{name}.Settings.ini"
             write_random_input(player_input, seed, options.updates)
             if options.input_burst and name == "host":
@@ -147,11 +178,12 @@ def main():
                 player_input.write_text("\n".join(sorted(lines, key=lambda line: int(line.split()[0]))) + "\n")
             write_test_settings(settings)
             if name == "joiner" and options.joiner_setting:
-                names = {setting.split("=")[0].strip() for setting in options.joiner_setting}
-                lines = [line for line in settings.read_text().splitlines() if line.split("=")[0].strip() not in names]
+                changed = {setting.split("=")[0].strip() for setting in options.joiner_setting}
+                lines = [line for line in settings.read_text().splitlines() if line.split("=")[0].strip() not in changed]
                 # The first line is the class name, which the settings have to come after.
                 lines[1:1] = [f"\t{setting.strip()}" for setting in options.joiner_setting]
                 settings.write_text("\n".join(lines) + "\n")
+            trace.unlink(missing_ok=True)
             traces.append(trace)
             args = [exe, "-activity", *options.activity, "-sim-updates", str(options.updates), "-quit-when-over", "-input-replay", str(player_input), "-determinism-record", str(trace), *net_args, "-net-no-stats"]
             latency = options.joiner_latency if name == "joiner" and options.joiner_latency is not None else options.latency
@@ -181,17 +213,30 @@ def main():
                 args.append("-real-time")
             # The detail log lets through the waits over 25 ms, which the report on the delay goes by.
             net_log = {"CCCP_NET_LOG": "1"} if options.real_time else {}
-            processes.append(subprocess.Popen(args, stderr=subprocess.PIPE, text=True, env={**os.environ, "CCCP_SETTINGSPATH": str(settings), "CCCP_LOBBY_SERVER": "-", **net_log}))
+            if explicit_roster:
+                net_log["CCCP_NET_TEST_LOG"] = str(logs[name])
+            # Pipe buffers can fill while the parent waits for another process.
+            reports.append(cleanup.enter_context((trace_dir / f"{name}.stderr").open("w+", errors="replace")))
+            process = subprocess.Popen(args, stderr=reports[-1], env={**os.environ, "CCCP_SETTINGSPATH": str(settings), "CCCP_LOBBY_SERVER": "-", **net_log})
+            processes.append(process)
+            cleanup.callback(stop_process, process)
 
         failed = False
+        deadline = time.monotonic() + options.timeout
         timed_out = False
-        for name, process in zip(("host", "joiner"), processes):
-            try:
-                report = process.communicate(timeout=options.timeout)[1]
-            except subprocess.TimeoutExpired:
-                process.kill()
-                report = process.communicate()[1] + f"\nIt was still going after {options.timeout} seconds."
-                timed_out = True
+        while None in [process.poll() for process in processes]:
+            timed_out = time.monotonic() >= deadline
+            if timed_out or (not options.attack and any(process.returncode for process in processes)):
+                for process in processes:
+                    stop_process(process)
+                break
+            time.sleep(0.05)
+        if timed_out:
+            print(f"The group timed out after {options.timeout} seconds.")
+            failed = True
+        for name, process, stderr in zip(names, processes, reports):
+            stderr.seek(0)
+            report = stderr.read()
             detail = ("Lockstep timing", "Lockstep wait", "Lockstep delay")
             report = "\n".join(line for line in report.splitlines() if ("Lockstep" in line or "break" in line or "seconds" in line) and not any(kind in line for kind in detail))
             print(f"{name}: exit code {process.returncode}\n{report}")
@@ -201,11 +246,35 @@ def main():
             return attack_verdict(options.attack, processes, timed_out, logs, log_starts)
 
         # Players send these in when something goes wrong, so each machine has to have written its own, with this game last in it.
+        host_samples = None
         for name, log in logs.items():
             log_bytes = log.read_bytes() if log.exists() else b""
             # The game starts a log over once it is past 5 MB, and then all of it is this run's.
             last_game = log_bytes[log_starts[name] if len(log_bytes) >= log_starts[name] else 0:].decode(errors="replace")
-            if "=== Lockstep:" not in last_game or "Lockstep: ran " not in last_game or "Lockstep timing:" not in last_game:
+            if explicit_roster and f"playing as player {names.index(name) + 1}." not in last_game:
+                print(f"{name} did not play its assigned slot.")
+                failed = True
+            if explicit_roster:
+                compared = re.search(r"ran (\d+) updates, (\d+) state hashes matched", last_game)
+                if not compared or int(compared[1]) <= 0 or compared[1] != compared[2]:
+                    print(f"{name} did not verify every state hash.")
+                    failed = True
+                elif int(compared[1]) != options.updates and "Lockstep: activity completed." not in last_game:
+                    print(f"{name} stopped after {compared[1]} of {options.updates} updates.")
+                    failed = True
+                games = split_games(last_game)
+                samples = read_game(games[-1])[0] if games else {}
+                if name == "host":
+                    host_samples = samples
+                expected = {f"player {i + 1}" for i in range(options.players)}
+                if samples != host_samples or any(set(sample) != expected for sample in samples.values()):
+                    print(f"{name} logged different or missing player inputs.")
+                    failed = True
+                sent = re.search(r"(\d+) of (\d+) datagrams were thrown away", last_game)
+                if not sent or not int(sent[2]) or (options.loss * int(sent[2]) >= 2000 and not int(sent[1])):
+                    print(f"{name} did not exercise the requested network conditions.")
+                    failed = True
+            if "=== Lockstep:" not in last_game or "Lockstep: ran " not in last_game or (options.updates >= 60 and "Lockstep timing:" not in last_game):
                 print(f"The {name}'s {log} doesn't have this game in it.")
                 failed = True
             elif options.real_time or options.windowed:
@@ -232,31 +301,29 @@ def main():
                 else:
                     print(f"The {name}'s largest datagram was {sizes[-1][0]} bytes, {sizes[-1][1]} messages split.")
 
-        host_trace, joiner_trace = (trace.read_text().splitlines() if trace.exists() else [] for trace in traces)
-        # The two aren't expected to match from when they stopped matching up to when the joiner was last corrected, which is what that is for.
-        corrections = [sum("Lockstep correction" in line for line in trace) for trace in (host_trace, joiner_trace)]
+        records = [trace.read_text().splitlines() if trace.exists() else [] for trace in traces]
+        corrections = [sum("Lockstep correction" in line for line in trace) for trace in records]
         if any(corrections):
-            print(f"The joiner was corrected {corrections[1]} times, going by the host {corrections[0]} times. Comparing the traces from the last time on.")
-            host_trace, joiner_trace = (trace[max(index for index, line in enumerate(trace) if "Lockstep correction" in line):] if count else trace for trace, count in zip((host_trace, joiner_trace), corrections))
-            failed = failed or corrections[0] != corrections[1]
-            # A correction that wasn't asked for means the two stopped matching, even if it got them matching again.
+            print(f"Corrections per player {corrections}. Comparing from the last correction.")
+            failed |= len(set(corrections)) != 1
             if not (options.force_desync or options.force_resync):
                 print("They stopped matching without being made to.")
                 failed = True
-            # One correction has to be enough, as a second one means it left something different that the first didn't fix.
-            elif options.force_desync and corrections[1] > 1:
+            elif options.force_desync and max(corrections) > 1:
                 print("The joiner had to be corrected again after the forced desync.")
                 failed = True
-        if not host_trace or host_trace != joiner_trace:
+            records = [trace[max(i for i, line in enumerate(trace) if "Lockstep correction" in line):] if count else trace
+                       for trace, count in zip(records, corrections)]
+        if not check_traces(records, options.players):
             failed = True
-            difference = next((line for line, (host, joiner) in enumerate(zip(host_trace, joiner_trace)) if host != joiner), min(len(host_trace), len(joiner_trace)))
-            print(f"The traces differ from checkpoint {difference + 1}, of {len(host_trace)} for the host and {len(joiner_trace)} for the joiner.")
-            for name, trace in (("host", host_trace), ("joiner", joiner_trace)):
-                print(f"  {name}: {trace[difference] if difference < len(trace) else 'nothing'}")
+            difference = next((i for i, lines in enumerate(zip(*records)) if len(set(lines)) > 1), min(map(len, records)))
+            print(f"Traces incomplete or different at checkpoint {difference + 1}.")
+            for name, trace in zip(names, records):
+                print(f"  {name} ({len(trace)} checkpoints): {trace[difference] if difference < len(trace) else 'nothing'}")
         else:
-            print(f"The traces match, all {len(host_trace)} checkpoints.")
+            print(f"The {len(records)} traces match, all {len(records[0])} checkpoints.")
 
-    print("FAILED" if failed else "The two stayed in sync.")
+    print("FAILED" if failed else "All players stayed in sync.")
     return 1 if failed else 0
 
 

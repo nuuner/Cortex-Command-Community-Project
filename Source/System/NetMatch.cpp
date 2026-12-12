@@ -1,0 +1,295 @@
+#include "NetMatch.h"
+#include "NetFragments.h"
+
+#include <algorithm>
+#include <charconv>
+#include <format>
+#include <random>
+#include <thread>
+
+#include "NetSocket.h"
+
+using namespace RTE;
+
+namespace {
+	using Clock = NetLinks::Clock;
+	constexpr Tick c_Window = 120;
+
+	uint64_t RandomID() {
+		std::random_device device;
+		return std::uniform_int_distribution<uint64_t>(1)(device);
+	}
+
+	bool ReadHex(std::string_view text, uint64_t& value) {
+		const auto end = text.data() + text.size();
+		auto result = std::from_chars(text.data(), end, value, 16);
+		return result.ec == std::errc{} && result.ptr == end;
+	}
+
+	bool SameEndpoint(const sockaddr_in& a, const sockaddr_in& b) {
+		return a.sin_port == b.sin_port && a.sin_addr.s_addr == b.sin_addr.s_addr;
+	}
+
+	void Send(int socket, const sockaddr_in& peer, const std::string& text) {
+		sendto(socket, text.data(), static_cast<int>(text.size()), 0, reinterpret_cast<const sockaddr*>(&peer), sizeof(peer));
+	}
+} // namespace
+
+std::optional<NetLinks> NetMatch::ConnectTest(int socket, const std::string& address, int local, const Teams& teams, uint64_t& match) {
+	NetLinks links(local, socket);
+	std::string roster = "CC-test ";
+	Mask active = 0;
+	for (int slot = 0; slot < 4; ++slot) {
+		roster += static_cast<char>('0' + teams[slot] + 1);
+		if (teams[slot] >= 0) {
+			active |= 1 << slot;
+		}
+	}
+	const auto until = Clock::now() + std::chrono::seconds(120);
+	char buffer[128];
+	if (local != 0) {
+		const auto colon = address.rfind(':');
+		addrinfo hints{};
+		hints.ai_family = AF_INET;
+		hints.ai_socktype = SOCK_DGRAM;
+		addrinfo* found = nullptr;
+		if (colon == std::string::npos || getaddrinfo(address.substr(0, colon).c_str(), address.substr(colon + 1).c_str(), &hints, &found) != 0 || !found) {
+			return {};
+		}
+		const auto host = *reinterpret_cast<const sockaddr_in*>(found->ai_addr);
+		freeaddrinfo(found);
+		const auto session = RandomID();
+		const auto hello = std::format("{} {} {:016x}", roster, local, session);
+		const auto welcome = hello + " ";
+		while (Clock::now() < until) {
+			Send(socket, host, hello);
+			if (NetSocket::WaitToReceive(socket, 100)) {
+				sockaddr_in source{};
+				socklen_t size = sizeof(source);
+				int bytes = NetSocket::ReceiveNow(socket, buffer, sizeof(buffer), reinterpret_cast<sockaddr*>(&source), &size);
+				std::string_view reply(buffer, std::max(bytes, 0));
+				if (SameEndpoint(host, source) && reply.starts_with(welcome) && ReadHex(reply.substr(welcome.size()), match) && match && links.Bind(0, host, session, match)) {
+					links.Send(0, "joined", Channel::Control);
+					links.Pump();
+					return links;
+				}
+			}
+		}
+		return {};
+	}
+
+	match = RandomID();
+	Mask joined = 1;
+	std::array<sockaddr_in, 4> endpoints{};
+	std::array<uint64_t, 4> sessions{};
+	// The host repeats a welcome for the same endpoint and session until a scoped
+	// confirmation arrives. Other requests can neither take the slot nor move it.
+	while (Clock::now() < until && joined != active) {
+		if (!NetSocket::WaitToReceive(socket, 100)) {
+			continue;
+		}
+		sockaddr_in source{};
+		socklen_t size = sizeof(source);
+		int bytes = NetSocket::ReceiveNow(socket, buffer, sizeof(buffer), reinterpret_cast<sockaddr*>(&source), &size);
+		std::string_view wire(buffer, std::max(bytes, 0));
+		for (int slot = 1; slot < 4; ++slot) {
+			if (!(active & (1 << slot)) || (joined & (1 << slot))) {
+				continue;
+			}
+			if (sessions[slot] && SameEndpoint(endpoints[slot], source) && links.Accept(slot, wire)) {
+				if (auto packet = links.Take(Channel::Control); packet && packet->payload == "joined") {
+					joined |= 1 << packet->slot;
+				}
+				break;
+			}
+			auto hello = std::format("{} {} ", roster, slot);
+			uint64_t session;
+			if (!wire.starts_with(hello) || !ReadHex(wire.substr(hello.size()), session) || !session) {
+				continue;
+			}
+			if (!sessions[slot] && std::none_of(endpoints.begin(), endpoints.end(), [&](const auto& peer) { return SameEndpoint(peer, source); }) && links.Bind(slot, source, session, match)) {
+				sessions[slot] = session;
+				endpoints[slot] = source;
+			}
+			if (sessions[slot] == session && SameEndpoint(endpoints[slot], source)) {
+				Send(socket, source, std::format("{} {:016x}", wire, match));
+			}
+		}
+	}
+	if (joined != active) {
+		return {};
+	}
+	links.Pump();
+	return links;
+}
+
+NetMatch::NetMatch(NetLinks&& links, Mask active, int local):
+    m_Links(std::move(links)), m_Frames(active, 1), m_Local(local), m_Peers(local ? 1 : active & ~1) {}
+
+void NetMatch::Broadcast(std::string_view text) {
+	for (int slot = 0; slot < 4; ++slot) {
+		if (m_Peers & (1 << slot)) {
+			m_Outgoing[slot].emplace_back(Channel::Control, text);
+		}
+	}
+}
+
+void NetMatch::Loaded(uint64_t agreement) {
+	m_Agreement = std::format("loaded {:016x}", agreement);
+	Broadcast(m_Agreement);
+}
+
+void NetMatch::Submit(Tick inputTick, const Lines& lines, Tick update, uint64_t hash) {
+	m_Update = update;
+	m_Hashes[m_Local][update] = hash;
+	Broadcast(std::format("hash {:016x} {:016x}", update, hash));
+	// Complete even the quiet ticks between the last decision and this input.
+	while (m_Submitted < inputTick) {
+		++m_Submitted;
+		const Lines empty;
+		const auto& input = m_Submitted == inputTick ? lines : empty;
+		if (m_Local == 0) {
+			if (m_Frames.Submit(0, m_Submitted, input)) {
+				continue;
+			}
+		} else if (auto record = NetFrames::EncodeInput(m_Submitted, input); !record.empty()) {
+			m_Outgoing[0].emplace_back(Channel::Input, std::move(record));
+			continue;
+		}
+		m_Error = "Input exceeds the frame limits.";
+		return;
+	}
+}
+
+void NetMatch::Control(const NetLinks::Packet& packet) {
+	const int slot = packet.slot;
+	const std::string_view text = packet.payload;
+	if (!(m_Loaded & (1 << slot))) {
+		if (text == m_Agreement) {
+			m_Loaded |= 1 << slot;
+		} else {
+			m_Error = std::format("P{} has different game settings, content or initial state.", slot + 1);
+		}
+		return;
+	}
+	if (text == "done") {
+		m_Finished |= 1 << slot;
+		return;
+	}
+	// A missing or duplicate hash must never shift later comparisons by one tick.
+	auto& hashes = m_Hashes[slot];
+	uint64_t tick, hash;
+	if (!text.starts_with("hash ") || text.size() != 38 || text[21] != ' ' ||
+	    !ReadHex(text.substr(5, 16), tick) || !ReadHex(text.substr(22), hash) ||
+	    hashes.size() >= c_Window || tick != static_cast<uint64_t>(m_Compared[slot]) + hashes.size() + 1) {
+		m_Error = std::format("Invalid state hash from P{}.", slot + 1);
+		return;
+	}
+	hashes.emplace(static_cast<Tick>(tick), hash);
+}
+
+void NetMatch::Compare() {
+	auto& own = m_Hashes[m_Local];
+	Tick through = m_Update;
+	for (int slot = 0; slot < 4; ++slot) {
+		if (!(m_Peers & (1 << slot))) {
+			continue;
+		}
+		auto& hashes = m_Hashes[slot];
+		while (!hashes.empty() && hashes.begin()->first <= m_Update) {
+			const auto [tick, hash] = *hashes.begin();
+			if (own.at(tick) != hash) {
+				m_Error = std::format("DESYNC with P{} by update {}. Local hash {:016x}, remote {:016x}.", slot + 1, tick, own.at(tick), hash);
+				return;
+			}
+			m_Compared[slot] = tick;
+			hashes.erase(hashes.begin());
+		}
+		through = std::min(through, m_Compared[slot]);
+	}
+	own.erase(own.begin(), own.upper_bound(through));
+	m_Compared[m_Local] = through;
+}
+
+void NetMatch::Pump() {
+	m_Links.Pump();
+	while (auto packet = m_Links.Take(Channel::Control)) {
+		Control(*packet);
+		if (!m_Error.empty()) {
+			return;
+		}
+	}
+	Compare();
+	if (!m_Error.empty()) {
+		return;
+	}
+	while (auto packet = m_Links.Take(Channel::Input)) {
+		if (m_Local == 0) {
+			if (!m_Frames.SubmitInput(*packet)) {
+				m_Error = std::format("Invalid input from P{}.", packet->slot + 1);
+				return;
+			}
+		} else if (auto frame = m_Frames.Receive(packet->payload)) {
+			if (m_Ready.size() >= c_Window || !(frame->active & (1 << m_Local))) {
+				m_Error = "Invalid host decision.";
+				return;
+			}
+			m_Ready.push_back(std::move(*frame));
+		}
+	}
+	if (m_Local == 0 && m_Loaded == m_Peers) {
+		while (auto frame = m_Frames.Commit()) {
+			const auto records = NetFrames::Encode(*frame);
+			for (int slot = 1; slot < 4; ++slot) {
+				if (m_Peers & (1 << slot)) {
+					for (const auto& record: records) {
+						m_Outgoing[slot].emplace_back(Channel::Input, record);
+					}
+				}
+			}
+			m_Ready.push_back(std::move(*frame));
+		}
+	}
+	// A send window can fill between any two parts. Retry from that exact part
+	// without withholding ready records from other links or awaiting another tick.
+	for (int slot = 0; slot < 4; ++slot) {
+		auto& queue = m_Outgoing[slot];
+		while (!queue.empty() && m_Links.Send(slot, queue.front().second, queue.front().first)) {
+			m_SplitMessages += queue.front().second.size() > NetFragments::c_LinkPieceBytes;
+			queue.pop_front();
+		}
+	}
+	m_Links.Pump();
+}
+
+std::optional<Frame> NetMatch::Take() {
+	if (m_Loaded != m_Peers || m_Ready.empty() || m_Hashes[m_Local].size() >= c_Window ||
+	    std::any_of(m_Outgoing.begin(), m_Outgoing.end(), [](const auto& queue) { return !queue.empty(); })) {
+		return {};
+	}
+	auto frame = std::move(m_Ready.front());
+	m_Ready.pop_front();
+	return frame;
+}
+
+void NetMatch::Finish() {
+	// Keep retransmitting until the slowest player reached the same final tick.
+	const auto until = Clock::now() + std::chrono::seconds(10);
+	bool sent = false;
+	while (m_Error.empty() && (!sent || m_Finished != m_Peers) && Clock::now() < until) {
+		if (!sent && m_Compared[m_Local] == m_Update) {
+			Broadcast("done");
+			sent = true;
+		}
+		Pump();
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	if (m_Error.empty() && (!sent || m_Finished != m_Peers)) {
+		m_Error = "Incomplete final state comparison.";
+	}
+	// The peer's acknowledgement can be lost even after we have its final hash.
+	for (auto end = Clock::now() + std::chrono::milliseconds(200); m_Error.empty() && Clock::now() < end;) {
+		Pump();
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+}

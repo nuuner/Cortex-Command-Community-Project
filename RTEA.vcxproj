@@ -829,6 +829,7 @@
     <ClInclude Include="Source\System\Singleton.h" />
     <ClInclude Include="Source\System\DeterminismChecker.h" />
     <ClInclude Include="Source\System\InputRecorder.h" />
+    <ClInclude Include="Source\System\NetMatch.h" />
     <ClInclude Include="Source\System\NetFrames.h" />
     <ClInclude Include="Source\System\NetLinks.h" />
     <ClInclude Include="Source\System\NetLobby.h" />
@@ -1390,6 +1391,7 @@
     <ClCompile Include="Source\System\Reader.cpp" />
     <ClCompile Include="Source\System\DeterminismChecker.cpp" />
     <ClCompile Include="Source\System\InputRecorder.cpp" />
+    <ClCompile Include="Source\System\NetMatch.cpp" />
     <ClCompile Include="Source\System\NetFrames.cpp" />
     <ClCompile Include="Source\System\NetLinks.cpp" />
     <ClCompile Include="Source\System\NetLobby.cpp" />

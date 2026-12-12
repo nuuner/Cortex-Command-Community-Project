@@ -1,5 +1,6 @@
 #pragma once
 
+#include "NetRules.h"
 #include "SDL3/SDL_events.h"
 
 #include <algorithm>
@@ -13,17 +14,16 @@
 #include <utility>
 #include <vector>
 
+struct sockaddr_in;
+
 namespace RTE {
 
-	/// Runs the simulation in lockstep with another instance of the game over the network. Both instances run the whole simulation, and only send each other their player's input.
-	/// The input of each machine is held back for a few simulation updates, so that it gets to the other one in time for both to apply it in the same update.
-	/// An update can't begin until the other machine's input for it has arrived, so the simulation stalls when the connection does.
-	/// Messages can get lost on the way, so each one repeats all the input that the other machine hasn't confirmed having, and a lost one is made up for by the next.
-	/// The two machines also compare hashes of their simulation state now and then, to find out if they have stopped matching.
-	/// When they have, the host has both machines stop at the start of the same simulation update, and gets the other machine matching it again there, changing no more than it has to.
-	/// shortcut: one remote player. Give each player their own connection and input once more are needed.
-	/// shortcut: plain UDP, so no way through home routers. The linked RakNet would do that, but it crashes in its own network thread on arm64 macOS as soon as two peers connect.
-	/// shortcut: both machines have to be started with the same Activity, Scene, seed, game data and settings, nothing checks it. Add a handshake that compares them along with the lobby.
+	class NetLinks;
+	class NetRoster;
+	class GameActivity;
+
+	/// Runs a local simulation using only committed player input. The original two-seat
+	/// protocol remains available for pair corrections and the existing menu.
 	class NetLockstep {
 
 	public:
@@ -34,6 +34,11 @@ namespace RTE {
 		/// Sets this machine to connect to a hosting machine, and play as player two.
 		/// @param address The address and port of the host, as "address:port".
 		static void SetJoinAddress(const std::string& address) { s_JoinAddress = address; }
+
+		/// Test-only command line. Teams and slots are zero based, unused slots have team -1.
+		static void SetTestRoster(const Teams& teams, int slot);
+		static void SetUpTestPlayers(GameActivity& activity);
+		static bool IsParticipating(int slot);
 
 		/// Sets how many simulation updates this machine's input is held back for, instead of having it adapt to the connection as it goes.
 		/// @param inputDelay The number of simulation updates.
@@ -202,6 +207,7 @@ namespace RTE {
 		/// @param connectedSocket The UDP socket that is connected to the other machine. This closes it when done with it.
 		/// @param localPlayer Which player this machine is, with the host being the first.
 		/// @param matchID The number that the host picked for the match, which both machines report it by.
+		static void StartWhenGameStarts(NetLinks&& links, const NetRoster& roster, int localPlayer, uint64_t matchID);
 		static void StartWhenGameStarts(int connectedSocket, int localPlayer, uint64_t matchID);
 
 		/// Sets whether the connection handed over for the game that is about to start goes through the game server's relay, which the log tells.
@@ -297,6 +303,9 @@ namespace RTE {
 		/// @return Whether to keep waiting. When not, the game ended or the program is quitting.
 		static bool KeepWaiting(std::chrono::steady_clock::time_point waitStart, std::chrono::steady_clock::time_point& lastWaitDraw, std::chrono::steady_clock::time_point& lastProgressLog);
 
+		/// Waits for and installs the host's decision. Pending visual feedback stays separate.
+		static bool AwaitFrame(Tick inputUpdate, std::vector<std::string> lines);
+
 		/// Measures the ping while the two machines wait for each other at the start of a game, sets the first input delay from it, and has both send their first input at about the same moment, so that they start in step.
 		/// @return Whether the game goes on. When not, it ended or the program is quitting.
 		static bool MeetAtStart();
@@ -312,6 +321,7 @@ namespace RTE {
 		/// Sends a message to the other machine, after the artificial latency and loss if there are any.
 		/// @param text The message.
 		static void SendToPeer(const std::string& text);
+		static bool QueueDatagram(int socket, const sockaddr_in& endpoint, std::string_view text);
 
 		/// Reads the messages that have arrived from the other machine.
 		static void Receive();
