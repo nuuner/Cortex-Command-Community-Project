@@ -143,7 +143,8 @@ namespace RTE {
 
 		/// Lets the lobby know that the game it started has ended, for both players to get back to it: the host opens it again as it was, and the player who joined looks for it.
 		/// @param restart Whether the game is to start again by itself once both are back, see IsRestarting.
-		static void GameEnded(bool restart = false);
+		/// @param rejoin Whether a guest should try to find the previous lobby automatically.
+		static void GameEnded(bool restart = false, bool rejoin = true);
 
 		/// Gets whether the game that just ended was restarted and the player from it is back in its lobby: the host then puts them on their team again, they get ready, and the host starts the game, all by themselves.
 		static bool IsRestarting();

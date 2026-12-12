@@ -410,6 +410,7 @@ static void RunUIScript() {
 			}
 		}
 		if ((lobbyField == "hosting" && NetLobby::IsHosting() == lobbyValue) ||
+		    (lobbyField == "active" && NetLockstep::IsActive() == lobbyValue) ||
 		    (lobbyField == "device" && NetLobby::GetOwnDevice() == lobbyValue) ||
 		    (lobbyField == "paused" && NetLockstep::IsActive() &&
 		     (lobbyValue ? NetLockstep::GetOverlayText().starts_with("PAUSED") : NetLockstep::GetOverlayText().empty())) ||

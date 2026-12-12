@@ -2098,11 +2098,10 @@ bool NetLockstep::KeepWaiting(Clock::time_point waitStart, Clock::time_point& la
 		std::string receiving = s_IncomingBlobID != 0 && s_BlobPartsLeft > 0 ? std::format(", receiving {} of {} parts of the host's game", s_BlobPartsDone.size() - s_BlobPartsLeft, s_BlobPartsDone.size()) : "";
 		s_Log << std::format("Lockstep: still waiting for {}'s input for update {} after {:.0f} s, last heard from {:.0f} s ago{}.", peer, s_SimUpdate, SecondsSince(waitStart), SecondsSince(wait.heard), receiving) << std::endl;
 	}
-	const bool stalled = wait.stalled && !(awaitingLaunch && s_LocalPlayer);
-	if (s_PeerIsGone || wait.silent || stalled) {
+	if (s_PeerIsGone || wait.silent || wait.stalled) {
 		std::string reason = s_PeerIsGone ? StartOfSentence(peer) + " left the game." : "Lost the connection to " + peer + ".";
-		if (!s_PeerIsGone && !wait.silent && stalled) {
-			reason = "The match stopped progressing.";
+		if (!s_PeerIsGone && !wait.silent && wait.stalled) {
+			reason = awaitingLaunch && s_LocalPlayer ? "The host didn't respond. Disconnected." : "The match stopped progressing.";
 		}
 		const char* end = s_PeerIsGone ? "left" : "lost";
 		s_PeerIsGone = true;
@@ -2114,7 +2113,9 @@ bool NetLockstep::KeepWaiting(Clock::time_point waitStart, Clock::time_point& la
 	// A wait that the player gets to notice says who it is for and how long it can go on for, and the window is kept alive through it.
 	if (Clock::now() - waitStart > std::chrono::seconds(1) && Clock::now() - lastWaitDraw > std::chrono::milliseconds(50)) {
 		lastWaitDraw = Clock::now();
-		if (s_IncomingBlobID != 0 && s_BlobPartsLeft > 0) {
+		if (awaitingLaunch && s_LeaveIsWanted && s_LocalPlayer) {
+			s_WaitText = "Leaving... Waiting for the host to respond.";
+		} else if (s_IncomingBlobID != 0 && s_BlobPartsLeft > 0) {
 			// The host's game can take a while to come in, and it keeps coming in until it has, so how much of it has is what the player gets told.
 			s_WaitText = std::format("Getting {}'s game: {}%\nPress [Esc] to leave the game", s_PeerName, 100 * (s_BlobPartsDone.size() - s_BlobPartsLeft) / s_BlobPartsDone.size());
 		} else {
@@ -2485,7 +2486,12 @@ void NetLockstep::EndGame(const std::string& reason, const char* end, bool resta
 		System::SetQuit();
 		return;
 	}
-	if (CancelLoad(reason)) {
+	// Losing the host during launch tells this guest nothing about whether
+	// the group started. Close the link and return to the games list.
+	const bool lostLaunch = s_PeerIsGone && s_LocalPlayer && s_Match && !s_Epoch && s_Match->Next() == 1;
+	if (lostLaunch) {
+		s_SimUpdate = s_Report.Updates = 0;
+	} else if (CancelLoad(reason)) {
 		g_ActivityMan.EndActivity();
 		g_ActivityMan.PauseActivity(true, true);
 		return;
@@ -2503,7 +2509,7 @@ void NetLockstep::EndGame(const std::string& reason, const char* end, bool resta
 	Stop();
 	s_LastGameEnding = reason;
 	// The lobby is where both players go back to, to be told why and to play again, at once on a restart.
-	NetLobby::GameEnded(restart);
+	NetLobby::GameEnded(restart, !lostLaunch);
 	g_ConsoleMan.PrintString("SYSTEM: " + reason);
 	// The game can't be carried on with from here, so it is ended rather than left for the menus to offer resuming.
 	g_ActivityMan.EndActivity();

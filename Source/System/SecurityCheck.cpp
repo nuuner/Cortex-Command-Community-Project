@@ -856,6 +856,26 @@ static bool CheckLinks() {
 	expect("stale launch", !launch.AcceptFrom(other, load) && !launch.AcceptFrom(a, wire(0, 17, 1, 0, 1, "load", Channel::Control, 0, 3, 90, 0)));
 	expect("launch scope", launch.AcceptFrom(a, load) && launch.Take(Channel::Control).value_or(NetLinks::Packet{}).payload == "load" &&
 	       !launch.AcceptFrom(a, load) && !launch.AcceptFrom(a, wire(0, 17, 2, 0, 1, "bye", Channel::Control, 0, 3, 0, 0)));
+	// P1 keeps sending valid heartbeats but no decision. Neither a fresh
+	// heartbeat nor repeated Leave confirmations may prolong a guest's wait.
+	{
+		using namespace std::chrono_literals;
+		NetMatch waiting(std::move(launch), 9, 3);
+		waiting.Loaded(42);
+		const auto start = NetLinks::Clock::now();
+		const auto heartbeat = wire(0, 17, 0, 0, 0, "", Channel::Control, 0, 3, 91, 0);
+		expect("heartbeat before Leave", waiting.Links().AcceptFrom(a, heartbeat));
+		const auto initial = waiting.WaitStatus(start, start + 11s, 120s);
+		expect("allow ordinary loading", !initial.stalled && !initial.silent);
+		expect("request Leave during load", waiting.RequestLoadCancellation());
+		waiting.Pump();
+		expect("heartbeat after Leave", waiting.Links().AcceptFrom(a, heartbeat) && waiting.RequestLoadCancellation());
+		const auto grace = waiting.WaitStatus(start, start + 1s, 120s);
+		const auto expired = waiting.WaitStatus(start, NetLinks::Clock::now() + 11s, 120s);
+		expect("bounded Leave despite heartbeats", !grace.stalled && !expired.silent && expired.stalled &&
+		       waiting.Error().empty() && !waiting.Take() && waiting.Next() == 1);
+	}
+
 	// One identified link answers the wrong request. The other reply must
 	// survive, and only the failing link should owe another answer.
 	NetLinks responders;

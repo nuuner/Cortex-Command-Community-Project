@@ -661,7 +661,36 @@ def intrude(output, server_address, stop, result):
                 pass
 
 
-def test(exe, output, long_agreement=False, online=None, force_resync=None, server_delay_ms=0, chat=False, force_desync=None, fog=False, stats=None, change_setup=False, disband=None):
+def loading_leave_scripts():
+    # Keep P1 in its loader, where its networking thread sends only acknowledgements
+    # and heartbeats. P2 confirms Leave before the first simulation update.
+    host = HOST.split("shot hosting", 1)[0].replace("@pick", PICK[None]) + """touch HOST
+waitlan ready 2
+click 483 426
+waitfile END"""
+    guest = f"""wait 5500
+waitfile HOST
+click 480 178
+waitopengame
+{JOIN}
+waitlan occupied 3
+click 377 312
+waitlan assigned 3
+click 483 426
+waitlan tick 1
+shot waiting
+key 41
+shot prompt
+key 40
+touch LEAVING
+waitlan active 0
+wait 2400
+shot disconnected
+quit"""
+    return host, guest
+
+
+def test(exe, output, long_agreement=False, online=None, force_resync=None, server_delay_ms=0, chat=False, force_desync=None, fog=False, stats=None, change_setup=False, disband=None, leave_during_load=False):
     root = Path.cwd()
     processes = []
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as discovery:
@@ -679,7 +708,8 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None, serv
                 proxy, server_address = start_delay_proxy(server_address, server_delay_ms / 1000, stop)
         if online == "relay":
             threading.Thread(target=intrude, args=(output, server_address, stop, intruder), daemon=True).start()
-        for role, script in zip(("host", "join"), scripts(online, server_delay_ms, chat, change_setup, disband)):
+        steps = loading_leave_scripts() if leave_during_load else scripts(online, server_delay_ms, chat, change_setup, disband)
+        for role, script in zip(("host", "join"), steps):
             if force_resync:
                 # The rebuild lands in the first match's countdown to resuming, and holds that up for as long as it takes.
                 slack = script.replace("waitfile RESUME\nwait 4000", "waitfile RESUME\nwait 9000").replace("touch RESUME\nwait 4700", "touch RESUME\nwait 9700")
@@ -698,6 +728,8 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None, serv
                 env["CCCP_LOBBY_SERVER"] = server_address
                 if online == "relay":
                     env["CCCP_NET_FORCE_RELAY"] = "1"
+            if leave_during_load:
+                env["CCCP_NET_TEST_LOAD_DELAY_S"] = "27" if role == "host" else "0"
             if long_agreement:
                 env["CCCP_NET_AGREEMENT_PAD"] = "3000"
             resync = ["-net-force-resync", str(force_resync)] if force_resync and role == "host" else []
@@ -713,6 +745,18 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None, serv
                     raise RuntimeError(f"Game stopped or timed out before {flag}")
                 time.sleep(0.05)
 
+        if leave_during_load:
+            wait_for("LEAVING")
+            # The guest should exit before the host's delayed loader can decide.
+            assert processes[1].wait(timeout=18) == 0 and processes[0].poll() is None
+            checks = check_roles(output, {"join": {"disconnected": dict(active="0", joined="0", peer="0", phase="lobby",
+                                                                         ending="The host didn't respond. Disconnected.")}})["join"]
+            assert "Waiting for Testhost to load" in checks["waiting"]["overlay"]
+            assert "Leave this match?" in checks["prompt"]["overlay"]
+            log = (output / "join/process.log").read_text(errors="replace")
+            assert "ran 0 updates" in log and "launch cancelled" not in log and "first update released" not in log, log[-2500:]
+            print("Guest left a heartbeat-only host without claiming a group cancellation")
+            return
         if online:
             # The joiner gets the code the way a player would, from the host's screen.
             wait_for("HOST")
@@ -976,5 +1020,6 @@ if __name__ == "__main__":
         output.mkdir(parents=True, exist_ok=True)
         if args.group:
             check_group(args.exe.resolve(), output, args.group)
+            test(args.exe.resolve(), output, leave_during_load=True)
         else:
             test(args.exe.resolve(), output, args.long_agreement, args.online, args.force_resync, args.server_delay_ms, args.chat, args.force_desync, args.fog, args.stats, args.change_setup, args.disband)

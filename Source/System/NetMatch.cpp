@@ -297,9 +297,9 @@ bool NetMatch::RequestLoadCancellation() {
 	if (!m_Local || m_Agreement.empty() || m_Frames.Next() != 1) {
 		return false;
 	}
-	if (!m_RequestedCancellation) {
+	if (!m_CancelRequestedAt) {
 		Broadcast("failed");
-		m_RequestedCancellation = true;
+		m_CancelRequestedAt = Clock::now();
 	}
 	return true;
 }
@@ -588,10 +588,13 @@ NetMatch::Wait NetMatch::WaitStatus(Clock::time_point start, Clock::time_point n
 		}
 	}
 	wait.silent = now - std::max(start, wait.heard) > silenceLimit;
-	// A guest still hearing host heartbeats must allow the host time to
-	// remove a stalled peer and send the resulting decision.
-	const auto progressLimit = std::chrono::seconds(m_Local && m_Frames.Next() > 1 ? 130 : 120);
+	// Give P1 time to cancel a slow launch or remove a stalled peer.
+	// Heartbeats do not prove that the host can still make a decision.
+	const auto progressLimit = std::chrono::seconds(m_Local ? 130 : 120);
 	wait.stalled = now - std::max(start, m_LastProgress.value_or(start)) > progressLimit;
+	if (m_CancelRequestedAt && m_Frames.Next() == 1 && now - *m_CancelRequestedAt >= std::chrono::seconds(10)) {
+		wait.stalled = true;
+	}
 	return wait;
 }
 

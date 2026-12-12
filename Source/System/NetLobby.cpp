@@ -889,7 +889,7 @@ void NetLobby::SendRequest(const std::string& request) {
 	}
 }
 
-void NetLobby::GameEnded(bool restart) {
+void NetLobby::GameEnded(bool restart, bool rejoin) {
 	if (s_State == State::Playing) {
 		Leave();
 	}
@@ -900,7 +900,7 @@ void NetLobby::GameEnded(bool restart) {
 	} else {
 		s_JoinerReturnIsPending = true;
 		// The host has to get back to its menus and open the lobby again first, which takes it about as long as it takes this machine.
-		if (!s_Cancelled) {
+		if (rejoin && !s_Cancelled) {
 			s_RejoinUntil = Clock::now() + std::chrono::seconds(30);
 		}
 	}
