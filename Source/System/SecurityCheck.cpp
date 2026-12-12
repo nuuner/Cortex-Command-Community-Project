@@ -21,6 +21,9 @@
 
 #include "NetLobbyServer.h"
 #include "NetLockstep.h"
+#include "NetRules.h"
+#include "NetLobby.h"
+#include "GameActivity.h"
 
 #include <bit>
 #include <cmath>
@@ -367,6 +370,83 @@ bool SecurityCheck::CheckLiteralParser() {
 	return true;
 }
 
+static bool CheckNetworkRules() {
+	bool allPassed = true;
+	auto expect = [&allPassed](std::string_view name, bool passed) {
+		if (!passed) {
+			std::cerr << "Security check failed: network rules " << name << std::endl;
+			allPassed = false;
+		}
+	};
+
+	auto preset = [](const std::string& name) {
+		return dynamic_cast<const GameActivity*>(g_PresetMan.GetEntityPreset("GAScripted", "Base.rte/" + name));
+	};
+	const GameActivity* skirmish = preset("Skirmish Defense");
+	const GameActivity* brain = preset("Brain vs Brain");
+	const GameActivity* wave = preset("Wave Defense");
+	const GameActivity* tutorial = preset("Tutorial Mission");
+	const GameActivity* aiBattle = preset("AI Battle");
+	// CopyOf clones a loaded preset, just as a mod would.
+	auto duelCopy = ReadCopy("GAScripted\n\tCopyOf = Base.rte/Duel\n\tPresetName = Renamed", true);
+	auto modCopy = ReadCopy("GAScripted\n\tCopyOf = Base.rte/Skirmish Defense\n\tMaxPlayerSupport = 3", true);
+	const GameActivity* renamed = dynamic_cast<GameActivity*>(duelCopy.entity.get());
+	const GameActivity* mod = dynamic_cast<GameActivity*>(modCopy.entity.get());
+	expect("presets", skirmish && brain && wave && tutorial && aiBattle && renamed && mod && !duelCopy.failed && !modCopy.failed);
+	if (!allPassed) {
+		return false;
+	}
+
+	expect("renamed", NetRules::Capacity(*renamed) == 2);
+	expect("new preset name", renamed->GetPresetName() == "Renamed");
+	expect("limits", NetRules::Capacity(*mod) == 3 && NetRules::Capacity(*skirmish) == 4);
+	expect("sharing", NetRules::Error(*brain, 15, {0, 0, 1, 1}, 0).empty());
+	expect("locked CPU", !NetRules::Error(*wave, 3, {0, 1, -1, -1}, 1).empty());
+	expect("excluded", !NetRules::Capacity(*tutorial) && !NetRules::Capacity(*aiBattle));
+
+	auto saved = std::make_unique<std::ostringstream>();
+	const auto* text = saved.get();
+	Writer writer(std::move(saved));
+	renamed->Activity::Save(writer);
+	expect("saved team limit", text->str().find("MaxNetworkPlayersPerTeam = 1") != std::string::npos);
+
+	auto capacityOfCopy = [](const std::string& properties) {
+		auto copy = ReadCopy("GAScripted\n\tCopyOf = Base.rte/" + properties, true);
+		const auto* activity = dynamic_cast<const GameActivity*>(copy.entity.get());
+		return !copy.failed && activity ? NetRules::Capacity(*activity) : -1;
+	};
+	expect("zero removes limit", capacityOfCopy("Duel\n\tMaxNetworkPlayersPerTeam = 0") == 4);
+	expect("four separate teams", capacityOfCopy("Skirmish Defense\n\tMaxNetworkPlayersPerTeam = 1") == 4);
+	expect("no legal pair", capacityOfCopy("Wave Defense\n\tMaxNetworkPlayersPerTeam = 1") == 0);
+
+	expect("single player", !NetRules::Error(*skirmish, 1, {0, -1, -1, -1}, 2).empty());
+	expect("missing host", !NetRules::Error(*skirmish, 6, {-1, 0, 1, -1}, 0).empty());
+	expect("over capacity", !NetRules::Error(*mod, 15, {0, 1, 2, 3}, 0).empty());
+	expect("co-op", NetRules::Capacity(*wave) == 4 && NetRules::Error(*wave, 9, {1, -1, -1, 1}, 1).empty());
+	expect("required CPU", !NetRules::Error(*wave, 3, {1, 1, -1, -1}, 0).empty());
+	expect("optional CPUs", NetRules::Error(*skirmish, 3, {0, 0, -1, -1}, 6).empty());
+	expect("per-team limit", !NetRules::Error(*renamed, 3, {0, 0, -1, -1}, 2).empty());
+	expect("minimum teams", !NetRules::Error(*brain, 3, {0, 0, -1, -1}, 0).empty());
+	expect("disabled team", !NetRules::Error(*brain, 3, {0, 2, -1, -1}, 0).empty());
+	expect("disabled CPU", !NetRules::Error(*brain, 3, {0, 1, -1, -1}, 4).empty());
+	expect("missing team", !NetRules::Error(*brain, 7, {0, 1, -1, -1}, 0).empty());
+	expect("invalid masks", !NetRules::Error(*brain, 19, {0, 1, -1, -1}, 0).empty() && !NetRules::Error(*brain, 3, {0, 1, -1, -1}, 16).empty());
+
+	NetLobby::Setup setup;
+	setup.ActivityClass = "GAScripted";
+	setup.ActivityPreset = "Base.rte/Duel";
+	setup.ScenePreset = "Base.rte/Grasslands";
+	setup.PlayerTeams[1] = 0;
+	setup.CPUTeam = 1;
+	NetLobby::Setup parsed;
+	expect("parse before validation", parsed.FromText(setup.ToText()) && !parsed.HasPlayersOnTeams());
+	parsed.ActivityPreset = "Base.rte/Brain vs Brain";
+	expect("validate using local preset", parsed.HasPlayersOnTeams());
+	setup.CPUTeam = 32;
+	expect("reject out-of-range CPU", !parsed.FromText(setup.ToText()) && !setup.HasPlayersOnTeams());
+	return allPassed;
+}
+
 bool SecurityCheck::CheckLockDown() {
 	bool allPassed = true;
 	auto expect = [&allPassed](std::string_view name, bool passed) {
@@ -673,9 +753,10 @@ bool SecurityCheck::Run() {
 	bool lobbyServerPassed = CheckLobbyServerMessages();
 	bool inputLinesPassed = CheckInputLines();
 	bool literalParserPassed = CheckLiteralParser();
+	bool networkRulesPassed = CheckNetworkRules();
 	bool lockDownPassed = CheckLockDown();
 	bool settingsNamesPassed = CheckSettingsNames(); // Last, since it changes the settings in memory.
-	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && fragmentsPassed && lobbyServerPassed && inputLinesPassed && literalParserPassed && lockDownPassed && settingsNamesPassed;
+	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && fragmentsPassed && lobbyServerPassed && inputLinesPassed && literalParserPassed && networkRulesPassed && lockDownPassed && settingsNamesPassed;
 	if (allPassed) {
 		std::cerr << "Security check passed." << std::endl;
 	}

@@ -8,6 +8,8 @@ struct sockaddr_in;
 
 namespace RTE {
 
+	class GameActivity;
+
 	/// Gets two machines together for a game of NetLockstep, from the menus.
 	/// On a LAN the machine that hosts keeps announcing its game to the network, and the other one picks it from the games that it hears of. Online the lobby server lists the game or knows it by code, introduces the two machines so that they can reach each other through their routers, and passes their traffic on when they still can't. The host then shows the other machine how the game is set up, and starts it once the other player is ready.
 	/// shortcut: two players.
@@ -60,12 +62,11 @@ namespace RTE {
 			/// @return Whether it all held.
 			static bool Check();
 
-			/// Gets whether both players are on a team, which the host may still be getting to.
-			bool HasPlayersOnTeams() const;
+			/// Checks the assignments against the local activity preset.
+			std::string TeamError(const GameActivity& activity) const;
 
-			bool DuelTeamsConflict() const {
-				return ActivityPreset == "Base.rte/Duel" && PlayerTeams[0] >= 0 && PlayerTeams[0] == PlayerTeams[1];
-			}
+			/// Whether this setup can start with the teams in the locally loaded preset.
+			bool HasPlayersOnTeams() const;
 		};
 
 		/// Starts listening for the games that are being hosted on the network, and asking the lobby server for its list if there is one. Does nothing if already listening.

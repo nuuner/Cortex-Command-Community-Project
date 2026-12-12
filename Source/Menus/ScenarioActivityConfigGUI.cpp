@@ -1,6 +1,7 @@
 #include "ScenarioActivityConfigGUI.h"
 
 #include "NetLockstep.h"
+#include "NetRules.h"
 #include "PresetMan.h"
 #include "UInputMan.h"
 #include "FrameMan.h"
@@ -103,8 +104,14 @@ bool ScenarioActivityConfigGUI::IsEnabled() const {
 	return m_ActivityConfigBox->GetEnabled() && m_ActivityConfigBox->GetVisible();
 }
 
+bool ScenarioActivityConfigGUI::CanBeHosted(const Activity& activity) {
+	const auto* game = dynamic_cast<const GameActivity*>(&activity);
+	return game && NetRules::Capacity(*game) >= 2;
+}
+
 void ScenarioActivityConfigGUI::SetEnabled(bool enable, const Activity* selectedActivity, const Scene* selectedScene, const std::vector<Scene*>& scenes) {
 	m_CompatibleScenes = scenes;
+	m_CanHost = enable && selectedActivity && CanBeHosted(*selectedActivity);
 	m_SetupApplied = false;
 	m_RequestedTech.clear();
 	m_LANHadPeer = false;
@@ -112,7 +119,7 @@ void ScenarioActivityConfigGUI::SetEnabled(bool enable, const Activity* selected
 	m_LANCouldStart = false;
 	m_LANWasReady = false;
 	// A hosted game stays while its host picks another activity or map on the planet screen, see ScenarioGUI::Update. It ends if the one picked can't be hosted, or if it was already starting.
-	if (NetLobby::IsHosting() && (enable ? !CanBeHosted(*selectedActivity) : NetLobby::IsStarting())) {
+	if (NetLobby::IsHosting() && (enable ? !m_CanHost : NetLobby::IsStarting())) {
 		NetLobby::Leave();
 	}
 	// The online entries are there when there is a server to put games on.
@@ -301,7 +308,7 @@ NetLobby::Setup ScenarioActivityConfigGUI::GetLANGameSetup(bool pickRandomTechs)
 	return setup;
 }
 
-std::string ScenarioActivityConfigGUI::GetLANGameStatus(const std::string& gridError, bool& canStart) {
+std::string ScenarioActivityConfigGUI::GetLANGameStatus(bool& canStart) {
 	canStart = false;
 	NetLobby::Setup setup = GetLANGameSetup(false);
 	if (!NetLobby::HasPeer()) {
@@ -321,10 +328,8 @@ std::string ScenarioActivityConfigGUI::GetLANGameStatus(const std::string& gridE
 		return "Put yourself (P1) on a team!";
 	} else if (setup.PlayerTeams[1] == Activity::Teams::NoTeam) {
 		return peerName + " has joined and is picking a team (P2).";
-	} else if (setup.DuelTeamsConflict()) {
-		return "Choose opposing teams for Duel.";
-	} else if (!gridError.empty()) {
-		return gridError;
+	} else if (std::string error = setup.TeamError(*m_SelectedActivity); !error.empty()) {
+		return error;
 	} else if (NetLobby::IsStarting()) {
 		return "Starting the game with " + peerName + "...";
 	} else if (!NetLobby::IsPeerReady()) {
@@ -429,6 +434,9 @@ int ScenarioActivityConfigGUI::GetPickedReach() {
 }
 
 bool ScenarioActivityConfigGUI::StartHostingGame(NetLobby::Reach reach) {
+	if (!m_CanHost) {
+		return false;
+	}
 	m_MultiplayerComboBox->SetSelectedIndex(static_cast<int>(reach) + 1);
 	// Online the game goes by the player's name, so it waits for them to set one.
 	if (reach != NetLobby::Reach::LAN && !NetLobby::HasPlayerName()) {
@@ -489,8 +497,7 @@ void ScenarioActivityConfigGUI::UpdateLANLook() {
 			teamAISkillSlider->SetVisible(false);
 		}
 	}
-	// shortcut: a LAN game has one CPU team at most, so Activities that are for watching several of them can't be hosted. Send all the CPU teams to let them.
-	bool canHost = !joined && CanBeHosted(*m_SelectedActivity);
+	bool canHost = !joined && m_CanHost;
 	m_MultiplayerLabel->SetVisible(canHost);
 	m_MultiplayerComboBox->SetVisible(canHost);
 	m_PlayerNameLabel->SetVisible(askingForName);
@@ -541,7 +548,7 @@ bool ScenarioActivityConfigGUI::UpdateAsHost(std::string& status, bool& canStart
 	}
 	RefreshLANIcons();
 	NetLobby::SetHostedSetup(GetLANGameSetup(false));
-	status = GetLANGameStatus(status, canStart);
+	status = GetLANGameStatus(canStart);
 	if (canStart && !m_LANCouldStart) {
 		g_GUISound.ConfirmSound()->Play();
 	}
@@ -618,8 +625,8 @@ bool ScenarioActivityConfigGUI::UpdateAsJoiner(int mouseX, int mouseY) {
 		status = "Pick a team: click a cell in your column (P2).";
 	} else if (hostTeam == Activity::Teams::NoTeam) {
 		status = hostName + " is not on a team yet.";
-	} else if (setup.DuelTeamsConflict()) {
-		status = "Choose opposing teams for Duel.";
+	} else if (std::string error = setup.TeamError(*m_SelectedActivity); !error.empty()) {
+		status = error;
 	} else {
 		canBeReady = true;
 		if (NetLobby::IsReady()) {

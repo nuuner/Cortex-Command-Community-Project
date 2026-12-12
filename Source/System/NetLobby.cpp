@@ -5,6 +5,7 @@
 #include "InputScheme.h"
 #include "UInputMan.h"
 #include "NetLockstep.h"
+#include "NetRules.h"
 #include "PresetMan.h"
 #include "Scene.h"
 #include "SceneMan.h"
@@ -528,7 +529,8 @@ bool NetLobby::Setup::FromText(const std::string& text) {
 	for (int team = 0; team < 4; ++team) {
 		TeamTechs[team] = lines[4 + team];
 	}
-	return complete && !ActivityPreset.empty() && !ScenePreset.empty();
+	auto validTeam = [](int team) { return team >= Activity::NoTeam && team < Activity::MaxTeamCount; };
+	return complete && !ActivityPreset.empty() && !ScenePreset.empty() && validTeam(PlayerTeams[0]) && validTeam(PlayerTeams[1]) && validTeam(CPUTeam);
 }
 
 bool NetLobby::Setup::Check() {
@@ -560,10 +562,17 @@ bool NetLobby::Setup::Check() {
 	return allPassed;
 }
 
+std::string NetLobby::Setup::TeamError(const GameActivity& activity) const {
+	if (CPUTeam != Activity::NoTeam && !activity.TeamActive(CPUTeam)) {
+		return "Assign the CPU to an available team.";
+	}
+	const Mask cpus = CPUTeam == Activity::NoTeam ? 0 : (1 << CPUTeam);
+	return NetRules::Error(activity, 3, {PlayerTeams[0], PlayerTeams[1], -1, -1}, cpus);
+}
+
 bool NetLobby::Setup::HasPlayersOnTeams() const {
-	// The other machine is not to be trusted with which teams there are.
-	auto teamIsValid = [](int team) { return team >= Activity::Teams::TeamOne && team < Activity::Teams::MaxTeamCount; };
-	return teamIsValid(PlayerTeams[0]) && teamIsValid(PlayerTeams[1]) && !DuelTeamsConflict() && (CPUTeam == Activity::Teams::NoTeam || teamIsValid(CPUTeam));
+	const auto* activity = dynamic_cast<const GameActivity*>(g_PresetMan.GetEntityPreset(ActivityClass, ActivityPreset));
+	return activity && TeamError(*activity).empty();
 }
 
 void NetLobby::StartBrowsing() {
@@ -1483,7 +1492,7 @@ bool NetLobby::HasContentFor(const Setup& setup) {
 bool NetLobby::LaunchGame() {
 	const GameActivity* activityPreset = dynamic_cast<const GameActivity*>(g_PresetMan.GetEntityPreset(s_Setup.ActivityClass, s_Setup.ActivityPreset));
 	const Scene* scene = dynamic_cast<const Scene*>(g_PresetMan.GetEntityPreset("Scene", s_Setup.ScenePreset));
-	if (!s_GameIsToStart || !activityPreset || !scene || !s_Setup.HasPlayersOnTeams()) {
+	if (!s_GameIsToStart || !activityPreset || !scene || !s_Setup.TeamError(*activityPreset).empty()) {
 		return false;
 	}
 

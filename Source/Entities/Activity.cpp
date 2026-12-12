@@ -38,6 +38,7 @@ void Activity::Clear() {
 	m_HumansCanSpectate = false;
 	m_SceneName.clear();
 	m_MaxPlayerSupport = Players::MaxPlayerCount;
+	m_MaxNetworkPlayersPerTeam = 0;
 	m_MinTeamsRequired = 2;
 	m_Difficulty = 50;
 	m_CraftOrbitAtTheEdge = false;
@@ -98,6 +99,7 @@ int Activity::Create(const Activity& reference) {
 	m_ShowInMenus = reference.m_ShowInMenus;
 	m_HumansCanSpectate = reference.m_HumansCanSpectate;
 	m_MaxPlayerSupport = reference.m_MaxPlayerSupport;
+	m_MaxNetworkPlayersPerTeam = reference.m_MaxNetworkPlayersPerTeam;
 	m_MinTeamsRequired = reference.m_MinTeamsRequired;
 	m_Difficulty = reference.m_Difficulty;
 	m_CraftOrbitAtTheEdge = reference.m_CraftOrbitAtTheEdge;
@@ -145,6 +147,7 @@ int Activity::ReadProperty(const std::string_view& propName, Reader& reader) {
 	MatchProperty("HumansCanSpectate", { reader >> m_HumansCanSpectate; });
 	MatchProperty("SceneName", { reader >> m_SceneName; });
 	MatchProperty("MaxPlayerSupport", { reader >> m_MaxPlayerSupport; });
+	MatchProperty("MaxNetworkPlayersPerTeam", { reader >> m_MaxNetworkPlayersPerTeam; });
 	MatchProperty("MinTeamsRequired", { reader >> m_MinTeamsRequired; });
 	MatchProperty("Difficulty", { reader >> m_Difficulty; });
 	MatchProperty("CraftOrbitAtTheEdge", { reader >> m_CraftOrbitAtTheEdge; });
@@ -243,6 +246,7 @@ int Activity::Save(Writer& writer) const {
 	writer << m_SceneName;
 	writer.NewProperty("MaxPlayerSupport");
 	writer << m_MaxPlayerSupport;
+	writer.NewPropertyWithValue("MaxNetworkPlayersPerTeam", m_MaxNetworkPlayersPerTeam);
 	writer.NewProperty("MinTeamsRequired");
 	writer << m_MinTeamsRequired;
 	writer.NewProperty("Difficulty");

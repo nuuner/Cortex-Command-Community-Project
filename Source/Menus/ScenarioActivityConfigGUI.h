@@ -41,7 +41,7 @@ namespace RTE {
 		void SetEnabled(bool enable, const Activity* selectedActivity = nullptr, const Scene* selectedScene = nullptr, const std::vector<Scene*>& scenes = {});
 
 		/// Gets whether a game of an Activity can be hosted for another machine to join.
-		static bool CanBeHosted(const Activity& activity) { return activity.GetMaxPlayerSupport() >= 2 && !activity.GetHumansCanSpectate(); }
+		static bool CanBeHosted(const Activity& activity);
 #pragma endregion
 
 #pragma region Concrete Methods
@@ -84,6 +84,7 @@ namespace RTE {
 		std::string m_DefaultTitle; //!< What the title says when there is no LAN game.
 		GUILabel* m_LANSwitchesLabel; //!< Says how the checkboxes are set to the player who joined, who can't change them.
 		int m_LANLook { -1 }; //!< What the screen is laid out for: 0 for no LAN game, 1 for hosting one, 2 for having joined one, 3 for asking for a name to host online.
+		bool m_CanHost {}; //!< Whether the selected preset admits a legal network game.
 		bool m_LANHadPeer {}; //!< Whether the other machine was there on the last update, when hosting.
 		bool m_LANCouldStart {}; //!< Whether the game could be started on the last update, when hosting.
 		bool m_LANWasReady {}; //!< Whether this machine's player was ready on the last update, when joined.
@@ -153,10 +154,9 @@ namespace RTE {
 		NetLobby::Setup GetLANGameSetup(bool pickRandomTechs);
 
 		/// Gets how the LAN game that is being hosted is coming along, to show to the player.
-		/// @param gridError What is wrong with how the players are put on teams, if anything.
 		/// @param canStart Gets set to whether the game can be started.
 		/// @return What to show.
-		std::string GetLANGameStatus(const std::string& gridError, bool& canStart);
+		std::string GetLANGameStatus(bool& canStart);
 
 		/// Starts hosting a game from this screen, once the player has a name if it is online.
 		/// @param reach Who can join it.

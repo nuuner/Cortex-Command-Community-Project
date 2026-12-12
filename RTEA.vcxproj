@@ -832,6 +832,7 @@
     <ClInclude Include="Source\System\NetLobby.h" />
     <ClInclude Include="Source\System\NetLobbyServer.h" />
     <ClInclude Include="Source\System\NetLockstep.h" />
+    <ClInclude Include="Source\System\NetRules.h" />
     <ClInclude Include="Source\System\InstantAim.h" />
     <ClInclude Include="Source\System\PendingInput.h" />
     <ClInclude Include="Source\System\InputDelayRule.h" />
@@ -1389,6 +1390,7 @@
     <ClCompile Include="Source\System\NetLobby.cpp" />
     <ClCompile Include="Source\System\NetLobbyServer.cpp" />
     <ClCompile Include="Source\System\NetLockstep.cpp" />
+    <ClCompile Include="Source\System\NetRules.cpp" />
     <ClCompile Include="Source\System\InstantAim.cpp" />
     <ClCompile Include="Source\System\PendingInput.cpp" />
     <ClCompile Include="Source\System\InputDelayRule.cpp" />

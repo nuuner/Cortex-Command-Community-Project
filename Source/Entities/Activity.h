@@ -143,6 +143,9 @@ namespace RTE {
 		/// @return The max number of players supported by this Activity.
 		int GetMaxPlayerSupport() const { return m_MaxPlayerSupport; }
 
+		/// Maximum humans sharing a team in network games. Zero leaves sharing unrestricted.
+		int GetMaxNetworkPlayersPerTeam() const { return m_MaxNetworkPlayersPerTeam; }
+
 		/// Gets the minimum number of teams with players that this Activity requires.
 		/// @return The minimum number of Teams this Activity requires to run.
 		int GetMinTeamsRequired() const { return m_MinTeamsRequired; }
@@ -603,6 +606,7 @@ namespace RTE {
 		std::string m_SceneName; //!< The name of the Scene in which this Activity takes place.
 
 		int m_MaxPlayerSupport; //!< How many separate players this Activity can support at the same time.
+		int m_MaxNetworkPlayersPerTeam; //!< Optional per-team human limit for network games only.
 		int m_MinTeamsRequired; //!< How many separate teams this Activity can support at the same time.
 
 		int m_Difficulty; //!< Current difficulty setting of this Activity.
