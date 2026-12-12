@@ -881,6 +881,30 @@ static bool CheckLinks() {
 		packet += bytes;
 		return packet;
 	};
+	// Bulk retries compete with the other guests for one uplink. An advancing
+	// ack must not trigger an immediate burst of retries for every old piece.
+	{
+		NetLinks paced;
+		expect("recovery fixture", paced.Bind(1, a, 11, 42, 3));
+		std::array<int, 3> sent{};
+		paced.SetSender([&](int, const sockaddr_in&, std::string_view packet) {
+			if (packet.size() > NetFragments::c_LinkHeaderBytes) {
+				++sent.at(static_cast<uint8_t>(packet[6]));
+			}
+			return true;
+		});
+		expect("queue recovery", paced.Send(1, "frame") && paced.Send(1, "pause", Channel::Control) &&
+		       paced.Send(1, "first", Channel::Recovery) && paced.Send(1, "second", Channel::Recovery));
+		paced.Flush();
+		std::this_thread::sleep_for(std::chrono::milliseconds(25));
+		paced.Flush();
+		expect("recovery retry pacing", sent == std::array<int, 3>{2, 2, 2});
+		std::this_thread::sleep_for(std::chrono::milliseconds(400));
+		paced.Flush();
+		expect("retry lost recovery", sent[2] == 3 && paced.Accept(1, wire(1, 11, 0, 0, 0, "", Channel::Recovery, 1)));
+		paced.Flush();
+		expect("no recovery retry burst after ack", sent[2] == 3);
+	}
 	// Confirmations remain in the lobby until a release from the same
 	// endpoint, guest session and expected match is accepted.
 	NetLinks launch(3);

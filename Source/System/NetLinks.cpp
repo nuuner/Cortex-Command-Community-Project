@@ -1,6 +1,7 @@
 #include "NetLinks.h"
 #include "NetFragments.h"
 
+#include <algorithm>
 #include <array>
 #include <deque>
 #include <map>
@@ -45,6 +46,7 @@ namespace {
 		uint32_t taken = 0; //!< The receive window advances only when the application drains it.
 		bool oweAck = false;
 		double rttMS = 0;
+		Clock::time_point nextRecoveryRetry{};
 	};
 
 	struct Peer {
@@ -526,11 +528,22 @@ void NetLinks::Flush() {
 			// Retry just the first gap. Allow fresh traffic a separate bounded burst per stream.
 			if (!stream.outgoing.empty()) {
 				Outgoing& first = stream.outgoing.front();
-				if (first.sequence <= stream.sent && now - first.sent >= c_Retry) {
+				const bool recovery = channel == static_cast<uint8_t>(Channel::Recovery);
+				// Three recovery streams retrying 1 KiB every 20 ms can drown a
+				// shared uplink. Space retries across gaps too, even when an ACK
+				// exposes another old piece. At 350 ms all three use under 10 KiB/s,
+				// leaving the paced transfer and heartbeats room on a 64 KiB/s link.
+				// Use the last input RTT (zero before any ACK). A cumulative recovery
+				// ACK can include the time spent waiting for several earlier losses.
+				const auto retry = recovery ? std::chrono::milliseconds(static_cast<int>(std::clamp(1.5 * RTTMS(slot), 350.0, 1500.0))) : c_Retry;
+				if (first.sequence <= stream.sent && now - first.sent >= retry && (!recovery || now >= stream.nextRecoveryRetry)) {
 					if (!m_State->Transmit(slot, channel, &first)) {
 						continue;
 					}
 					first.sent = now;
+					if (recovery) {
+						stream.nextRecoveryRetry = now + retry;
+					}
 				}
 			}
 			size_t budget = c_MaxPieces;
