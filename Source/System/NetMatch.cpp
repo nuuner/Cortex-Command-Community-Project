@@ -167,13 +167,17 @@ void NetMatch::Control(const NetLinks::Packet& packet) {
 	if (!(m_Loaded & (1 << slot))) {
 		if (text == m_Agreement) {
 			m_Loaded |= 1 << slot;
+			m_LastProgress = Clock::now();
 		} else {
 			m_Error = std::format("P{} has different game settings, content or initial state.", slot + 1);
 		}
 		return;
 	}
 	if (text == "done") {
-		m_Finished |= 1 << slot;
+		if (!(m_Finished & (1 << slot))) {
+			m_LastProgress = Clock::now();
+			m_Finished |= 1 << slot;
+		}
 		return;
 	}
 	// A missing or duplicate hash must never shift later comparisons by one tick.
@@ -203,6 +207,7 @@ void NetMatch::Compare() {
 				return;
 			}
 			m_Compared[slot] = tick;
+			m_LastProgress = Clock::now();
 			hashes.erase(hashes.begin());
 		}
 		through = std::min(through, m_Compared[slot]);
@@ -229,12 +234,14 @@ void NetMatch::Pump() {
 				m_Error = std::format("Invalid input from P{}.", packet->slot + 1);
 				return;
 			}
+			m_LastProgress = Clock::now();
 		} else if (auto frame = m_Frames.Receive(packet->payload)) {
 			if (m_Ready.size() >= c_Window || !(frame->active & (1 << m_Local))) {
 				m_Error = "Invalid host decision.";
 				return;
 			}
 			m_Ready.push_back(std::move(*frame));
+			m_LastProgress = Clock::now();
 		}
 	}
 	if (m_Local == 0 && m_Loaded == m_Peers) {
@@ -248,6 +255,7 @@ void NetMatch::Pump() {
 				}
 			}
 			m_Ready.push_back(std::move(*frame));
+			m_LastProgress = Clock::now();
 		}
 	}
 	// A send window can fill between any two parts. Retry from that exact part
@@ -257,6 +265,7 @@ void NetMatch::Pump() {
 		while (!queue.empty() && m_Links.Send(slot, queue.front().second, queue.front().first)) {
 			m_SplitMessages += queue.front().second.size() > NetFragments::c_LinkPieceBytes;
 			queue.pop_front();
+			m_LastProgress = Clock::now();
 		}
 	}
 	m_Links.Pump();
@@ -272,20 +281,38 @@ std::optional<Frame> NetMatch::Take() {
 	return frame;
 }
 
+NetMatch::Wait NetMatch::WaitStatus(Clock::time_point start, Clock::time_point now, std::chrono::seconds silenceLimit) const {
+	Wait wait{-1, now, false, false};
+	for (int slot = 0; slot < 4; ++slot) {
+		if (m_Peers & (1 << slot)) {
+			const auto heard = m_Links.LastHeard(slot);
+			if (wait.slot == -1 || heard < wait.heard) {
+				wait.slot = slot;
+				wait.heard = heard;
+			}
+		}
+	}
+	wait.silent = now - std::max(start, wait.heard) > silenceLimit;
+	wait.stalled = now - std::max(start, m_LastProgress.value_or(start)) > std::chrono::seconds(120);
+	return wait;
+}
+
 void NetMatch::Finish() {
 	// Keep retransmitting until the slowest player reached the same final tick.
-	const auto until = Clock::now() + std::chrono::seconds(10);
+	const auto start = Clock::now();
 	bool sent = false;
-	while (m_Error.empty() && (!sent || m_Finished != m_Peers) && Clock::now() < until) {
+	while (m_Error.empty() && (!sent || m_Finished != m_Peers)) {
+		const auto wait = WaitStatus(start, Clock::now(), std::chrono::seconds(10));
+		if (wait.silent || wait.stalled) {
+			m_Error = wait.silent ? std::format("Lost the connection to P{}.", wait.slot + 1) : "Final state comparison stopped progressing.";
+			break;
+		}
 		if (!sent && m_Compared[m_Local] == m_Update) {
 			Broadcast("done");
 			sent = true;
 		}
 		Pump();
 		std::this_thread::sleep_for(std::chrono::milliseconds(1));
-	}
-	if (m_Error.empty() && (!sent || m_Finished != m_Peers)) {
-		m_Error = "Incomplete final state comparison.";
 	}
 	// The peer's acknowledgement can be lost even after we have its final hash.
 	for (auto end = Clock::now() + std::chrono::milliseconds(200); m_Error.empty() && Clock::now() < end;) {

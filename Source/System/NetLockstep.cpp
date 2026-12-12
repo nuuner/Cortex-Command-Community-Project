@@ -1819,23 +1819,31 @@ std::vector<std::pair<std::optional<int>, std::optional<int>>> NetLockstep::GetP
 }
 
 bool NetLockstep::KeepWaiting(Clock::time_point waitStart, Clock::time_point& lastWaitDraw, Clock::time_point& lastProgressLog) {
+	// Loading gets a longer silence allowance. In a group every direct link must
+	// stay alive, and heartbeats alone must not hold an incomplete update forever.
+	const bool isLoading = s_RemoteCompleteThrough <= 0;
+	const int limitS = isLoading ? c_WaitTimeoutS : c_SilenceTimeoutS;
+	const auto now = Clock::now();
+	const auto limit = std::chrono::seconds(limitS);
+	const auto wait = s_Match ? s_Match->WaitStatus(waitStart, now, limit)
+	                          : NetMatch::Wait{-1, s_LastHeardFrom, now - std::max(waitStart, s_LastHeardFrom) > limit, false};
+	const std::string peer = s_Match ? std::format("P{}", wait.slot + 1) : s_PeerName;
 	if (IsTimeToLogProgress(lastProgressLog)) {
 		std::string receiving = s_IncomingBlobID != 0 && s_BlobPartsLeft > 0 ? std::format(", receiving {} of {} parts of the host's game", s_BlobPartsDone.size() - s_BlobPartsLeft, s_BlobPartsDone.size()) : "";
-		s_Log << std::format("Lockstep: still waiting for {}'s input for update {} after {:.0f} s, last heard from {:.0f} s ago{}.", s_PeerName, s_SimUpdate, SecondsSince(waitStart), SecondsSince(s_LastHeardFrom), receiving) << std::endl;
+		s_Log << std::format("Lockstep: still waiting for {}'s input for update {} after {:.0f} s, last heard from {:.0f} s ago{}.", peer, s_SimUpdate, SecondsSince(waitStart), SecondsSince(wait.heard), receiving) << std::endl;
 	}
-	// The other machine can't be heard from while it loads the game, which is why it gets longer before it has been.
-	bool isLoading = s_RemoteCompleteThrough <= 0;
-	int limitS = isLoading ? c_WaitTimeoutS : c_SilenceTimeoutS;
-	auto silentFor = Clock::now() - std::max(waitStart, s_LastHeardFrom);
-	if (s_PeerIsGone || silentFor > std::chrono::seconds(limitS)) {
-		s_Log << "Lockstep: the other player is gone, ending at update " << s_SimUpdate << "." << std::endl;
-		std::string reason = s_PeerIsGone ? StartOfSentence(s_PeerName) + " left the game." : "Lost the connection to " + s_PeerName + ".";
+	if (s_PeerIsGone || wait.silent || wait.stalled) {
+		std::string reason = s_PeerIsGone ? StartOfSentence(peer) + " left the game." : "Lost the connection to " + peer + ".";
+		if (!s_PeerIsGone && !wait.silent && wait.stalled) {
+			reason = "The match stopped progressing.";
+		}
 		const char* end = s_PeerIsGone ? "left" : "lost";
 		s_PeerIsGone = true;
 		s_WaitText.clear();
 		EndGame(reason, end);
 		return false;
 	}
+	const auto silentFor = now - std::max(waitStart, wait.heard);
 	// A wait that the player gets to notice says who it is for and how long it can go on for, and the window is kept alive through it.
 	if (Clock::now() - waitStart > std::chrono::seconds(1) && Clock::now() - lastWaitDraw > std::chrono::milliseconds(50)) {
 		lastWaitDraw = Clock::now();
@@ -1843,7 +1851,7 @@ bool NetLockstep::KeepWaiting(Clock::time_point waitStart, Clock::time_point& la
 			// The host's game can take a while to come in, and it keeps coming in until it has, so how much of it has is what the player gets told.
 			s_WaitText = std::format("Getting {}'s game: {}%\nPress [Esc] to leave the game", s_PeerName, 100 * (s_BlobPartsDone.size() - s_BlobPartsLeft) / s_BlobPartsDone.size());
 		} else {
-			s_WaitText = std::format("Waiting for {}{}... {}\nPress [Esc] to leave the game", s_PeerName, isLoading ? " to load" : "", limitS - std::chrono::duration_cast<std::chrono::seconds>(silentFor).count());
+			s_WaitText = std::format("Waiting for {}{}... {}\nPress [Esc] to leave the game", peer, isLoading ? " to load" : "", limitS - std::chrono::duration_cast<std::chrono::seconds>(silentFor).count());
 		}
 		if (s_WaitCallback) {
 			s_WaitCallback();

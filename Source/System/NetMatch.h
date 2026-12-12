@@ -20,6 +20,15 @@ namespace RTE {
 		void Pump();
 		std::optional<Frame> Take();
 		void Finish();
+
+		struct Wait {
+			int slot; //!< Direct peer heard from least recently.
+			NetLinks::Clock::time_point heard;
+			bool silent;
+			bool stalled;
+		};
+		/// Heartbeats prove liveness. Only useful match traffic extends the progress deadline.
+		Wait WaitStatus(NetLinks::Clock::time_point start, NetLinks::Clock::time_point now, std::chrono::seconds silenceLimit) const;
 		const std::string& Error() const { return m_Error; }
 		Tick Compared(int slot) const { return m_Compared[slot]; }
 		Tick Next() const { return m_Frames.Next(); }
@@ -37,6 +46,7 @@ namespace RTE {
 		std::string m_Error;
 		Tick m_Submitted = 0;
 		Tick m_Update = 0;
+		std::optional<NetLinks::Clock::time_point> m_LastProgress;
 		long long m_SplitMessages = 0;
 		std::deque<Frame> m_Ready;
 		std::array<std::deque<std::pair<Channel, std::string>>, 4> m_Outgoing;

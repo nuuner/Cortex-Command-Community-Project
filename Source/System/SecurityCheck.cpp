@@ -9,6 +9,7 @@
 #include "NetFragments.h"
 #include "NetLinks.h"
 #include "NetFrames.h"
+#include "NetMatch.h"
 #include "UInputMan.h"
 #include "LuaMan.h"
 #include "MovableObject.h"
@@ -653,6 +654,44 @@ static bool CheckFrames() {
 	return allPassed;
 }
 
+static bool CheckMatchWaits() {
+	using namespace std::chrono_literals;
+	using Clock = NetLinks::Clock;
+	bool allPassed = true;
+	auto expect = [&allPassed](std::string_view name, bool passed) {
+		if (!passed) {
+			std::cerr << "Security check failed: match wait " << name << std::endl;
+			allPassed = false;
+		}
+	};
+	sockaddr_in address{};
+	address.sin_family = AF_INET;
+	address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	address.sin_port = htons(34567);
+	NetLinks links;
+	NetLinks guest(1, NetSocket::OpenUDP());
+	expect("bind", links.Bind(1, address, 11) && guest.Bind(0, address, 11));
+	address.sin_port = htons(34568);
+	expect("second peer", links.Bind(2, address, 22));
+	const auto silentSince = links.LastHeard(2);
+	std::this_thread::sleep_for(2ms);
+	// P2 delivers a real fragmented record. P3 sends nothing.
+	guest.SetSender([&](int, const sockaddr_in&, std::string_view wire) { return links.Accept(1, wire); });
+	expect("transfer", guest.Send(0, NetFrames::EncodeInput(1, {std::string(5000, 'a')})));
+	guest.Pump();
+	expect("received", links.LastHeard(1) > silentSince);
+	NetMatch match(std::move(links), 7, 0);
+	const auto start = silentSince - 130s;
+	expect("live links can stall", match.WaitStatus(start, Clock::now(), 10s).stalled);
+	match.Pump();
+	const auto live = match.WaitStatus(start, Clock::now(), 10s);
+	expect("progress after long wait", !live.silent && !live.stalled && match.Error().empty());
+	const auto quiet = match.WaitStatus(start, silentSince + 10s + 1ms, 10s);
+	expect("P2 cannot mask silent P3", quiet.silent && quiet.slot == 2 && !quiet.stalled);
+	expect("loading grace", !match.WaitStatus(start, silentSince + 11s, 120s).silent);
+	return allPassed;
+}
+
 static bool CheckLinks() {
 	bool allPassed = true;
 	auto expect = [&allPassed](std::string_view name, bool passed) {
@@ -1153,9 +1192,10 @@ bool SecurityCheck::Run() {
 	bool rosterPassed = CheckRoster();
 	bool linksPassed = CheckLinks();
 	bool framesPassed = CheckFrames();
+	bool waitsPassed = CheckMatchWaits();
 	bool lockDownPassed = CheckLockDown();
 	bool settingsNamesPassed = CheckSettingsNames(); // Last, since it changes the settings in memory.
-	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && fragmentsPassed && lobbyServerPassed && inputLinesPassed && literalParserPassed && networkRulesPassed && rosterPassed && linksPassed && framesPassed && lockDownPassed && settingsNamesPassed;
+	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && fragmentsPassed && lobbyServerPassed && inputLinesPassed && literalParserPassed && networkRulesPassed && rosterPassed && linksPassed && framesPassed && waitsPassed && lockDownPassed && settingsNamesPassed;
 	if (allPassed) {
 		std::cerr << "Security check passed." << std::endl;
 	}

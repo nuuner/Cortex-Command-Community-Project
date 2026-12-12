@@ -138,7 +138,9 @@ def main():
     explicit_roster = options.players is not None or options.teams is not None
     options.players = options.players or 2
     options.teams = options.teams or list(range(1, options.players + 1))
-    options.input_seeds = options.input_seeds or list(range(1, options.players + 1))
+    using_default_seeds = options.input_seeds is None
+    if using_default_seeds:
+        options.input_seeds = [slot + 1 for slot in range(options.players)]
     if len(options.teams) != options.players or len(options.input_seeds) != options.players:
         parser.error("give one team and one input seed per player")
     if explicit_roster and (options.attack or options.force_resync):
@@ -301,6 +303,8 @@ def main():
                 else:
                     print(f"The {name}'s largest datagram was {sizes[-1][0]} bytes, {sizes[-1][1]} messages split.")
 
+        if using_default_seeds:
+            assert options.input_seeds == list(range(1, options.players + 1))
         records = [trace.read_text().splitlines() if trace.exists() else [] for trace in traces]
         corrections = [sum("Lockstep correction" in line for line in trace) for trace in records]
         if any(corrections):
