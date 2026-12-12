@@ -8,6 +8,7 @@
 #include "InputScheme.h"
 #include "NetFragments.h"
 #include "NetLinks.h"
+#include "NetFrames.h"
 #include "UInputMan.h"
 #include "LuaMan.h"
 #include "MovableObject.h"
@@ -525,6 +526,133 @@ static bool CheckRoster() {
 	return allPassed;
 }
 
+static bool CheckFrames() {
+	bool allPassed = true;
+	auto expect = [&allPassed](std::string_view name, bool passed) {
+		if (!passed) {
+			std::cerr << "Security check failed: network frames " << name << std::endl;
+			allPassed = false;
+		}
+	};
+	std::array<Lines, 4> burst;
+	for (int p = 0; p < 4; ++p) {
+		burst[p] = {std::string(6999, 'a' + p), std::to_string(p)};
+	}
+	NetFrames q(15, 31);
+	for (int p: {3, 0, 2}) {
+		q.Submit(p, 31, burst[p]);
+	}
+	expect("gap", !q.Commit());
+	expect("repeat", q.Submit(3, 31, burst[3]) && !q.Submit(3, 31, {}));
+	expect("empty", q.Submit(1, 31, {}));
+	auto f = q.Commit();
+	expect("once", f && f->tick == 31 && f->inputs[3] == burst[3] && !q.Commit());
+	expect("immutable", !q.Submit(1, 31, burst[1]));
+	if (!allPassed) {
+		return false;
+	}
+
+	// P2 and P3 leave with input queued for both the next and a later tick.
+	for (int p: {0, 1, 2, 3}) {
+		q.Submit(p, 33, burst[p]);
+	}
+	expect("next only", !q.Commit() && q.Next() == 32);
+	q.Submit(1, 32, burst[1]);
+	q.Submit(2, 32, burst[2]);
+	for (int p: {2, 1, 1, 0, -1, 4}) {
+		q.Remove(p);
+	}
+	expect("removed", !q.Submit(1, 32, {}) && q.Submit(0, 32, {}) && q.Submit(3, 32, burst[3]));
+	auto departure = q.Commit();
+	auto later = q.Commit();
+	expect("departure", departure && departure->tick == 32 && departure->active == 9 && departure->removed == 6 && departure->inputs[1].empty() && departure->inputs[2].empty());
+	expect("future", later && later->tick == 33 && later->active == 9 && !later->removed && later->inputs[1].empty() && later->inputs[2].empty() && later->inputs[3] == burst[3]);
+	expect("frozen", f->active == 15 && !f->removed && f->inputs[2] == burst[2]);
+	expect("window", !q.Submit(-1, 34, {}) && !q.Submit(4, 34, {}) && q.Submit(0, 153, {}) && !q.Submit(0, 154, {}));
+	const Lines oversized{std::string(7000, 'a'), "b"};
+	expect("bounds", !q.Submit(0, 34, oversized) && !q.Submit(0, 34, Lines(1001, "x")) && NetFrames::EncodeInput(34, oversized).empty());
+
+	const auto records = NetFrames::Encode(*f);
+	expect("decision and four parts", records.size() == 5);
+	if (!allPassed) {
+		return false;
+	}
+	// Take the 21,000-byte aggregate through actual link fragmentation and ordering.
+	sockaddr_in address{};
+	address.sin_family = AF_INET;
+	address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	address.sin_port = htons(34567);
+	const int fd = NetSocket::OpenUDP();
+	NetLinks sender(0, fd), receiver(3);
+	expect("bind", fd >= 0 && sender.Bind(3, address, 11) && receiver.Bind(0, address, 11));
+	std::vector<std::string> wire;
+	sender.SetSender([&](int, const sockaddr_in&, std::string_view datagram) {
+		wire.emplace_back(datagram);
+		return true;
+	});
+	for (const auto& record: records) {
+		expect("queue", sender.Send(3, record));
+	}
+	sender.Pump();
+	sender.Pump();
+	expect("multiple groups", wire.size() > NetFragments::c_MaxPieces);
+	if (!allPassed) {
+		return false;
+	}
+	NetFrames guest(15, 31);
+	for (size_t i = 0; i + 1 < wire.size(); ++i) {
+		receiver.Accept(0, wire[i]);
+	}
+	for (size_t i = 0; i + 1 < records.size(); ++i) {
+		auto packet = receiver.Take();
+		expect("partial", packet && packet->payload == records[i] && !guest.Receive(packet->payload) && guest.Next() == 31);
+	}
+	expect("last fragment withheld", !receiver.Take() && receiver.Accept(0, wire.back()));
+	auto finalPacket = receiver.Take();
+	auto delivered = finalPacket ? guest.Receive(finalPacket->payload) : std::nullopt;
+	expect("ordered", delivered && delivered->tick == 31 && delivered->active == 15 && delivered->inputs == f->inputs && guest.Next() == 32);
+	for (const auto& record: records) {
+		expect("no replay", !guest.Receive(record));
+	}
+
+	auto parts = NetFrames::Encode(*departure);
+	expect("sparse records", parts.size() == 3);
+	if (!allPassed) {
+		return false;
+	}
+	auto future = NetFrames::Encode(*later);
+	auto wrongMask = *departure;
+	wrongMask.active = 11;
+	wrongMask.removed = 4;
+	auto other = NetFrames::Encode(wrongMask);
+	expect("fixtures", future.size() == 3 && other.size() == 4);
+	if (!allPassed) {
+		return false;
+	}
+	expect("decision", !guest.Receive(parts[0]) && !guest.Receive(parts[1]));
+	expect("invalid part", !guest.Receive(future.back()) && !guest.Receive(other.back()) && !guest.Receive(parts.back().substr(0, parts.back().size() - 1)) && !guest.Receive(parts.back() + "x"));
+	auto sparse = guest.Receive(parts.back());
+	expect("sparse", sparse && sparse->removed == 6 && sparse->active == 9 && sparse->inputs == departure->inputs);
+	wrongMask.tick = 33;
+	wrongMask.removed = 0;
+	for (const auto& record: NetFrames::Encode(wrongMask)) {
+		expect("cannot rejoin", !guest.Receive(record));
+	}
+	expect("next after departure", !guest.Receive(future[0]) && !guest.Receive(future[1]) && guest.Receive(future[2]) && guest.Next() == 34);
+
+	NetFrames host(13, 31);
+	const auto input = NetFrames::EncodeInput(31, burst[3]);
+	expect("sender", !input.empty() && !host.SubmitInput({0, input}) && !host.SubmitInput({1, input}) && !host.SubmitInput({3, records.back()}));
+	expect("malformed", !host.SubmitInput({3, input.substr(0, input.size() - 1)}) && !host.SubmitInput({3, input + "x"}) && !host.SubmitInput({3, ""}));
+	// A count of 1,001 zero-length lines and one 7,001-byte line are well formed but over the limits.
+	const std::string header = input.substr(0, 9);
+	expect("wire bounds", !host.SubmitInput({3, header + "\x03\xe9" + std::string(2002, '\0')}) && !host.SubmitInput({3, header + std::string("\0\1\x1b\x59", 4) + std::string(7001, 'a')}));
+	expect("guest input", host.SubmitInput({3, input}) && host.SubmitInput({2, NetFrames::EncodeInput(31, {})}) && host.Submit(0, 31, {}));
+	auto bound = host.Commit();
+	expect("link identity", bound && bound->inputs[3] == burst[3] && bound->inputs[2].empty());
+	return allPassed;
+}
+
 static bool CheckLinks() {
 	bool allPassed = true;
 	auto expect = [&allPassed](std::string_view name, bool passed) {
@@ -1024,9 +1152,10 @@ bool SecurityCheck::Run() {
 	bool networkRulesPassed = CheckNetworkRules();
 	bool rosterPassed = CheckRoster();
 	bool linksPassed = CheckLinks();
+	bool framesPassed = CheckFrames();
 	bool lockDownPassed = CheckLockDown();
 	bool settingsNamesPassed = CheckSettingsNames(); // Last, since it changes the settings in memory.
-	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && fragmentsPassed && lobbyServerPassed && inputLinesPassed && literalParserPassed && networkRulesPassed && rosterPassed && linksPassed && lockDownPassed && settingsNamesPassed;
+	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && fragmentsPassed && lobbyServerPassed && inputLinesPassed && literalParserPassed && networkRulesPassed && rosterPassed && linksPassed && framesPassed && lockDownPassed && settingsNamesPassed;
 	if (allPassed) {
 		std::cerr << "Security check passed." << std::endl;
 	}
