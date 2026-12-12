@@ -177,7 +177,22 @@ def compare_game(number, count, host_lines, joiner_lines):
     return report
 
 
-def compare(host_text, joiner_text, last=False):
+def host_diagnostics(lines, guest):
+    """Keep the host's checkpoint and actor dumps scoped to the guest that disagreed."""
+    include = True
+    for line in lines:
+        if tag := re.match(r"Lockstep mismatch: P([2-4]) ", line):
+            include = int(tag[1]) == guest
+        elif not line.startswith(("Lockstep: DESYNC!", "Lockstep checkpoint ", "Lockstep dump ", "Lockstep actor:")):
+            include = True
+        if note := re.search(r"DESYNC with P([2-4]) by update ", line):
+            if int(note[1]) != guest:
+                continue
+        if include:
+            yield line
+
+
+def compare(host_text, joiner_text, last=False, guest=None):
     """Compares the games of a host's and a joiner's log, paired from the last one back, and returns the report's lines."""
     host_games, joiner_games = split_games(host_text), split_games(joiner_text)
     count = min(len(host_games), len(joiner_games))
@@ -188,7 +203,10 @@ def compare(host_text, joiner_text, last=False):
         return report + ["No game in both logs."]
     pairs = list(zip(host_games[-count:], joiner_games[-count:]))
     for index in range(count - 1 if last else 0, count):
-        report += compare_game(index + 1, count, *pairs[index])
+        host, joiner = pairs[index]
+        if guest:
+            host = list(host_diagnostics(host, guest))
+        report += compare_game(index + 1, count, host, joiner)
     return report
 
 
@@ -254,6 +272,10 @@ def self_check():
     assert "No desyncs, no actor dumps." in compare(no_desync, no_desync)[1], compare(no_desync, no_desync)
     group = no_desync + "10:00:02 Lockstep: DESYNC with P3 by update 77. Local hash 1234, remote 4567.\n"
     assert "Host reported DESYNC with P3 by update 77" in compare(group, no_desync)[1]
+    tagged = no_desync + "10:00:02 Lockstep mismatch: P3 epoch 0 update 300 local 1 peer 2.\n"
+    tagged += desync.format("1", "3", "7", "2") + "\n" + group.splitlines()[-1]
+    assert "No desyncs" in compare(tagged, no_desync, guest=2)[1]
+    assert "only the host logged it" in compare(tagged, no_desync, guest=3)[1]
     print("Self-check passed.")
 
 
@@ -272,10 +294,14 @@ def main():
     with open(options.host, encoding="utf-8", errors="replace") as log:
         host = log.read()
     for slot, path in enumerate(options.guests, 2):
+        with open(path, encoding="utf-8", errors="replace") as log:
+            text = log.read()
+        # A supplied guest may be P3 or P4 after departures.
+        if actual := re.search(r", playing as player ([2-4])\.", text):
+            slot = int(actual[1])
         if len(options.guests) > 1:
             print(f"P1 and P{slot} ({path})")
-        with open(path, encoding="utf-8", errors="replace") as log:
-            print("\n".join(compare(host, log.read(), options.last)))
+        print("\n".join(compare(host, text, options.last, slot)))
     return 0
 
 

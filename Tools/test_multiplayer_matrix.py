@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Check multiplayer release coverage and the evidence required for timing reports."""
 
+import math
 import tempfile
 from pathlib import Path
 
+from lockstep_delay_report import summarize
 from multiplayer_matrix import cases, quick_cases, timing_report
 
 
@@ -26,6 +28,7 @@ assert any("--force-desync" in run for run in quick)
 pair = ["--players", "2", "--real-time", "--latency", "50", "--jitter", "10",
         "--loss", "3", "--updates", "1500"]
 assert runs.count(pair) == 3
+assert any("--two-cpus" in run and "--force-resync" in run for run in runs)
 assert any(has(run, "Wave Defense", "Ketanot Hills") and has(run, "--teams", "2", "2", "2", "2")
            and "--fog" in run and "--drop" in run for run in runs)
 assert any(has(run, "--latency", "250", "--input-burst", "300", "--force-resync", "302") for run in runs)
@@ -70,4 +73,10 @@ Lockstep link: P2 waited 0.5 ms for P1
             continue
         raise AssertionError(f"Accepted invalid evidence for {old}")
 
+steady = "Lockstep timing: update 360, delay 3, waited 0 ms in all\n"
+spike = (400, 80, 1)
+assert math.isinf(summarize(steady, spike)["spike_recovery_s"])
+raised = steady + "Lockstep delay: update 430, from 3 to 9 updates\n"
+assert math.isinf(summarize(raised, spike)["spike_recovery_s"])
+assert summarize(raised + "Lockstep delay: update 520, from 9 to 3 updates\n", spike)["spike_recovery_s"] == 1
 print("Multiplayer matrix checks passed.")

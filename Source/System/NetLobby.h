@@ -95,6 +95,9 @@ namespace RTE {
 		/// Keep an unlisted match's code reserved on the original game socket.
 		static void MaintainCode(int socket);
 
+		/// Release an online host's reservations before closing the original socket.
+		static void DisbandOnline(int socket);
+
 		/// Gets the code of the online session, or nothing until the server has answered.
 		static const std::string& GetHostedCode();
 

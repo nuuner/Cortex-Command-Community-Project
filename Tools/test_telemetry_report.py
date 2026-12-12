@@ -218,4 +218,7 @@ assert "objects DIFFERENT" in group_report.partition("P1 vs P3")[2]
 # guest's mismatch to the absent host.
 guests = t.report_desyncs(pieces(j, 2) + pieces(matching, 4))
 assert "only P2 logged it" in guests and "only the host logged it" not in guests
+note = "Lockstep: DESYNC with P1 by update 77. Local hash 1234, remote 4567.\n"
+guests = t.report_desyncs(pieces(matching + note, 2) + pieces(matching + note, 4))
+assert "P2 reported DESYNC" in guests and "P4 reported DESYNC" in guests, guests
 print("four-player telemetry ok")

@@ -61,8 +61,15 @@ def summarize(game_text, spike):
             result["spike_recovery_s"] = math.inf
             return result
         before = delays_before[-1]
+        # Samples can reach the host just after the injected latency ends.
+        # Require a measured rise before crediting recovery.
+        peak = next((update for update, _, new in changes if spike_start <= update <= spike_end + 60 and new > before + 1), None)
+        if peak is None:
+            result["spike_recovery_s"] = math.inf
+            return result
         at_end = ([new for update, _, new in changes if update <= spike_end] or [before])[-1]
-        back = spike_end if at_end <= before + 1 else next((update for update, _, new in changes if update >= spike_end and new <= before + 1), None)
+        back = spike_end if peak <= spike_end and at_end <= before + 1 else next(
+            (update for update, _, new in changes if update >= max(peak, spike_end) and new <= before + 1), None)
         result["spike_recovery_s"] = math.inf if back is None else (back - spike_end) / 60
         result["went_back_up"] = back is not None and any(update > back and new > before + 1 for update, _, new in changes)
     return result

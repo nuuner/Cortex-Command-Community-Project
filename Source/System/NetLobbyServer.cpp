@@ -125,6 +125,13 @@ namespace RTE::NetLobbyServer {
 			if (!ReadAddress(field(0), reply.Public)) {
 				return none;
 			}
+		} else if (verb == "expired" && fields == 3) {
+			reply.What = Reply::Kind::Expired;
+			reply.Secret = std::string(field(0));
+			reply.Token = std::string(field(1));
+			if (!IsHex16(reply.Secret) || !IsHex16(reply.Token) || !ReadNumber(field(2), UINT64_MAX, reply.Revision) || !reply.Revision) {
+				return none;
+			}
 		} else if (verb == "hosted" && fields == 3) {
 			reply.What = Reply::Kind::Hosted;
 			reply.Code = CleanCode(field(0));
@@ -205,6 +212,10 @@ namespace RTE::NetLobbyServer {
 		message += std::to_string(1 + admission.Accepted.size()) + "\n" + std::to_string(admission.Capacity) + "\n" + AddressText(lan) + "\n" + std::to_string(revision);
 		message += "\n" + tokens(admission.Accepted) + "\n" + tokens(admission.Released);
 		return Padded(std::move(message), 64);
+	}
+
+	std::string Disband(const std::string& secret, uint64_t revision) {
+		return Padded(std::string(c_Magic) + "disband\n" + secret + "\n" + std::to_string(revision), 64);
 	}
 
 	std::string Unhost(const std::string& secret, uint64_t revision) {

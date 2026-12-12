@@ -235,6 +235,10 @@ def check_recovery(options, logs, records, stopped):
             if departed:
                 assert f"Lockstep removed: P{departed} at {boundary}." in log
         if rebuild:
+            cpus = re.findall(r"Lockstep CPUs: (.*)", log)
+            assert len(cpus) >= 2 and len(set(cpus)) == 1, f"P{slot} changed CPU teams or skills on rebuild: {cpus}"
+            if options.two_cpus:
+                assert cpus[0] == "12 3 35 99", cpus
             # Check every post-rebuild frame, including the original delay gap.
             # The host sees guest submissions, guests see every ordered input.
             received = re.findall(r"Lockstep receive: (\d+) (\d+) P(\d+)", log.split("Lockstep resumed:")[-1])
@@ -291,6 +295,7 @@ def main():
     parser.add_argument("--spike", type=int, nargs=3, metavar=("UPDATE", "MS", "SECONDS"), help="have each one hold back what it sends for MS more for SECONDS from sim update UPDATE, as in a lag spike")
     parser.add_argument("--bandwidth", type=int, default=0, metavar="KB", help="how many kilobytes a second each one can send, with what can't be sent yet waiting half a second at most before it is thrown away, as at a router (default: as many as it likes)")
     parser.add_argument("--receive-buffer", type=int, metavar="BYTES", help="have each one keep only this many bytes of what comes in before taking it, as some machines do")
+    parser.add_argument("--two-cpus", action="store_true", help="rebuild Skirmish Defense with different AI skills on teams 3 and 4")
     parser.add_argument("--force-resync", type=int, metavar="UPDATE", help="have the host rebuild both games from its own at this sim update, as it does when the joiner can't be corrected with less")
     parser.add_argument("--force-desync", type=int, metavar="UPDATE", help="have the joiner throw its simulation off at this sim update, for the two to find out and recover from")
     parser.add_argument("--desync-slots", nargs="+", type=int, metavar="SLOT", help="guests to disturb (default: P2)")
@@ -313,6 +318,9 @@ def main():
     explicit_roster = options.players is not None or options.teams is not None or bool(options.drop)
     options.players = options.players or 2
     options.teams = options.teams or list(range(1, options.players + 1))
+    if options.two_cpus and (not explicit_roster or options.activity[1] != "Skirmish Defense" or
+                             not options.force_resync or max(options.teams) > 2):
+        parser.error("--two-cpus needs Skirmish Defense, explicit players on teams 1 or 2 and --force-resync")
     drops = dict(options.drop)
     if len(drops) != len(options.drop) or any(not 1 <= p <= options.players or not 1 <= u < options.updates for p, u in drops.items()):
         parser.error("drop each player at most once, before the final update")
@@ -422,6 +430,8 @@ def main():
             net_log = {"CCCP_NET_LOG": "1"} if options.real_time else {}
             if explicit_roster:
                 net_log["CCCP_NET_TEST_LOG"] = str(logs[name])
+                if options.two_cpus:
+                    net_log["CCCP_NET_TEST_TWO_CPUS"] = "1"
                 if recovery or options.attack:
                     net_log["CCCP_NET_TEST_PLAY"] = "1"
                 if options.drop_during_rebuild == slot:

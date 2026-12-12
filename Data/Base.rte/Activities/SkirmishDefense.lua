@@ -7,8 +7,9 @@ function SkirmishDefense:StartActivity(isNewGame)
 		end
 	end
 
-	-- Add a CPU team if we only have one team
-	if self.CPUTeamCount == 0 then
+	-- Preserve the local fallback. A network reload may have just one human
+	-- because an opponent left. Never replace a departed team with a CPU.
+	if self.CPUTeamCount == 0 and (isNewGame or not self:IsLockstepGame()) then
 		local activeTeams = 0;
 		for player = Activity.PLAYER_1, Activity.MAXPLAYERCOUNT - 1 do
 			if self:PlayerHuman(player) then

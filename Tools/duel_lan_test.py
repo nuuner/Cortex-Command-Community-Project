@@ -9,7 +9,7 @@ Pass --chat to have the players send chat lines in the first match, one while it
 With --group --force-desync 300, P3 diverges. Add --stats to check local reports, or omit it to check the reporting opt-out.
 Pass --group to launch four people through the LAN menu, including a cancelled launch and retry. Add --chat to exercise session controls and rematches.
 Pass --change-setup to have the host go back to the planet with the joiner in its lobby, and pick another Duel site there before the first match.
-Pass --disband button|main|solo to have the host go back to the planet with the joiner in its lobby, and end the game there: with Disband Lobby, by going to the main menu, or by checking that a single-player activity is blocked before disbanding.
+Pass --disband button|main|solo|mode to have the host go back to the planet with the joiner in its lobby, and end the game there: with Disband Lobby, by going to the main menu, or by checking that a single-player activity is blocked before disbanding.
 Pass --force-resync 600 to have the host rebuild both games in the first match, through the relay with --online relay.
 Pass --fog --force-desync 300 to give both teams fog, and have the joiner change a box of its own alone, for the two to find and correct in the first match.
 Pass --stats to have both games report match stats to a local lobby server, and check the lines it stores. --stats ADDRESS sends them to ADDRESS instead, such as - or a name that doesn't resolve, and only checks that the matches play.
@@ -314,8 +314,8 @@ JOINER_PICK = "waitfile PICKING\nwait 800\nlanstate host_picking\nclick 377 287\
 
 # The host goes back to the planet with the joiner in its lobby, and ends the game from there; the joiner looks once the host has.
 # Disband Lobby; Escape to the main menu; or try Keepie Uppie (one player) before explicitly disbanding.
-DISBAND = {"button": "click 64 508", "main": "key 41", "solo": "click 110 49\nclick 100 248\nshot blocked\nclick 64 508"}
-HOST_DISBAND = "key 41\nwait 700\nshot planet\n{}\nwait 700\nshot disbanded\ntouch DISBANDED\nquit"
+DISBAND = {"mode": "click 370 139\nclick 370 156", "button": "click 64 508", "main": "key 41", "solo": "click 110 49\nclick 100 248\nshot blocked\nclick 64 508"}
+HOST_DISBAND = "{}\nwait 400\nshot confirm_exit\n{}\nwait 700\nshot disbanded\ntouch DISBANDED\nquit"
 JOINER_DISBAND = "waitfile DISBANDED\nwait 1500\nlanstate host_gone\nquit"
 
 
@@ -333,7 +333,10 @@ def scripts(online, server_delay_ms=0, chat=False, change_setup=False, disband=N
         joiner = joiner.replace("touch JOINED\n", "touch JOINED\n" + JOINER_PICK, 1)
         assert HOST_PICK in host and JOINER_PICK in joiner
     if disband:
-        host = host[:host.index("waitfile JOINED\n")] + "waitfile JOINED\n" + HOST_DISBAND.format(DISBAND[disband])
+        action = DISBAND[disband]
+        start = "" if disband == "mode" else "key 41\nwait 700\nshot planet\n"
+        confirm = DISBAND["button"] if disband == "solo" else action
+        host = host[:host.index("waitfile JOINED\n")] + "waitfile JOINED\n" + start + HOST_DISBAND.format(action, confirm)
         joiner = joiner[:joiner.index("touch JOINED\n")] + "touch JOINED\n" + JOINER_DISBAND
     return host, joiner
 
@@ -410,6 +413,8 @@ def check_roles(output, expected):
 def check_change_setup(output, online=None):
     """While the host was picking on the planet both stayed in the lobby, the joiner saw it picking, and both got the newly picked scene."""
     hosting_text = f"Hosting {'an Online' if online else 'a LAN'} game with Testjoin{' (relayed)' if online == 'relay' else ''}."
+    if online == "code":
+        hosting_text = "Code: " + lan_checks(output / "host")["hosting"]["code"] + "   " + hosting_text
     expected = {"host": {"picking": dict(hosting="1", peer="1", picking="1", hosting_text=hosting_text), "repicked": dict(hosting="1", peer="1", picking="0", team2="-1")},
                 "join": {"host_picking": dict(joined="1", peer="1", picking="1", ready="0"), "after_pick": dict(joined="1", peer="1", picking="0", team2="-1")}}
     for role, checks in check_roles(output, expected).items():
@@ -621,12 +626,38 @@ def start_delay_proxy(server_address, delay, stop, drop_once=None, race=None, re
     def run():
         held_reply = None
         delayed_request = None
+        frozen = None
+        # A pending offer discarded by the server before its direct hello.
+        if race is not None:
+            pending = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            pending.bind(("127.0.0.1", 0))
+            selector.register(pending, selectors.EVENT_READ)
+            stale = b"f" * 16
+            offered = False
+            rejected = None
         due, order = [], itertools.count()  # A heap of (when, order, socket, datagram, to).
         while not stop.is_set():
             for key, _ in selector.select(min(0.1, max(0.0, due[0][0] - time.monotonic())) if due else 0.1):
                 with contextlib.suppress(OSError):
                     data, sender = key.fileobj.recvfrom(65536)
+                    if race is not None and key.fileobj is pending:
+                        if data == b"L reply\n987\nexpired" and "retried stale" in race:
+                            race.add("expired")
+                        elif data.startswith(b"L reply\n"):
+                            race.add("accepted stale")
+                        continue
                     if key.fileobj is front:
+                        if race is not None and "armed" in race:
+                            # P1 flushes prepare on each guest link before
+                            # sending the corresponding frozen host revision.
+                            if frozen is None and data.startswith(b"CCO2 data\n") and b"prepare " in data:
+                                frozen = 0
+                            elif frozen == 0 and data.startswith(b"CCO2 host\n"):
+                                fields = data.split(b"\n")
+                                if fields[7] == b"1":
+                                    frozen = int(fields[11])
+                                    # A rejection for a confirmed seat must do nothing.
+                                    front.sendto(b"CCO2 expired\n" + fields[1] + b"\n" + fields[12].split(b",")[0] + b"\n" + fields[11], sender)
                         if reports is not None and data.partition(b"\n")[0].endswith((b" stats", b" desync")):
                             reports.add(data.partition(b"\n")[0])
                         if sender not in upstreams:
@@ -648,6 +679,27 @@ def start_delay_proxy(server_address, delay, stop, drop_once=None, race=None, re
                                 race.add("requested")
                         heapq.heappush(due, (time.monotonic() + delay, next(order), upstreams[sender], data, server))
                     elif sender == server:
+                        if race is not None and data.startswith(b"CCO2 hosted\n"):
+                            _, code, secret, rev = data.split(b"\n")
+                            if not offered:
+                                offered = True
+                                addr = b"127.0.0.1:%d" % pending.getsockname()[1]
+                                peer = b"\n".join((b"CCO2 peer", b"host", code, stale, b"e" * 16, addr, addr, b"x"))
+                                heapq.heappush(due, (time.monotonic() + 0.1, next(order), front, peer, key.data))
+                                heapq.heappush(due, (time.monotonic() + 0.2, next(order), pending, b"L hello\n22\n987\n" + stale, key.data))
+                            if frozen and int(rev) == frozen:
+                                race.add("dropped frozen")
+                                continue
+                            if frozen and int(rev) > frozen and "dropped frozen" in race:
+                                race.add("retried frozen")
+                        if race is not None and data.startswith(b"CCO2 expired\n"):
+                            prefix, rev = data.rsplit(b"\n", 1)
+                            if rejected is None:
+                                rejected = int(rev)
+                                # Deliver the right token and secret for the wrong revision.
+                                data = prefix + b"\n%d" % (rejected - 1)
+                            elif int(rev) > rejected:
+                                race.add("retried stale")
                         if drop_once and data.startswith(tuple(drop_once)):
                             drop_once.remove(next(prefix for prefix in drop_once if data.startswith(prefix)))
                             continue
@@ -670,6 +722,8 @@ def start_delay_proxy(server_address, delay, stop, drop_once=None, race=None, re
                 _, _, sock, data, to = heapq.heappop(due)
                 with contextlib.suppress(OSError):
                     sock.sendto(data, to)
+        if race is not None:
+            pending.close()
         for sock in (front, *upstreams.values()):
             sock.close()
 
@@ -798,8 +852,10 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None, serv
             for proc in processes:
                 if proc.wait(timeout=max(1, deadline - time.monotonic())):
                     raise RuntimeError("Game exited with an error")
-            check_roles(output, {"host": {"planet": dict(hosting="1", peer="1", hosting_text="Hosting a LAN game with Testjoin."), "disbanded": dict(hosting="0", hosting_text="")},
-                                 "join": {"host_gone": dict(joined="0", error="Testhost closed the game.")}})
+            expected = {"confirm_exit": dict(hosting="1", peer="1"), "disbanded": dict(hosting="0", hosting_text="")}
+            if disband != "mode":
+                expected["planet"] = dict(hosting="1", peer="1", hosting_text="Hosting a LAN game with Testjoin.")
+            check_roles(output, {"host": expected, "join": {"host_gone": dict(joined="0", error="Testhost closed the game.")}})
             if disband == "solo":
                 blocked = lan_checks(output / "host")["blocked"]
                 assert blocked["hosting"] == "1" and "cannot fit" in blocked["error"], blocked
@@ -1185,13 +1241,19 @@ def check_group_stats(output, launched, stats, force_desync):
         assert not lines, lines[:1]
         print("Group reporting disabled, no stats or evidence collected")
         return
-    finals = []
-    for line in lines:
-        if not is_desync(line):
-            record = dict(pair.split("=", 1) for pair in line.split("\t")[2:])
-            assert record["match"] == match, ("unplayed launch reported", record)
-            if record["final"] == "1":
-                finals.append(record)
+    deadline = time.monotonic() + 10
+    while True:
+        finals = []
+        for line in lines:
+            if not is_desync(line):
+                record = dict(pair.split("=", 1) for pair in line.split("\t")[2:])
+                assert record["match"] == match, ("unplayed launch reported", record)
+                if record["final"] == "1":
+                    finals.append(record)
+        if len(finals) >= len(slots) or time.monotonic() >= deadline:
+            break
+        time.sleep(0.1)
+        lines = stored_lines(output / "stats")
     assert len(finals) == len(slots) and {int(r["player"]) for r in finals} == slots, finals
     for record in finals:
         slot = int(record["player"])
@@ -1259,6 +1321,10 @@ def check_group(exe, output, count=4, chat=False, online=None, stats=None, force
                 if online:
                     code = lan_checks(output / "P1")["hosting"]["code"]
                     assert len(code) == 6, "Missing CCO2 invitation before mixed routes can be established"
+                    if online == "relay":
+                        while "expired" not in race:
+                            assert time.monotonic() < deadline and "accepted stale" not in race, race
+                            time.sleep(0.05)
                     check_listing(address, code, None if online == "code" else 1)
                     if online == "list":
                         # A restarted service has lost the host's secret. Verify
@@ -1335,11 +1401,11 @@ def check_group(exe, output, count=4, chat=False, online=None, stats=None, force
             assert cancelled["phase"] == "cancelled" and cancelled["ready_mask"] == "0" and cancelled["tick"] == "0", cancelled
             assert cancelled["slot"] == str(slot) and cancelled["teams"] == teams, cancelled
         if online == "relay":
-            assert race == {"requested", "released"}, race
+            assert race == {"requested", "released", "retried stale", "expired"}, race
             assert not drop_once, drop_once
             # The frozen roster still needs an acknowledgement when its public
             # listing was already full. P1 must retry with a fresh revision.
-            drop_once.add(b"CCO2 hosted\n")
+            race.add("armed")
         (output / "RETRY.flag").touch()
         launched = [checks["playing"] for checks in barrier("PLAYING")]
         assert len({p["match"] for p in launched}) == 1 and len(launched) == count
@@ -1352,10 +1418,14 @@ def check_group(exe, output, count=4, chat=False, online=None, stats=None, force
             assert state["fire"] == str(16 + slot), state
         if online:
             assert not drop_once, drop_once
+            if online == "relay":
+                assert {"dropped frozen", "retried frozen"}.issubset(race), race
             check_listing(address, code)
             assert all(0 < int(p["max_wire_bytes"]) <= 1200 for p in launched)
             returned = [checks["cancelled"] for checks in group]
             assert all(p["code"] == code for p in returned), returned
+            if online == "code":
+                assert f"Code: {code}" in returned[0]["hosting_text"], returned[0]
             if online == "mixed":
                 check_mixed(launched, returned, code)
                 if not controls and not reporting:
@@ -1388,7 +1458,12 @@ def check_group(exe, output, count=4, chat=False, online=None, stats=None, force
             assert "DESYNCED" not in log and log.count("Lockstep: DESYNC!") == int(bool(force_desync) and slot in (1, 3)), log[-2000:]
             assert log.count("launch cancelled before the first update") == 1 and log.count("first update released") == ({1: 4, 2: 2, 3: 3, 4: 4}[slot] if controls else 1), log[-2500:]
         if online:
-            assert (output / "lobby_server.log").read_text().count("new game from") == 1
+            server_log = (output / "lobby_server.log").read_text()
+            assert server_log.count("new game from") == 1
+            if online == "list" and not reporting and not controls:
+                # The host quit from the live match. Check release on the
+                # same socket even though no links returned to the lobby.
+                assert server_log.count("disbanded game from") == 1, server_log
         listing = "private code" if online == "code" else f"{online or 'LAN'} {count - 1}/4 listing"
         print(f"{listing}, {count} slots, two CPUs, rejected switch, readiness reset, load timeout and retry passed")
         print("Match", launched[0]["match"], "updates", [p["tick"] for p in launched])

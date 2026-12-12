@@ -246,6 +246,18 @@ namespace {
 	std::deque<long long> s_StallNoticesReceived; //!< The simulation updates that the other machine lately said it had to wait in.
 	long long s_LastStallNotice = 0; //!< The simulation update that this machine last told the other one that it had to wait in.
 	std::deque<double> s_PingSamplesMS; //!< The latest measurements of how long a message takes to get to the other machine and back, in milliseconds.
+	// The pair rule budgets half an RTT. Group input must reach P1 and
+	// travel onward, including to its origin. Report the same margin we use.
+	std::deque<double> DelaySamples() {
+		auto samples = s_PingSamplesMS;
+		if (s_Match) {
+			for (double& sample: samples) {
+				sample *= 2.0;
+			}
+		}
+		return samples;
+	}
+
 	struct GroupTiming {
 		Clock::time_point lastReady;
 		double workMS = 0;
@@ -1106,8 +1118,9 @@ bool NetLockstep::IsParticipating(int slot) {
 
 void NetLockstep::SetUpTestPlayers(GameActivity& activity) {
 	const int cpu = activity.GetCPUTeam();
+	const bool twoCPUs = s_TestRoster && std::getenv("CCCP_NET_TEST_TWO_CPUS");
 	if (s_TestRoster) {
-		const Mask cpus = cpu >= 0 && cpu < 4 ? 1 << cpu : 0;
+		const Mask cpus = twoCPUs ? 12 : cpu >= 0 && cpu < 4 ? 1 << cpu : 0;
 		if (auto error = NetRules::Error(activity, s_Participants, s_TestTeams, cpus); !error.empty()) {
 			FailSetup(error);
 		}
@@ -1118,7 +1131,12 @@ void NetLockstep::SetUpTestPlayers(GameActivity& activity) {
 			activity.AddPlayer(player, true, s_TestTeams[player], 0);
 		}
 	}
-	if (s_TestRoster && cpu != Activity::NoTeam) {
+	if (twoCPUs) {
+		activity.SetCPUTeam(2);
+		activity.SetTeamAISkill(2, 35);
+		activity.SetCPUTeam(3);
+		activity.SetTeamAISkill(3, 99);
+	} else if (s_TestRoster && cpu != Activity::NoTeam) {
 		activity.SetCPUTeam(cpu);
 	}
 }
@@ -1447,6 +1465,17 @@ namespace {
 		}
 	}
 
+	void LogTestCPUs() {
+		const auto& game = *static_cast<const GameActivity*>(g_ActivityMan.GetActivity());
+		int mask = 0;
+		for (int team = 0; team < Activity::MaxTeamCount; ++team) {
+			if (game.TeamActive(team) && game.TeamIsCPU(team)) {
+				mask |= 1 << team;
+			}
+		}
+		s_LogFile << std::format("Lockstep CPUs: {} {} {} {}", mask, game.GetCPUTeam(), game.GetTeamAISkill(2), game.GetTeamAISkill(3)) << std::endl;
+	}
+
 	void LogTestRoster(GameActivity& game, std::string_view phase) {
 		if (!s_Group.testDrops) {
 			return;
@@ -1529,6 +1558,7 @@ bool NetLockstep::AwaitFrame(Tick inputUpdate, Lines lines) {
 		s_Group = {};
 		s_Group.logEvents = s_TestRoster && std::getenv("CCCP_NET_TEST_LOG");
 		if (s_Group.logEvents) {
+			LogTestCPUs();
 			if (const auto* drops = std::getenv("CCCP_NET_TEST_EDIT")) {
 				s_Group.testDrops = std::atoi(drops) & 14;
 			}
@@ -1909,7 +1939,7 @@ void NetLockstep::BeginSimUpdate() {
 			const auto intervalEnd = Clock::now();
 			const double elapsedMS = std::chrono::duration<double, std::milli>(intervalEnd - intervalStart).count();
 			intervalStart = intervalEnd;
-			s_DetailLog << std::format("Lockstep timing: update {}, delay {} (allowance {}), worst ping {:.0f} ms, typical ping {:.0f} ms, margin {:.0f} ms, longest gap between updates {:.0f} ms, {} frames, waited {:.0f} ms in all and {:.0f} ms at most over {:.3f} ms. {}", s_SimUpdate, s_InputDelay, s_StallAllowance, s_PingSamplesMS.empty() ? 0.0 : *std::max_element(s_PingSamplesMS.begin(), s_PingSamplesMS.end()), InputDelayRule::GetTypicalPingMS(s_PingSamplesMS), InputDelayRule::GetMarginMS(s_PingSamplesMS, g_TimerMan.GetDeltaTimeMS()), longestIntervalMS, s_FramesSinceTiming, totalWaitMS, longestWaitMS, elapsedMS, g_TimerMan.TakeSpeedStats()) << std::endl;
+			s_DetailLog << std::format("Lockstep timing: update {}, delay {} (allowance {}), worst ping {:.0f} ms, typical ping {:.0f} ms, margin {:.0f} ms, longest gap between updates {:.0f} ms, {} frames, waited {:.0f} ms in all and {:.0f} ms at most over {:.3f} ms. {}", s_SimUpdate, s_InputDelay, s_StallAllowance, s_PingSamplesMS.empty() ? 0.0 : *std::max_element(s_PingSamplesMS.begin(), s_PingSamplesMS.end()), InputDelayRule::GetTypicalPingMS(s_PingSamplesMS), InputDelayRule::GetMarginMS(DelaySamples(), g_TimerMan.GetDeltaTimeMS()), longestIntervalMS, s_FramesSinceTiming, totalWaitMS, longestWaitMS, elapsedMS, g_TimerMan.TakeSpeedStats()) << std::endl;
 			longestIntervalMS = longestWaitMS = totalWaitMS = 0.0;
 			s_FramesSinceTiming = 0;
 		}
@@ -2328,13 +2358,7 @@ std::string NetLockstep::AdaptInputDelay() {
 			if (s_InputDelayIsFixed || s_PingSamplesMS.empty()) {
 				s_Match->SetTarget(s_InputDelay);
 			} else {
-				// The existing rule budgets half an RTT. Here a sample must
-				// reach the host and then every guest, including its origin.
-				auto samples = s_PingSamplesMS;
-				for (double& sample: samples) {
-					sample *= 2.0;
-				}
-				const auto wanted = InputDelayRule::GetWantedDelay(samples, g_TimerMan.GetDeltaTimeMS(), 0, c_MaxInputDelay);
+				const auto wanted = InputDelayRule::GetWantedDelay(DelaySamples(), g_TimerMan.GetDeltaTimeMS(), 0, c_MaxInputDelay);
 				s_Match->SetTarget(wanted);
 			}
 		}
@@ -2368,7 +2392,7 @@ std::string NetLockstep::AdaptInputDelay() {
 }
 
 void NetLockstep::LogInputDelayChange(long long newDelay) {
-	s_DetailLog << std::format("Lockstep delay: update {}, from {} to {} updates, worst ping {:.0f} ms, typical ping {:.0f} ms, margin {:.0f} ms, allowance {}.", s_SimUpdate, s_InputDelay, newDelay, s_PingSamplesMS.empty() ? 0.0 : *std::max_element(s_PingSamplesMS.begin(), s_PingSamplesMS.end()), InputDelayRule::GetTypicalPingMS(s_PingSamplesMS), InputDelayRule::GetMarginMS(s_PingSamplesMS, g_TimerMan.GetDeltaTimeMS()), s_StallAllowance) << std::endl;
+	s_DetailLog << std::format("Lockstep delay: update {}, from {} to {} updates, worst ping {:.0f} ms, typical ping {:.0f} ms, margin {:.0f} ms, allowance {}.", s_SimUpdate, s_InputDelay, newDelay, s_PingSamplesMS.empty() ? 0.0 : *std::max_element(s_PingSamplesMS.begin(), s_PingSamplesMS.end()), InputDelayRule::GetTypicalPingMS(s_PingSamplesMS), InputDelayRule::GetMarginMS(DelaySamples(), g_TimerMan.GetDeltaTimeMS()), s_StallAllowance) << std::endl;
 }
 
 namespace {
@@ -2443,6 +2467,8 @@ void NetLockstep::Stop() {
 		SnapshotMenuTraffic();
 		if (s_StartedFromMenus && !System::IsSetToQuit() && !s_PeerIsGone && !s_LeaveIsWanted) {
 			NetLobby::ReturnFromMatch(std::move(s_Match->Links()), s_Match->Guests());
+		} else if (s_StartedFromMenus && !s_LocalPlayer) {
+			NetLobby::DisbandOnline(s_Match->Links().Socket());
 		}
 		s_Match.reset();
 	}
@@ -3326,7 +3352,7 @@ namespace {
 		for (auto tile: GetTileHashes()) {
 			result.Add(tile);
 		}
-		const Activity& game = *g_ActivityMan.GetActivity();
+		const auto& game = *static_cast<const GameActivity*>(g_ActivityMan.GetActivity());
 		result.Add(game.GetActivityState());
 		for (int slot = 0; slot < c_PlayerCount; ++slot) {
 			result.Add(game.PlayerActive(slot));
@@ -3335,8 +3361,11 @@ namespace {
 		}
 		for (int team = 0; team < Activity::MaxTeamCount; ++team) {
 			result.Add(game.TeamActive(team));
+			result.Add(game.TeamIsCPU(team));
+			result.Add(game.GetTeamAISkill(team));
 			result.Add(game.GetTeamFunds(team));
 		}
+		result.Add(game.GetCPUTeam());
 		return result.GetHash();
 	}
 
@@ -3497,7 +3526,10 @@ bool NetLockstep::RecoverGroup() {
 				}
 			}
 		}
-		if (VerificationHash() != verified || (s_Group.logEvents && std::getenv("CCCP_NET_TEST_FAIL_HOST"))) {
+		if (s_Group.logEvents && std::getenv("CCCP_NET_TEST_FAIL_HOST")) {
+			verified ^= 1;
+		}
+		if (VerificationHash() != verified) {
 			s_Match->AbortRecovery();
 			return false;
 		}
@@ -3868,6 +3900,9 @@ bool NetLockstep::RebuildGame(std::string_view packed) {
 		s_Log << std::format("Lockstep: couldn't read the host's game: {}.", failure) << std::endl;
 	}
 	if (s_Match) {
+		if (loaded && s_Group.logEvents) {
+			LogTestCPUs();
+		}
 		return loaded;
 	}
 	StartEpoch(epoch);

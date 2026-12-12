@@ -350,6 +350,9 @@ namespace RTE {
 		/// active players etc.
 		void SetupPlayers() override;
 
+		/// Preserve the locally agreed roster, including CPU teams and skills, during strict reloads.
+		void RestoreNetworkRoster(const GameActivity& current);
+
 		/// Officially starts the game accroding to parameters previously set.
 		/// @return An error return value signaling sucess or any particular failure.
 		/// Anything below 0 is an error signal.

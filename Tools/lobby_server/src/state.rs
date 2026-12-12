@@ -404,10 +404,14 @@ impl State {
 
     fn forget(&mut self, secret: &str) {
         if let Some(game) = self.detach(secret) {
-            let tokens: Vec<_> = self.game_tokens(&game.code).cloned().collect();
-            for token in tokens {
-                self.end_session(&token);
-            }
+            self.release_sessions(&game.code);
+        }
+    }
+
+    fn release_sessions(&mut self, code: &str) {
+        let tokens: Vec<_> = self.game_tokens(code).cloned().collect();
+        for token in tokens {
+            self.end_session(&token);
         }
     }
 
@@ -674,16 +678,28 @@ impl State {
                 };
                 self.host(budget, secret, game, update, &mut out);
             }
-            Request::Unhost { secret, revision } => {
+            Request::Unhost {
+                secret,
+                revision,
+                disband,
+            } => {
                 // A running match can keep its code alive without accepting new guests.
                 if self
                     .games
                     .get(&secret)
-                    .is_some_and(|g| revision > g.revision)
+                    .is_some_and(|g| revision > g.revision && (!disband || g.addr == from))
                 {
                     if let Some(mut game) = self.detach(&secret) {
                         game.revision = revision;
-                        game.held_until = now + CODE_HOLD;
+                        if disband {
+                            // Keep just the revision briefly so delayed refreshes cannot
+                            // recreate a closed listing. Return every quota slot at once.
+                            self.release_sessions(&game.code);
+                            game.held_until = now + GAME_TTL;
+                            self.note(format!("disbanded game from {}", short(*from.ip())));
+                        } else {
+                            game.held_until = now + CODE_HOLD;
+                        }
                         game.listed = false;
                         game.listed_until = now;
                         self.put(secret, game);
@@ -778,12 +794,27 @@ impl State {
             return;
         }
         // Validate the entire snapshot before changing any seat or listing.
-        if !update.accepted.iter().all(|token| {
-            self.sessions
-                .get(token)
-                .is_some_and(|s| s.host == from && previous.is_some_and(|g| g.code == s.code))
-        }) {
-            return;
+        for token in &update.accepted {
+            let Some(session) = self.sessions.get(token) else {
+                // A shrink or timeout can retire an offer while its notice is
+                // in flight. Identify that precise refresh, without applying it.
+                if previous.is_some_and(|g| g.addr == from) {
+                    send(
+                        out,
+                        from,
+                        Reply::Expired {
+                            secret,
+                            token: token.clone(),
+                            revision: game.revision,
+                        },
+                        budget,
+                    );
+                }
+                return;
+            };
+            if session.host != from || !previous.is_some_and(|g| g.code == session.code) {
+                return;
+            }
         }
         let old = previous.map(|g| (g.code.clone(), g.listed, *g.addr.ip()));
         let (was_listed, was_here) = match &old {
@@ -1287,6 +1318,81 @@ mod tests {
     }
 
     #[test]
+    fn v2_reordered_introductions_on_capacity_reduction() {
+        let mut state = st();
+        let hosted = host_v2(&mut state, S, "-", 1, 4, "-", "-");
+        let (code, secret) = (&hosted[1], &hosted[2]);
+        let [a, b, c] = [1, 2, 3].map(|p| SocketAddrV4::new(Ipv4Addr::LOCALHOST, p));
+        let confirmed = intro_of(&join_v2(&mut state, S, a, code)).token;
+        assert_eq!(
+            host_v2(&mut state, S, secret, 2, 4, &confirmed, "-"),
+            hosted
+        );
+        let earlier = intro_of(&join_v2(&mut state, S, b, code)).token;
+        let delayed = intro_of(&join_v2(&mut state, 2 * S, c, code)).token;
+        // P1 saw only the later notice before shrinking, then its hello arrived.
+        assert_eq!(
+            host_v2(&mut state, 2 * S, secret, 3, 3, &confirmed, "-"),
+            hosted
+        );
+        let wrong = format!("{confirmed},{delayed}");
+        let expired = host_v2(&mut state, 2 * S, secret, 4, 3, &wrong, "-");
+        assert_eq!(expired, vec!["CCO2 expired", secret, &delayed]);
+        assert_eq!(state.games[secret].revision, 3);
+        assert!(state.sessions.contains_key(&confirmed));
+        let valid = format!("{confirmed},{earlier}");
+        assert_eq!(
+            host_v2(&mut state, 2 * S, secret, 5, 3, &valid, &delayed),
+            hosted
+        );
+        assert!(host_v2(&mut state, 2 * S, secret, 4, 3, &wrong, "-").is_empty());
+        assert_eq!(state.sessions.len(), 2);
+    }
+
+    #[test]
+    fn v2_disband_releases_direct_sessions_but_unhost_keeps_rematch() {
+        let mut state = st();
+        for round in 0..3 {
+            let hosted = host_v2(&mut state, S, "-", 1, 4, "-", "-");
+            let (code, secret) = (&hosted[1], &hosted[2]);
+            let accepted = [1, 2, 3]
+                .map(|p| {
+                    let guest = SocketAddrV4::new(Ipv4Addr::LOCALHOST, round * 3 + p);
+                    intro_of(&join_v2(&mut state, S, guest, code)).token
+                })
+                .join(",");
+            assert_eq!(host_v2(&mut state, S, secret, 2, 4, &accepted, "-"), hosted);
+            state.handle(
+                S,
+                a(HOST_V2),
+                format!("CCO2 unhost\n{secret}\n3").as_bytes(),
+            );
+            assert!(codes_of(&list(&mut state, S, "12", 0, 1200)).is_empty());
+            assert_eq!(host_v2(&mut state, S, secret, 4, 4, &accepted, "-"), hosted);
+            state.handle(
+                S,
+                a(HOST_V2),
+                format!("CCO2 unhost\n{secret}\n5").as_bytes(),
+            );
+            state.handle(
+                S,
+                a(HOST_V2),
+                format!("CCO2 disband\n{secret}\n4").as_bytes(),
+            );
+            let disband = format!("CCO2 disband\n{secret}\n6");
+            state.handle(S, a("1.1.1.1:1001"), disband.as_bytes());
+            assert_eq!(state.sessions.len(), 3);
+            state.handle(S, a(HOST_V2), disband.as_bytes());
+            state.handle(S, a(HOST_V2), disband.as_bytes());
+            assert!(state.sessions.is_empty());
+            assert!(host_v2(&mut state, S, secret, 5, 4, "-", "-").is_empty());
+            assert!(!state.games[secret].listed);
+        }
+        state.expire(S + GAME_TTL);
+        assert!(state.games.is_empty());
+    }
+
+    #[test]
     fn v2_last_seat() {
         let mut state = st();
         let hosted = host_v2(&mut state, S, "-", 1, 4, "-", "-");
@@ -1354,7 +1460,10 @@ mod tests {
         );
         assert!(host_v2(&mut state, 3 * S, secret, 2, 4, "-", token).is_empty());
         assert!(host_v2(&mut state, 3 * S, secret, 3, 4, "-", token).is_empty());
-        assert!(host_v2(&mut state, 3 * S, secret, 4, 4, reject, "-").is_empty());
+        assert_eq!(
+            host_v2(&mut state, 3 * S, secret, 4, 4, reject, "-"),
+            vec!["CCO2 expired", secret, reject]
+        );
         assert_eq!(state.sessions.len(), 1);
         assert!(state.sessions.contains_key(token));
         state.handle(

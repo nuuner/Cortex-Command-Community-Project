@@ -685,6 +685,22 @@ bool GameActivity::CreateDelivery(int player, int mode, Vector& waypoint, Actor*
 	return false;
 }
 
+void GameActivity::RestoreNetworkRoster(const GameActivity& current) {
+	m_AbandonedTeams = current.m_AbandonedTeams;
+	for (int slot = 0; slot < Players::MaxPlayerCount; ++slot) {
+		m_IsActive[slot] = current.m_IsActive[slot];
+		m_IsHuman[slot] = current.m_IsHuman[slot];
+		m_Team[slot] = current.m_Team[slot];
+	}
+	// The legacy save records just one CPU. SetupPlayers derives active teams
+	// from these flags after cloning, before running the activity script.
+	m_CPUTeam = current.m_CPUTeam;
+	for (int team = 0; team < Teams::MaxTeamCount; ++team) {
+		m_TeamIsCPU[team] = current.m_TeamIsCPU[team];
+		m_TeamAISkillLevels[team] = current.m_TeamAISkillLevels[team];
+	}
+}
+
 void GameActivity::SetupPlayers() {
 	Activity::SetupPlayers();
 

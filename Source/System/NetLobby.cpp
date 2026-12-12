@@ -182,6 +182,7 @@ namespace {
 		std::string token;
 		bool relayed = false;
 		Clock::time_point admitted{};
+		uint64_t pendingRevision = 0; //!< First refresh containing this reservation, cleared on confirmation.
 		std::string agreement;
 		std::string sent;
 	};
@@ -497,6 +498,17 @@ namespace {
 	}
 } // namespace
 
+void NetLobby::DisbandOnline(int socket) {
+	if ((IsHosting() || s_State == State::Playing) && !s_LocalPlayer && IsOnline() && s_HostSecret != "-") {
+		// Best effort on shutdown. A single atomic request cannot be overtaken
+		// by a separate unlist that would leave the old sessions reserved.
+		const auto request = NetLobbyServer::Disband(s_HostSecret, ++s_HostRevision);
+		for (int repeat = 0; repeat < 3; ++repeat) {
+			SendToServer(socket, request, false);
+		}
+	}
+}
+
 void NetLobby::MaintainCode(int socket) {
 	if (s_State == State::Playing && !s_LocalPlayer && IsOnline() && Clock::now() - s_LastUnhost >= std::chrono::minutes(1)) {
 		SendToServer(socket, NetLobbyServer::Unhost(s_HostSecret, ++s_HostRevision), false);
@@ -723,18 +735,21 @@ std::string NetLobby::GetHostingText() {
 	if (!IsHosting()) {
 		return "";
 	}
-	if (IsOnline() && !GetServerStatus().empty()) {
-		return GetServerStatus();
+	const std::string invitation = GetHostedReach() == Reach::OnlinePrivate && !GetHostedCode().empty() ? "Code: " + GetHostedCode() + "   " : "";
+	if (!GetError().empty()) {
+		return invitation + GetError();
 	}
-	std::string text = IsOnline() ? "Hosting an Online game" : "Hosting a LAN game";
+	if (IsOnline() && !GetServerStatus().empty()) {
+		return invitation + GetServerStatus();
+	}
+	std::string text = invitation + (IsOnline() ? "Hosting an Online game" : "Hosting a LAN game");
 	if (std::popcount(s_Roster.occupied) > 2) {
 		return std::format("{} with {} players.", text, std::popcount(s_Roster.occupied));
 	}
 	if (HasPeer()) {
 		return text + " with " + s_PeerName + (IsRelayed() ? " (relayed)." : ".");
 	}
-	text += ". Waiting for a player.";
-	return GetHostedReach() == Reach::OnlinePrivate && !GetHostedCode().empty() ? text + " Code: " + GetHostedCode() : text;
+	return text + ". Waiting for a player.";
 }
 
 const NetRoster& NetLobby::GetRoster() { return s_Roster; }
@@ -847,12 +862,7 @@ void NetLobby::Leave() {
 			}
 		}
 		s_Links->Flush();
-		if (IsHosting() && IsOnline() && s_HostSecret != "-") {
-			// A disband releases every surviving route. A match handoff keeps them.
-			SendToServer(s_GameSocket, NetLobbyServer::Host(s_HostSecret, false, std::to_string(c_SimVersion), GetPlayerName(), "", "", GetOwnAddress(),
-			                                                ++s_HostRevision, {true, 2, {}, {}}), false);
-			UnhostOnline();
-		}
+		DisbandOnline(s_GameSocket);
 		s_Links.reset();
 		s_GameSocket = -1;
 	}
@@ -1163,6 +1173,9 @@ void NetLobby::HandleHostSide(const std::string& received, const sockaddr_in& se
 			if (nonce != guest.nonce) {
 				return;
 			}
+			if (guest.pendingRevision) {
+				return;
+			}
 			if (IsSameAddress(sender, guest.address)) {
 				answer(std::format("{}\n{}", slot, s_Roster.GetPlayer(slot).session));
 				return;
@@ -1183,6 +1196,9 @@ void NetLobby::HandleHostSide(const std::string& received, const sockaddr_in& se
 		s_Guests[slot].nonce = nonce;
 		s_Guests[slot].token = token;
 		s_Guests[slot].admitted = Clock::now();
+		// Notices and the capacity update may cross. Reserve this slot, but
+		// only answer the repeated hello after the service accepts its token.
+		s_Guests[slot].pendingRevision = IsOnline() ? s_HostRevision + 1 : 0;
 		s_LastAnnouncement = {};
 	}
 	s_Guests[slot].address = sender;
@@ -1191,7 +1207,9 @@ void NetLobby::HandleHostSide(const std::string& received, const sockaddr_in& se
 		RemoveGuest(slot);
 		return;
 	}
-	answer(std::format("{}\n{}", slot, s_Roster.GetPlayer(slot).session));
+	if (!s_Guests[slot].pendingRevision) {
+		answer(std::format("{}\n{}", slot, s_Roster.GetPlayer(slot).session));
+	}
 }
 
 void NetLobby::Kick(int slot) {
@@ -1397,7 +1415,7 @@ void NetLobby::HandleServerMessage(std::string_view datagram, const sockaddr_in&
 	if (reply.What == Kind::None) {
 		return;
 	}
-	if (reply.What != Kind::Peer && reply.What != Kind::Hosted) {
+	if (reply.What != Kind::Peer && reply.What != Kind::Hosted && reply.What != Kind::Expired) {
 		Fuzzing::SaveSeed("lobby-server-message", std::string(datagram));
 	}
 	s_ServerAnswered = true;
@@ -1424,7 +1442,24 @@ void NetLobby::HandleServerMessage(std::string_view datagram, const sockaddr_in&
 		s_Listing.clear();
 	} else if (s_State == State::Hosting && s_HostedReach != Reach::LAN) {
 		auto introduction = std::find_if(s_Introductions.begin(), s_Introductions.end(), [&reply](const Introduction& introduced) { return introduced.Peer.Token == reply.Token; });
-		if (reply.What == Kind::Hosted) {
+		if (reply.What == Kind::Expired) {
+			// A rejection never acknowledges a refresh or evicts a confirmed player.
+			if (reply.Secret != s_HostSecret || reply.Revision != s_HostRevision ||
+			    reply.Revision < s_FirstRevision || reply.Revision <= s_Acknowledged) {
+				return;
+			}
+			for (int slot = 1; slot < 4; ++slot) {
+				const auto& guest = s_Guests[slot];
+				if (guest.token == reply.Token && guest.pendingRevision && guest.pendingRevision <= reply.Revision) {
+					if (!guest.relayed) {
+						SendOnGameSocket(std::format("L reply\n{}\nexpired", guest.nonce), &guest.address);
+					}
+					RemoveGuest(slot);
+					s_Error = "A join request expired. Ask the player to try again.";
+					break;
+				}
+			}
+		} else if (reply.What == Kind::Hosted) {
 			if (!s_FirstRevision || reply.Revision < s_FirstRevision || reply.Revision > s_HostRevision || reply.Revision <= s_Acknowledged) {
 				return;
 			}
@@ -1449,6 +1484,11 @@ void NetLobby::HandleServerMessage(std::string_view datagram, const sockaddr_in&
 			s_HostSecret = reply.Secret;
 			s_HostedCode = reply.Code;
 			s_Acknowledged = reply.Revision;
+			for (auto& guest: s_Guests) {
+				if (guest.pendingRevision <= s_Acknowledged) {
+					guest.pendingRevision = 0;
+				}
+			}
 			s_Released.erase(s_Released.begin(), s_Released.begin() + std::min<size_t>(s_Released.size(), 3));
 			if (!s_Released.empty()) {
 				s_FirstRevision = s_HostRevision + 1;
@@ -1662,6 +1702,10 @@ void NetLobby::Update() {
 			const auto lines = SplitLines(std::string(datagram));
 			if (lines.size() < 3 || lines[1] != std::to_string(s_JoinNonce)) {
 				continue;
+			}
+			if (lines[2] == "expired") {
+				LeaveBecause("Your join request expired. Try joining again.");
+				return;
 			}
 			if (lines[2] == "full" || lines[2] == "version") {
 				LeaveBecause(lines[2] == "full" ? s_PeerName + "'s game is full." : "This host uses a different multiplayer version.");

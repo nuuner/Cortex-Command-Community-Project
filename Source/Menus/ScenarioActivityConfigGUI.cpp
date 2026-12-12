@@ -120,6 +120,7 @@ bool ScenarioActivityConfigGUI::CanBeHosted(const Activity& activity) {
 }
 
 void ScenarioActivityConfigGUI::SetEnabled(bool enable, const Activity* selectedActivity, const Scene* selectedScene, const std::vector<Scene*>& scenes) {
+	m_ConfirmReach = -2;
 	m_CompatibleScenes = scenes;
 	m_CanHost = enable && selectedActivity && CanBeHosted(*selectedActivity);
 	m_SetupApplied = false;
@@ -619,7 +620,13 @@ bool ScenarioActivityConfigGUI::UpdateAsHost(std::string& status, bool& canStart
 	RefreshLANIcons();
 	NetLobby::SetHostedSetup(GetLANGameSetup(false));
 	status = GetLANGameStatus(canStart);
-	if (m_ConfirmKick) {
+	if (m_ReachTimer.IsPastRealMS(5000) || m_ReachRevision != roster.revision || NetLobby::IsStarting()) {
+		m_ConfirmReach = -2;
+	}
+	if (m_ConfirmReach >= -1) {
+		const auto& mode = m_MultiplayerComboBox->GetListPanel()->GetItem(m_ConfirmReach + 1)->m_Name;
+		status = std::format("Disconnect all guests? Select {} again to confirm.", mode);
+	} else if (m_ConfirmKick) {
 		for (int slot = 1; slot < 4; ++slot) {
 			const auto& player = roster.GetPlayer(slot);
 			if (player.session == m_ConfirmKick) {
@@ -644,10 +651,9 @@ bool ScenarioActivityConfigGUI::UpdateAsHost(std::string& status, bool& canStart
 	// How the game before this one ended is what there is to say first, to the players who come back from it, then what there is to say about the lobby server.
 	const std::string& lastGameEnding = NetLobby::WasCancelled() ? NetLobby::GetError() : NetLockstep::GetLastGameEnding();
 	const std::string& code = NetLobby::GetHostedCode();
-	if (!lastGameEnding.empty()) {
-		m_TitleLabel->SetText(lastGameEnding.substr(0, 60));
-	} else if (!NetLobby::GetServerStatus().empty()) {
-		m_TitleLabel->SetText(NetLobby::GetServerStatus());
+	if (!lastGameEnding.empty() || !NetLobby::GetServerStatus().empty()) {
+		const auto& message = lastGameEnding.empty() ? NetLobby::GetServerStatus() : lastGameEnding;
+		m_TitleLabel->SetText(code.empty() ? message.substr(0, 60) : "Code: " + code + "   " + message.substr(0, 44));
 	} else if (NetLobby::IsOnline()) {
 		m_TitleLabel->SetText(std::string("ONLINE GAME") + (NetLobby::IsRelayed() ? " (relayed)" : "") + (code.empty() ? "" : "   Code: " + code));
 	} else {
@@ -729,7 +735,9 @@ bool ScenarioActivityConfigGUI::UpdateAsJoiner(int mouseX, int mouseY) {
 	m_LANWasReady = NetLobby::IsReady();
 
 	const std::string& lastGameEnding = NetLobby::WasCancelled() ? NetLobby::GetError() : NetLockstep::GetLastGameEnding();
-	m_TitleLabel->SetText((!lastGameEnding.empty() ? lastGameEnding : m_SelectedActivity->GetPresetName() + " on " + m_SelectedScene->GetPresetName()).substr(0, 60));
+	const auto& code = NetLobby::GetHostedCode();
+	const auto title = !lastGameEnding.empty() ? lastGameEnding : m_SelectedActivity->GetPresetName() + " on " + m_SelectedScene->GetPresetName();
+	m_TitleLabel->SetText((code.empty() ? "" : "Code: " + code + "   ") + title.substr(0, 60));
 	m_StartErrorLabel->SetText(status);
 	m_StartErrorLabel->SetVisible(true);
 	m_StartGameButton->SetVisible(canBeReady);
@@ -989,6 +997,7 @@ bool ScenarioActivityConfigGUI::HandleInputEvents() {
 	GUIEvent guiEvent;
 	while (m_GUIControlManager->GetEvent(&guiEvent)) {
 		if (guiEvent.GetType() == GUIEvent::Command) {
+			m_ConfirmReach = -2;
 			for (int slot = 1; slot < 4; ++slot) {
 				if (guiEvent.GetControl() == m_KickButtons[slot] && NetLobby::IsHosting() && !NetLobby::IsStarting()) {
 					const auto session = NetLobby::GetRoster().GetPlayer(slot).session;
@@ -1038,8 +1047,20 @@ bool ScenarioActivityConfigGUI::HandleInputEvents() {
 		} else if (guiEvent.GetType() == GUIEvent::Notification) {
 			if (guiEvent.GetControl() == m_MultiplayerComboBox && guiEvent.GetMsg() == GUIComboBox::Closed) {
 				// Picking what is already hosted changes nothing.
-				int pickedReach = GetPickedReach();
-				if (pickedReach != (NetLobby::IsHosting() ? static_cast<int>(NetLobby::GetHostedReach()) : -1)) {
+				const int pickedReach = GetPickedReach();
+				const int currentReach = NetLobby::IsHosting() ? static_cast<int>(NetLobby::GetHostedReach()) : -1;
+				const auto& roster = NetLobby::GetRoster();
+				if (pickedReach != currentReach && NetLobby::IsHosting() && roster.occupied != 1 &&
+				    (m_ConfirmReach != pickedReach || m_ReachRevision != roster.revision || m_ReachTimer.IsPastRealMS(5000))) {
+					m_ConfirmKick = 0;
+					m_ConfirmReach = pickedReach;
+					m_ReachRevision = roster.revision;
+					m_ReachTimer.Reset();
+					m_MultiplayerComboBox->SetSelectedIndex(currentReach + 1);
+					continue;
+				}
+				m_ConfirmReach = -2;
+				if (pickedReach != currentReach) {
 					if (NetLobby::IsHosting()) {
 						NetLobby::Leave();
 						for (int slot = 1; slot < 4; ++slot) {

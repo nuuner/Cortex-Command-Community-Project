@@ -16,6 +16,12 @@ expires. Guests behind one public IP have separate sessions. A host can mix dire
 The relay checks the sending side's key and forwards with the receiving side's key. Closing one link
 leaves the others intact. This routing check does not encrypt traffic.
 
+The host waits for a revisioned acknowledgement before accepting a new guest's hello. A delayed notice
+can name an offer that expired during a capacity change. The service replies with `expired` for the
+specific token and revision. P1 can then release that pending seat and refresh the listing.
+During a match `unhost` keeps the code and routes for a rematch. On a host exit `disband` releases
+all sessions from the original host socket and removes the listing in one operation.
+
 ### Manual release order
 
 1. Build the client and service from the same revision. From the repository root, run the checks below.

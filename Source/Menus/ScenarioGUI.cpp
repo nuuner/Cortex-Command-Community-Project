@@ -1,4 +1,5 @@
 #include "ScenarioGUI.h"
+#include "NetRoster.h"
 
 #include "WindowMan.h"
 #include "FrameMan.h"
@@ -417,6 +418,19 @@ void ScenarioGUI::CalculateLinesToSitePoint() {
 	}
 }
 
+bool ScenarioGUI::ConfirmExit(ExitAction action) {
+	const auto& roster = NetLobby::GetRoster();
+	if (!NetLobby::IsHosting() || roster.occupied == 1 ||
+	    (m_ConfirmExit == action && m_ExitRevision == roster.revision && !m_ExitTimer.IsPastRealMS(5000))) {
+		m_ConfirmExit = ExitAction::None;
+		return true;
+	}
+	m_ConfirmExit = action;
+	m_ExitRevision = roster.revision;
+	m_ExitTimer.Reset();
+	return false;
+}
+
 ScenarioGUI::ScenarioMenuUpdateResult ScenarioGUI::Update() {
 	m_UpdateResult = ScenarioMenuUpdateResult::NoEvent;
 
@@ -427,7 +441,7 @@ ScenarioGUI::ScenarioMenuUpdateResult ScenarioGUI::Update() {
 		g_GUISound.BackButtonPressSound()->Play();
 		if (m_ActivityConfigBox->IsEnabled()) {
 			m_ActivityConfigBox->SetEnabled(false);
-		} else {
+		} else if (ConfirmExit(ExitAction::Main)) {
 			return ScenarioMenuUpdateResult::BackToMain;
 		}
 	}
@@ -457,9 +471,18 @@ ScenarioGUI::ScenarioMenuUpdateResult ScenarioGUI::Update() {
 			NetLobby::SetPicking(true);
 			NetLobby::Update();
 		}
+		if (!NetLobby::IsHosting() || m_ExitTimer.IsPastRealMS(5000) || m_ExitRevision != NetLobby::GetRoster().revision) {
+			m_ConfirmExit = ExitAction::None;
+		}
+		m_DisbandLobbyButton->SetText(m_ConfirmExit == ExitAction::Disband ? "Confirm" : "Disband Lobby");
 		m_DisbandLobbyButton->SetVisible(NetLobby::IsHosting());
 		m_HostedGameLabel->SetVisible(NetLobby::IsHosting());
-		m_HostedGameLabel->SetText(NetLobby::GetError().empty() ? NetLobby::GetHostingText() : NetLobby::GetError());
+		if (m_ConfirmExit != ExitAction::None) {
+			const auto action = m_ConfirmExit == ExitAction::Main ? "Back or Esc again" : m_ConfirmExit == ExitAction::Resume ? "Resume again" : "Confirm";
+			m_HostedGameLabel->SetText(std::format("Disconnect all guests? Press {} to disband.", action));
+		} else {
+			m_HostedGameLabel->SetText(NetLobby::GetHostingText());
+		}
 		UpdateHoveredSitePointLabel(mousePosX, mousePosY);
 		HandleInputEvents(mousePosX, mousePosY);
 
@@ -479,6 +502,7 @@ ScenarioGUI::ScenarioMenuUpdateResult ScenarioGUI::Update() {
 			m_GUIControlManager->GetManager()->SetFocus((m_BlinkTimer.AlternateReal(500)) ? m_ResumeButton : nullptr);
 		}
 	} else {
+		m_ConfirmExit = ExitAction::None;
 		m_RootBox->SetVisible(false);
 		m_ActivityConfigBoxRootBox->SetVisible(true);
 
@@ -527,13 +551,19 @@ void ScenarioGUI::HandleInputEvents(int mouseX, int mouseY) {
 		if (guiEvent.GetType() == GUIEvent::Command) {
 			if (guiEvent.GetControl() == m_BackToMainButton) {
 				g_GUISound.BackButtonPressSound()->Play();
-				m_UpdateResult = ScenarioMenuUpdateResult::BackToMain;
+				if (ConfirmExit(ExitAction::Main)) {
+					m_UpdateResult = ScenarioMenuUpdateResult::BackToMain;
+				}
 			} else if (guiEvent.GetControl() == m_ResumeButton) {
 				g_GUISound.BackButtonPressSound()->Play();
-				m_UpdateResult = ScenarioMenuUpdateResult::ActivityResumed;
+				if (ConfirmExit(ExitAction::Resume)) {
+					m_UpdateResult = ScenarioMenuUpdateResult::ActivityResumed;
+				}
 			} else if (guiEvent.GetControl() == m_DisbandLobbyButton) {
 				g_GUISound.BackButtonPressSound()->Play();
-				NetLobby::Leave();
+				if (ConfirmExit(ExitAction::Disband)) {
+					NetLobby::Leave();
+				}
 			} else if (guiEvent.GetControl() == m_SceneBoxCloseButton) {
 				g_GUISound.ButtonPressSound()->Play();
 				SetSelectedScene(nullptr);

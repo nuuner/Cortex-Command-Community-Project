@@ -38,6 +38,10 @@ There is no Intel Mac build.
 
 The list shows the largest group that can fit. A particular setup can still need changes. Humans cannot join a CPU team. The host can move optional CPUs. Locked CPU teams stay in place. To change the scene or activity, press Esc in the host lobby and pick again on the planet. Choose an activity that fits everyone or use Disband Lobby.
 
+If guests are connected, click **Confirm** to disband. To change the Multiplayer setting, select the new mode twice within five seconds. Returning to the main menu or resuming a local game also needs a second press. Waiting five seconds cancels the prompt. After a match ends or a launch is cancelled, the private invite code remains in the lobby title and on the planet screen.
+
+If a join request expires while the host changes activities, try joining the same code again. The host can keep the players already connected.
+
 For mod authors, the same rules apply to all menu-visible activity presets and compatible scenes.
 
 - Hosting requires `MaxPlayerSupport >= 2` and `HumansCanSpectate = 0`. Capacity is at most four, the default for `MaxPlayerSupport`.

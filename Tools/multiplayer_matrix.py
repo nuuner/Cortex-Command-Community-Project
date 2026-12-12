@@ -36,6 +36,7 @@ def cases() -> list[list[str]]:
     baseline = ["--real-time", "--latency", "50", "--jitter", "10", "--loss", "3", "--updates", "1500"]
     pairs = [["--players", "2", *baseline] for _ in range(3)]
     return quick_cases() + pairs + [
+        skirmish(2) + ["--two-cpus", "--force-resync", "302", "--updates", "600"],
         skirmish(4) + baseline,
         skirmish(3) + ["--real-time", "--jitter", "10", "--spike", "400", "80", "1", "--updates", "1200"],
         skirmish(3) + ["--real-time", "--host-slow", "20", "--updates", "600"],

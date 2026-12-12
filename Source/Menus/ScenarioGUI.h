@@ -83,6 +83,12 @@ namespace RTE {
 		GUICollectionBox* m_DraggedBox; //!< Currently dragged GUI box.
 		Vector m_PrevMousePos; //!< Previous position of the mouse to calculate dragging.
 
+		enum class ExitAction { None, Disband, Main, Resume };
+		ExitAction m_ConfirmExit = ExitAction::None;
+		uint64_t m_ExitRevision = 0;
+		Timer m_ExitTimer;
+		bool ConfirmExit(ExitAction action);
+
 		Timer m_BlinkTimer; //!< Timer for blinking the resume and config start buttons.
 		Timer m_ScenePreviewAnimTimer; //!< Timer for animating the Scene preview image.
 

@@ -33,6 +33,7 @@ pub enum Request {
         update: AdmissionUpdate,
     },
     Unhost {
+        disband: bool,
         secret: String,
         revision: u64,
     },
@@ -71,6 +72,11 @@ pub struct GameLine {
 
 pub enum Reply {
     YouAre(SocketAddrV4),
+    Expired {
+        secret: String,
+        token: String,
+        revision: u64,
+    },
     Hosted {
         code: String,
         secret: String,
@@ -104,6 +110,11 @@ impl Reply {
         let bit = |b: &bool| if *b { "1" } else { "0" };
         let text = match self {
             Reply::YouAre(a) => format!("CCO2 youare\n{a}"),
+            Reply::Expired {
+                secret,
+                token,
+                revision,
+            } => format!("CCO2 expired\n{secret}\n{token}\n{revision}"),
             Reply::Hosted {
                 code,
                 secret,
@@ -419,7 +430,8 @@ pub fn parse(datagram: &[u8]) -> Option<Request> {
                 },
             })
         }
-        ["unhost", secret, rev] => Some(Request::Unhost {
+        [verb @ ("unhost" | "disband"), secret, rev] => Some(Request::Unhost {
+            disband: *verb == "disband",
             secret: hex16(secret)?,
             revision: revision(rev)?,
         }),
@@ -608,6 +620,7 @@ mod tests {
         }
         match parse(format!("CCO2 unhost\n{SECRET}\n1").as_bytes()) {
             Some(Request::Unhost {
+                disband: false,
                 secret,
                 revision: 1,
             }) => assert_eq!(secret, SECRET),

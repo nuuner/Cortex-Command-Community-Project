@@ -959,8 +959,8 @@ static bool CheckLinks() {
 	const auto b = wire(2, 22, 1, 0, 1, "b");
 	const auto stale = wire(1, 10, 2, 0, 1, "late");
 	expect("half", links.Accept(1, a0) && !links.Take());
-	expect("other", links.Accept(2, b) && links.Take()->slot == 2);
-	expect("complete", links.Accept(1, a1) && links.Take()->payload == original);
+	expect("other", links.Accept(2, b) && links.Take().value_or(NetLinks::Packet{}).slot == 2);
+	expect("complete", links.Accept(1, a1) && links.Take().value_or(NetLinks::Packet{}).payload == original);
 	expect("old session", !links.Accept(1, stale));
 	expect("duplicate", !links.Accept(1, a1) && !links.Accept(2, b) && !links.Take());
 	expect("later sequence", links.Accept(1, wire(1, 11, 3, 0, 1, "third")) && !links.Take());
@@ -1383,6 +1383,8 @@ bool SecurityCheck::CheckLobbyServerMessages() {
 
 	Reply hosted = Parse("CCO2 hosted\nK7M2QX\n" + token + "\n18446744073709551615");
 	expect("online admission: exact revision", hosted.Revision == UINT64_MAX);
+	Reply expired = Parse("CCO2 expired\n" + key + "\n" + token + "\n42");
+	expect("online admission: expired offer", expired.What == Kind::Expired && expired.Secret == key && expired.Token == token && expired.Revision == 42);
 	expect("online admission: mismatched version", Parse("CCO2 mismatch\nK7M2QX").What == Kind::Mismatch);
 	expect("lobby-server-messages: hosted", hosted.What == Kind::Hosted && hosted.Code == "K7M2QX" && hosted.Secret == token);
 	Reply peer = Parse(peerStart + "8.8.4.4:5000\n192.168.1.5:5000\nBlob\x07" "ert");
@@ -1403,6 +1405,10 @@ bool SecurityCheck::CheckLobbyServerMessages() {
 		peerStart + "8.8.4.4:+5" + lanLine,
 		peerStart + "8.8.4.4:5\n0.0.0.0:5\nx",
 		"CCO1 full\nK7M2QX",
+		"CCO2 expired\n" + key + "\n" + token + "\n0",
+		"CCO2 expired\n" + key + "\n" + token + "\n18446744073709551616",
+		"CCO2 expired\n" + key + "\nwrong\n42",
+		"CCO2 expired\nwrong\n" + token + "\n42",
 		"CCO2 hosted\nK7M2QX\n" + token,
 		"CCO2 hosted\nK7M2QX\n" + token + "\n18446744073709551616",
 		"CCO2 hosted\nK7M2Q0\n" + token + "\n1",

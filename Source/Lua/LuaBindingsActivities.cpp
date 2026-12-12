@@ -1,6 +1,7 @@
 // Make sure that binding definition files are always set to NOT use pre-compiled headers and conformance mode (/permissive) otherwise everything will be on fire!
 
 #include "LuaBindingRegisterDefinitions.h"
+#include "NetLockstep.h"
 
 using namespace RTE;
 
@@ -162,6 +163,7 @@ LuaBindingRegisterFunctionDefinitionForType(ActivityLuaBindings, GameActivity) {
 	    .addFunction("GetTeamTech", &GameActivity::GetTeamTech)
 	    .addFunction("SetTeamTech", &GameActivity::SetTeamTech)
 	    .addFunction("GetCrabToHumanSpawnRatio", &GameActivity::GetCrabToHumanSpawnRatio)
+	    .addFunction("IsLockstepGame", +[](const GameActivity&) { return NetLockstep::IsActive(); })
 	    .addFunction("TeamIsCPU", &GameActivity::TeamIsCPU)
 	    .addFunction("GetStartingGold", &GameActivity::GetStartingGold)
 	    .addFunction("GetFogOfWarEnabled", &GameActivity::GetFogOfWarEnabled)

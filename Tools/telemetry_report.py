@@ -155,21 +155,11 @@ def object_notes(text):
     return notes
 
 
-def comparison_log(text, guest=None):
-    """Keep only P1's mismatches with this guest. Older pair logs have no slot tags."""
-    rows = []
-    include = True
-    for line in text.splitlines():
-        if guest and (tag := re.match(r"Lockstep mismatch: P([2-4]) ", line)):
-            include = int(tag[1]) == guest
-        elif not line.startswith(("Lockstep: DESYNC!", "Lockstep checkpoint ", "Lockstep dump ", "Lockstep actor:")):
-            include = True
-        if include:
-            rows.append(line)
+def comparison_log(text):
     # compare finds each game by its header, which only piece 1 carries.
-    if not any(line.startswith("=== Lockstep:") for line in rows):
-        rows.insert(0, "=== Lockstep: (the first piece is missing)")
-    return "\n".join(rows)
+    if not any(line.startswith("=== Lockstep:") for line in text.splitlines()):
+        return "=== Lockstep: (the first piece is missing)\n" + text
+    return text
 
 
 def report_desyncs(lines, out_dir=None):
@@ -213,12 +203,12 @@ def report_desyncs(lines, out_dir=None):
             out.append(f"P{base} vs P{other}")
             a, b = agreed[base], agreed[other]
             out += ["differs: %s: %s / %s" % (k, a.get(k, "-"), b.get(k, "-")) for k in sorted(a.keys() | b.keys()) if a.get(k) != b.get(k)]
-            left = comparison_log(ps[base]["text"], other if base == 1 else None)
-            verdict = compare(left, comparison_log(ps[other]["text"]))
+            verdict = compare(comparison_log(ps[base]["text"]), comparison_log(ps[other]["text"]),
+                              guest=other if base == 1 else None)
             if base != 1:
                 # The two-log comparison uses host and joiner as column labels.
-                labels = {"host": f"P{base}", "joiner": f"P{other}"}
-                verdict = [re.sub(r"\b(?:the )?(host|joiner)\b", lambda m: labels[m[1]], row) for row in verdict]
+                labels = {"host": f"P{base}", "joiner": f"P{other}", "Host": f"P{base}", "Guest": f"P{other}"}
+                verdict = [re.sub(r"\b(?:the )?(host|joiner|Host|Guest)\b", lambda m: labels[m[1]], row) for row in verdict]
             out += verdict
         out += ["  player %d: %s" % (p, note) for p in available for note in object_notes(ps[p]["text"])]
     return "\n".join(out) if out else "No desync evidence."
