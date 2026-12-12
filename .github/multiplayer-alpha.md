@@ -6,7 +6,7 @@ In games for **two to four people**, each player sends input to everyone else in
 
 **All players need Alpha 24** (simulation version 23). Online play requires a CCO3 lobby server. Older clients and servers are incompatible. LAN works offline.
 
-In three Linux Duel runs with 50 ms one-way latency, up to 10 ms jitter and 3% loss, both players averaged **5 updates** of input delay, down from about 9 in Alpha 23. Both spent less time waiting. In a four-player Skirmish Defense run, delay also fell but players spent more time waiting for missing inputs. These are local simulations of network conditions.
+In three Linux Duel runs with 50 ms one-way latency, up to 10 ms jitter and 3% loss, both players averaged **5 updates** of input delay, down from about 9 in Alpha 23. Both spent less time waiting. Across three four-player Skirmish Defense runs, median delay fell from 9.84 to 6.16 updates and median waiting time per player fell from 1.0–1.1% to 0.2–0.3%. These are local simulations of network conditions.
 
 Linux tests covered two-player Duel, 1v2 and 2v2 Brain vs Brain, four-team Skirmish Defense and four-player Wave Defense against the CPU. Tests also covered chat, guest departures, pause ownership and rematches. Other eligible activities and mods may have scripts that fall out of sync or mishandle departures.
 
