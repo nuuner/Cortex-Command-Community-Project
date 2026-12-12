@@ -686,7 +686,7 @@ def start_delay_proxy(server_address, delay, stop, drop_once=None, race=None, re
                                 addr = b"127.0.0.1:%d" % pending.getsockname()[1]
                                 peer = b"\n".join((b"CCO3 peer", b"host", code, stale, b"e" * 16, addr, addr, b"x"))
                                 heapq.heappush(due, (time.monotonic() + 0.1, next(order), front, peer, key.data))
-                                heapq.heappush(due, (time.monotonic() + 0.2, next(order), pending, b"L hello\n22\n987\n" + stale, key.data))
+                                heapq.heappush(due, (time.monotonic() + 0.2, next(order), pending, b"L hello\n23\n987\n" + stale, key.data))
                             if frozen and int(rev) == frozen:
                                 race.add("dropped frozen")
                                 continue
