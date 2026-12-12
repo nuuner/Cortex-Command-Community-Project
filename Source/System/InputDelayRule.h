@@ -1,5 +1,7 @@
 #pragma once
 
+#include "NetRules.h"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -17,6 +19,9 @@ namespace RTE {
 		static constexpr long long c_ShrinkHoldUpdates = 30; //!< How many simulation updates the wanted delay has to stay lower for before the delay starts coming down.
 		static constexpr long long c_ShrinkStepUpdates = 4; //!< How many simulation updates there are at least between the steps the delay comes down in.
 		static constexpr long long c_NoShrinkAfterGrowthUpdates = 90; //!< How many simulation updates after growing the delay doesn't come down, so that it doesn't go up and down.
+
+		/// Worst active direction. GetWantedDelay converts the RTT to one-way transit.
+		static double MeshRTT(const std::array<std::array<double, 4>, 4>& rtt, Mask active);
 
 		/// Half the slowest active guest RTT to reach the host and half to reach every guest, including the origin.
 		static double PathMS(const std::array<double, 4>& rtt, uint8_t active);

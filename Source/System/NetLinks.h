@@ -56,7 +56,7 @@ namespace RTE {
 		bool AwaitingRelease() const;
 		uint64_t Heartbeats() const;
 		Clock::time_point LastHeard(int slot) const;
-		/// First send to cumulative acknowledgement of the newest input message.
+		/// Recent round-trip time of the selected path. Zero until measured.
 		double RTTMS(int slot) const;
 		/// Start counting at the handoff from the lobby. Scope changes during recovery keep the counters.
 		void ResetTraffic();
@@ -64,6 +64,11 @@ namespace RTE {
 		uint64_t DatagramsSent() const;
 		uint64_t BytesSent() const;
 		size_t MaxWireBytes() const;
+		struct Traffic {
+			uint64_t datagrams = 0;
+			uint64_t bytes = 0;
+		};
+		Traffic SentVia(int slot, Route path) const;
 
 		/// False for an invalid message or full send window. Pump sends queued traffic and retries gaps.
 		bool Send(int slot, std::string_view payload) { return Send(slot, payload, Channel::Input); }

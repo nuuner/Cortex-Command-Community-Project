@@ -23,13 +23,17 @@ namespace {
 	constexpr std::string_view c_Magic = "CCL2";
 	constexpr std::string_view c_Forward = "CCF1";
 	constexpr std::string_view c_Probe = "CCP1";
-	constexpr std::chrono::milliseconds c_Retry(20);
+	constexpr double c_UploadPerSecond = 256 * 1024;
+	constexpr double c_Burst = 48 * 1024;
+	constexpr size_t c_InteractiveReserve = 4 * c_MaxDatagramSize;
 	constexpr std::chrono::milliseconds c_Heartbeat(500);
 
 	struct Outgoing {
 		uint32_t sequence;
 		std::string payload;
 		Clock::time_point firstSent{};
+		std::optional<Route> lastPath{};
+		bool measurable = false; //!< Cleared on retransmission or duplication.
 		Clock::time_point sent{};
 		uint8_t nextPiece = 0; //!< Resume here if the local send queue fills during a burst.
 	};
@@ -48,12 +52,12 @@ namespace {
 		uint32_t contiguous = 0; //!< Fully received through here, even if not yet taken.
 		uint32_t taken = 0; //!< The receive window advances only when the application drains it.
 		std::optional<Route> oweAck;
-		double rttMS = 0;
 		Clock::time_point nextRecoveryRetry{};
 	};
 
 	struct Peer {
 		NetRoutes routes;
+		int slot = 0;
 		uint64_t session = 0;
 		uint64_t match = 0;
 		uint32_t epoch = 0;
@@ -83,12 +87,12 @@ namespace {
 	}
 
 	// Probes share the scoped prefix and carry a nonce in place of sequence and ack.
-	std::string Probe(int from, int to, const Peer& peer, uint64_t nonce, bool echo) {
+	std::string Probe(int from, int to, const Peer& peer, uint64_t nonce, bool echo, bool timed = false) {
 		std::string wire(c_Probe);
 		Append<uint8_t>(wire, from);
 		Append<uint8_t>(wire, to);
 		Append<uint8_t>(wire, 0);
-		Append<uint8_t>(wire, echo);
+		Append<uint8_t>(wire, (timed ? 2 : 0) | echo);
 		Append<uint8_t>(wire, 0);
 		Append(wire, peer.session);
 		Append(wire, peer.match);
@@ -125,6 +129,9 @@ struct NetLinks::State {
 	Sender sender;
 	std::array<std::optional<Peer>, 4> peers;
 	size_t next = 0;
+	std::array<std::array<Traffic, 3>, 4> traffic{};
+	double credit = c_Burst;
+	Clock::time_point refilled = Clock::now();
 	uint64_t datagramsSent = 0;
 	uint64_t bytesSent = 0;
 	size_t maxWireBytes = 0;
@@ -140,11 +147,18 @@ struct NetLinks::State {
 		return slot >= 0 && slot < 4 && peers[slot] ? &*peers[slot] : nullptr;
 	}
 
-	bool Write(Peer& peer, const sockaddr_in& endpoint, std::string_view wire) {
-		if (wire.size() > c_MaxDatagramSize || !(sender ? sender(socket, endpoint, wire) : SendNow(socket, endpoint, wire))) {
+	// All paths, including forwarded packets and probes, share this socket's upload budget.
+	bool Write(Peer& peer, Route path, const sockaddr_in& endpoint, std::string_view wire, bool bulk = false) {
+		const auto now = Clock::now();
+		credit = std::min(c_Burst, credit + c_UploadPerSecond * std::chrono::duration<double>(now - std::exchange(refilled, now)).count());
+		if (wire.size() > c_MaxDatagramSize || credit < wire.size() + (bulk ? c_InteractiveReserve : 0) ||
+		    !(sender ? sender(socket, endpoint, wire) : SendNow(socket, endpoint, wire))) {
 			return false;
 		}
-		const auto now = Clock::now();
+		credit -= wire.size();
+		auto& sent = traffic[peer.slot][static_cast<size_t>(path)];
+		++sent.datagrams;
+		sent.bytes += wire.size();
 		longestSilence = std::max(longestSilence, now - std::exchange(peer.sent, now));
 		++datagramsSent;
 		bytesSent += wire.size();
@@ -152,20 +166,23 @@ struct NetLinks::State {
 		return true;
 	}
 
-	bool SendVia(Peer& peer, Route path, const std::string& wire) {
+	bool SendVia(Peer& peer, Route path, const std::string& wire, bool bulk = false) {
 		if (path == Route::Direct) {
 			const auto* endpoint = peer.routes.Direct();
-			return endpoint && Write(peer, *endpoint, wire);
+			return endpoint && Write(peer, path, *endpoint, wire, bulk);
 		}
 		if (path == Route::Relay) {
-			return !peer.routes.relayHeader.empty() && Write(peer, peer.routes.relay, peer.routes.relayHeader + wire);
+			return !peer.routes.relayHeader.empty() && Write(peer, path, peer.routes.relay, peer.routes.relayHeader + wire, bulk);
 		}
 		Peer* host = Find(0);
 		if (!peer.routes.viaHost || !host || peer.match != host->match || peer.epoch != host->epoch) {
 			return false;
 		}
 		auto leg = host->routes.Preferred();
-		return leg && *leg != Route::Host && SendVia(*host, *leg, Forward(*host, wire));
+		if (leg == Route::Direct) {
+			return Write(peer, path, *host->routes.Direct(), Forward(*host, wire));
+		}
+		return leg == Route::Relay && Write(peer, path, host->routes.relay, host->routes.relayHeader + Forward(*host, wire));
 	}
 
 	// Sequence zero carries just a cumulative acknowledgement, also used as an idle heartbeat.
@@ -174,6 +191,20 @@ struct NetLinks::State {
 		const std::string_view payload = message ? std::string_view(message->payload) : std::string_view{};
 		Peer& peer = *peers[slot];
 		Stream& stream = peer.streams[channel];
+		const bool retry = message && sequence <= stream.sent;
+		const bool bulk = channel == static_cast<uint8_t>(Channel::Recovery);
+		const auto now = Clock::now();
+		auto path = !message && stream.oweAck ? stream.oweAck : peer.routes.Preferred();
+		std::optional<Route> overlap;
+		if (message && !bulk) {
+			if (retry && path == message->lastPath) {
+				if (auto alternate = peer.routes.Backup(now, true)) {
+					path = alternate;
+				}
+			} else if (!retry) {
+				overlap = peer.routes.Backup(now, false);
+			}
+		}
 		const uint8_t count = static_cast<uint8_t>((payload.size() + c_LinkPieceBytes - 1) / c_LinkPieceBytes);
 		uint8_t index = message ? message->nextPiece : 0;
 		do {
@@ -191,9 +222,9 @@ struct NetLinks::State {
 			Append(wire, stream.contiguous);
 			// A loss should usually cost one update, not a round trip waiting for
 			// the previous ack. Never displace fresh input or repeat partial records.
+			size_t copies = 0;
 			if (channel == static_cast<uint8_t>(Channel::Input) && count == 1 && sequence > stream.sent) {
 				const size_t offset = sequence - stream.outgoing.front().sequence;
-				size_t copies = 0;
 				size_t size = sizeof(uint16_t) + payload.size();
 				while (copies < c_Copies && copies < offset) {
 					size += sizeof(uint16_t) + stream.outgoing[offset - copies - 1].payload.size();
@@ -215,19 +246,29 @@ struct NetLinks::State {
 			if (wire.size() == c_LinkHeaderBytes) {
 				wire += payload.substr(index * c_LinkPieceBytes, c_LinkPieceBytes);
 			}
-			const auto path = !message && stream.oweAck ? stream.oweAck : peer.routes.Preferred();
-			if (!path || !SendVia(peer, *path, wire)) {
+			if (!path || !SendVia(peer, *path, wire, bulk)) {
 				if (message) {
 					message->nextPiece = index;
 				}
 				return false;
+			}
+			if (overlap) {
+				SendVia(peer, *overlap, wire);
+			}
+			if (message) {
+				// Neither a redundant history copy nor a retry has an unambiguous send time.
+				message->lastPath = path;
+				message->measurable = !retry && !overlap && count == 1;
+				for (size_t i = 1; i <= copies; ++i) {
+					stream.outgoing[sequence - stream.outgoing.front().sequence - i].measurable = false;
+				}
 			}
 		} while (++index < count);
 		if (message) {
 			message->nextPiece = 0;
 		}
 		// A retransmission may be discarded as a duplicate, including its piggybacked ack.
-		if (!sequence || sequence > stream.sent) {
+		if ((!sequence || sequence > stream.sent) && stream.oweAck == path) {
 			stream.oweAck.reset();
 		}
 		return true;
@@ -257,6 +298,7 @@ bool NetLinks::Bind(int slot, const sockaddr_in& endpoint, uint64_t session, uin
 			m_State->releaseEpoch.reset();
 		}
 		peer.emplace();
+		peer->slot = slot;
 		peer->session = session;
 		peer->match = match;
 		peer->epoch = epoch;
@@ -288,6 +330,7 @@ bool NetLinks::BindPair(int slot, uint64_t session, uint64_t match, uint32_t epo
 		}
 	}
 	Peer& peer = m_State->peers[slot].emplace();
+	peer.slot = slot;
 	peer.session = session;
 	peer.match = match;
 	peer.epoch = epoch;
@@ -316,6 +359,7 @@ bool NetLinks::AddPath(int slot, Route path, const sockaddr_in& endpoint) {
 		return false;
 	}
 	if (!SameEndpoint(peer->routes.relay, endpoint)) {
+		peer->routes.Forget(Route::Relay);
 		peer->routes.relayHeader.clear();
 		peer->routes.relay = endpoint;
 	}
@@ -343,8 +387,12 @@ bool NetLinks::SetRelay(int slot, std::string_view token, std::string_view key) 
 		}
 		routes.relay = routes.direct[0].endpoint;
 		routes.direct[0] = {};
+		routes.Forget(Route::Direct);
 	}
-	routes.relayHeader = std::move(header);
+	if (routes.relayHeader != header) {
+		routes.Forget(Route::Relay);
+		routes.relayHeader = std::move(header);
+	}
 	return true;
 }
 
@@ -408,6 +456,7 @@ void NetLinks::SetScope(uint64_t match, uint32_t epoch) {
 			peer->match = match;
 			peer->epoch = epoch;
 			peer->streams = {};
+			peer->routes.ResetMeasurements();
 			for (auto& candidate: peer->routes.direct) {
 				candidate.nonce = 0;
 				candidate.retry = {};
@@ -437,7 +486,12 @@ NetLinks::Clock::time_point NetLinks::LastHeard(int slot) const {
 	return peer ? peer->heard : Clock::time_point{};
 }
 
+NetLinks::Traffic NetLinks::SentVia(int slot, Route path) const {
+	return m_State->traffic.at(slot).at(static_cast<size_t>(path));
+}
+
 void NetLinks::ResetTraffic() {
+	m_State->traffic = {};
 	m_State->datagramsSent = 0;
 	m_State->bytesSent = 0;
 	m_State->maxWireBytes = 0;
@@ -451,7 +505,7 @@ uint64_t NetLinks::BytesSent() const { return m_State->bytesSent; }
 
 double NetLinks::RTTMS(int slot) const {
 	const Peer* peer = m_State->Find(slot);
-	return peer ? peer->streams[static_cast<size_t>(Channel::Input)].rttMS : 0.0;
+	return peer ? peer->routes.RTTMS() : 0.0;
 }
 
 bool NetLinks::Send(int slot, std::string_view payload, Channel channel) {
@@ -493,7 +547,8 @@ bool NetLinks::Receive(int slot, Route path, std::string_view wire) {
 		}
 	}
 	// Only a single, bounded link datagram is legal inside the envelope.
-	if (wire.size() < c_LinkHeaderBytes || wire.size() > c_LinkHeaderBytes + c_LinkPieceBytes || !wire.starts_with(c_Magic)) {
+	const bool probe = wire.size() == c_LinkHeaderBytes && wire.starts_with(c_Probe);
+	if (wire.size() < c_LinkHeaderBytes || wire.size() > c_LinkHeaderBytes + c_LinkPieceBytes || (!probe && !wire.starts_with(c_Magic))) {
 		return false;
 	}
 	const auto inner = wire;
@@ -506,6 +561,9 @@ bool NetLinks::Receive(int slot, Route path, std::string_view wire) {
 	const auto session = Read<uint64_t>(wire);
 	const auto match = Read<uint64_t>(wire);
 	const auto epoch = Read<uint32_t>(wire);
+	if (probe && (channel || count || (index != 2 && index != 3))) {
+		return false;
+	}
 	if (forwarded) {
 		if (!sender || !target || sender == target || channel != static_cast<uint8_t>(Channel::Input) ||
 		    !session || match != peer->match || epoch != peer->epoch) {
@@ -531,6 +589,15 @@ bool NetLinks::Receive(int slot, Route path, std::string_view wire) {
 	if (sender != slot || target != m_State->local || session != peer->session || channel >= c_Channels ||
 	    (m_State->local && slot && channel != static_cast<uint8_t>(Channel::Input))) {
 		return false;
+	}
+	if (probe) {
+		const auto id = Read<uint64_t>(wire);
+		if (!id || match != peer->match || epoch != peer->epoch) {
+			return false;
+		}
+		// Probes measure the path but never move the game progress or silence deadlines.
+		return index == 3 ? peer->routes.Echo(path, id, Clock::now())
+		                  : m_State->SendVia(*peer, path, Probe(m_State->local, slot, *peer, id, true, true));
 	}
 	const auto sequence = Read<uint32_t>(wire);
 	const auto ack = Read<uint32_t>(wire);
@@ -618,8 +685,10 @@ bool NetLinks::Receive(int slot, Route path, std::string_view wire) {
 		}
 	}
 	while (!stream.outgoing.empty() && stream.outgoing.front().sequence <= ack) {
-		if (stream.outgoing.front().sequence == ack) {
-			stream.rttMS = std::chrono::duration<double, std::milli>(Clock::now() - stream.outgoing.front().firstSent).count();
+		const auto& delivered = stream.outgoing.front();
+		if (delivered.sequence == ack && delivered.measurable && delivered.lastPath == path && channel == static_cast<uint8_t>(Channel::Input)) {
+			const auto now = Clock::now();
+			peer->routes.Sample(path, std::chrono::duration<double, std::milli>(now - delivered.firstSent).count(), false, now);
 		}
 		stream.outgoing.pop_front();
 	}
@@ -672,7 +741,7 @@ bool NetLinks::AcceptFrom(const sockaddr_in& source, std::string_view wire) {
 		if (!candidate) {
 			continue;
 		}
-		if (wire.size() == c_LinkHeaderBytes && wire.starts_with(c_Probe)) {
+		if (wire.size() == c_LinkHeaderBytes && wire.starts_with(c_Probe) && static_cast<uint8_t>(wire[7]) < 2) {
 			auto header = wire.substr(c_Probe.size());
 			if (Read<uint8_t>(header) != slot || Read<uint8_t>(header) != m_State->local || Read<uint8_t>(header)) {
 				continue;
@@ -683,7 +752,18 @@ bool NetLinks::AcceptFrom(const sockaddr_in& source, std::string_view wire) {
 				return false;
 			}
 			const auto nonce = Read<uint64_t>(header);
-			return echo ? candidate->Confirm(nonce) : nonce && m_State->Write(*peer, source, Probe(m_State->local, slot, *peer, nonce, true));
+			if (!echo) {
+				return nonce && m_State->Write(*peer, Route::Direct, source, Probe(m_State->local, slot, *peer, nonce, true));
+			}
+			if (!candidate->Confirm(nonce)) {
+				return false;
+			}
+			// A first-try challenge also measures the direct path during setup.
+			if (candidate->firstChallenge && routes.Direct() == &candidate->endpoint) {
+				const auto now = Clock::now();
+				routes.Sample(Route::Direct, std::chrono::duration<double, std::milli>(now - *candidate->firstChallenge).count(), false, now);
+			}
+			return true;
 		}
 		if (candidate->proven && Receive(slot, Route::Direct, wire)) {
 			return true;
@@ -722,10 +802,23 @@ void NetLinks::Flush() {
 		}
 		for (auto& candidate: peer->routes.direct) {
 			if (candidate.Challenge(now)) {
-				m_State->Write(*peer, candidate.endpoint, Probe(m_State->local, slot, *peer, candidate.nonce, false));
+				m_State->Write(*peer, Route::Direct, candidate.endpoint, Probe(m_State->local, slot, *peer, candidate.nonce, false));
 			}
 		}
-		for (uint8_t channel = 0; channel < c_Channels; ++channel) {
+		for (Route path: {Route::Direct, Route::Host, Route::Relay}) {
+			if (auto id = peer->routes.ProbeDue(path, now)) {
+				m_State->SendVia(*peer, path, Probe(m_State->local, slot, *peer, id, false, true));
+			}
+		}
+		peer->routes.Choose(now, false);
+	}
+	// Drain interactive traffic across every peer before starting any bulk transfer.
+	for (uint8_t channel = 0; channel < c_Channels; ++channel) {
+		for (int slot = 0; slot < 4; ++slot) {
+			Peer* peer = m_State->Find(slot);
+			if (!peer) {
+				continue;
+			}
 			Stream& stream = peer->streams[channel];
 			// Retry just the first gap. Allow fresh traffic a separate bounded burst per stream.
 			if (!stream.outgoing.empty()) {
@@ -735,9 +828,10 @@ void NetLinks::Flush() {
 				// shared uplink. Space retries across gaps too, even when an ACK
 				// exposes another old piece. At 350 ms all three use under 10 KiB/s,
 				// leaving the paced transfer and heartbeats room on a 64 KiB/s link.
-				// Use the last input RTT (zero before any ACK). A cumulative recovery
+				// Use the measured route RTT (zero before any sample). A cumulative recovery
 				// ACK can include the time spent waiting for several earlier losses.
-				const auto retry = recovery ? std::chrono::milliseconds(static_cast<int>(std::clamp(1.5 * RTTMS(slot), 350.0, 1500.0))) : c_Retry;
+				const double delay = 1.5 * RTTMS(slot);
+				const auto retry = std::chrono::milliseconds(static_cast<int>(recovery ? std::clamp(delay, 350.0, 1500.0) : std::clamp(delay, 20.0, 500.0)));
 				if (first.sequence <= stream.sent && now - first.sent >= retry && (!recovery || now >= stream.nextRecoveryRetry)) {
 					if (!m_State->Transmit(slot, channel, &first)) {
 						continue;

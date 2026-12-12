@@ -9,6 +9,18 @@
 
 using namespace RTE;
 
+double InputDelayRule::MeshRTT(const std::array<std::array<double, 4>, 4>& rtt, Mask active) {
+	double slowest = 0;
+	for (size_t from = 0; from < rtt.size(); ++from) {
+		for (size_t to = 0; to < rtt.size(); ++to) {
+			if (from != to && (active & (1 << from)) && (active & (1 << to))) {
+				slowest = std::max(slowest, rtt[from][to]);
+			}
+		}
+	}
+	return slowest;
+}
+
 double InputDelayRule::PathMS(const std::array<double, 4>& rtt, uint8_t active) {
 	double slowest = 0.0;
 	for (size_t slot = 1; slot < rtt.size(); ++slot) {
@@ -85,7 +97,14 @@ bool InputDelayRule::Check() {
 			allPassed = false;
 		}
 	};
+	std::array<std::array<double, 4>, 4> samples{};
+	samples[1][1] = 900;
+	samples[0][1] = 80;
+	samples[1][3] = 60;
+	samples[3][1] = 100;
+	expect("mesh RTT", MeshRTT(samples, 15) == 100 && MeshRTT(samples, 7) == 80, "the worst active direction, counted once");
 	const double frameMS = 1000.0 / 60.0;
+	expect("one way", GetWantedDelay({MeshRTT(samples, 15)}, frameMS, 0, 30) == 4, "four updates for a 100 ms RTT");
 	const long long maxDelay = 30;
 	const std::deque<double> steady(6, 300.0);
 
