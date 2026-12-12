@@ -1452,6 +1452,32 @@ static bool CheckMeshRoutes() {
 	expect("probe timeout", probes.ProbeDue(Route::Direct, start + 250ms) && probes.ProbeDue(Route::Direct, start + 750ms) &&
 	       probes.ProbeDue(Route::Direct, start + 1250ms) && probes.Choose(start + 1250ms, false) == Route::Host);
 
+	// A single path slows down while redundant copies keep advancing the
+	// input ACK, but cannot supply a send time. All new echoes take 600 ms.
+	NetRoutes slowing;
+	slowing.direct[0].proven = true;
+	slowing.Sample(Route::Direct, 50, false, start);
+	slowing.Choose(start, false);
+	std::array<uint64_t, 61> delayed{};
+	bool keptEstimate = true;
+	int slowEchoes = 0;
+	for (size_t step = 0; step < delayed.size(); ++step) {
+		const auto now = start + step * 100ms;
+		slowing.Delivered(Route::Direct);
+		if (step >= 6 && slowing.Echo(Route::Direct, delayed[step - 6], now)) {
+			++slowEchoes;
+		}
+		delayed[step] = slowing.ProbeDue(Route::Direct, now);
+		slowing.Choose(now, false);
+		keptEstimate &= slowing.RTTMS() > 0;
+	}
+	expect("slow echoes measured despite advancing ACKs", slowEchoes >= 2 && keptEstimate && slowing.RTTMS() == 600);
+	// A valid measurement cancels timeout backoff. The next probe should
+	// expire after two measured round trips even if delivery continues.
+	expect("probe after slowdown", slowing.ProbeDue(Route::Direct, start + 8s));
+	slowing.Delivered(Route::Direct);
+	expect("measurement resets probe backoff", !slowing.ProbeDue(Route::Direct, start + 9199ms) && slowing.ProbeDue(Route::Direct, start + 9200ms));
+
 	// Flush more often than the initial timeout while every host echo takes
 	// 600 ms. There are no input acknowledgements to bootstrap this route.
 	NetRoutes slow;

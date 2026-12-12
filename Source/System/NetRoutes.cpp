@@ -128,6 +128,7 @@ void NetRoutes::Sample(Route path, double rttMS, bool lost, Time now) {
 	sample.rtt = rttMS;
 	sample.penalty *= 0.5;
 	sample.losses = 0;
+	sample.expiredProbes = 0;
 	sample.sampled = now;
 	if (m_Choice && path != m_Choice) {
 		const double current = m_Paths[static_cast<size_t>(*m_Choice)].Score();
@@ -203,11 +204,13 @@ double NetRoutes::RTTMS() const {
 }
 
 bool NetRoutes::Measurement::ProbeExpired(Time now) const {
-	// Once a path has no usable RTT, allow slow echoes to establish one.
-	// Keep the fast failure deadline while the current estimate is fresh.
+	// Keep the first two failure checks fast on a measured route. Then
+	// allow slower echoes even if input ACKs still prove delivery.
 	double minimumMS = 500;
-	if (losses && !Fresh(now)) {
-		minimumMS = losses == 1 ? 1000 : 3000;
+	if (expiredProbes >= 2) {
+		minimumMS = 3000;
+	} else if (expiredProbes && !Fresh(now)) {
+		minimumMS = 1000;
 	}
 	return now - sent >= std::chrono::milliseconds(static_cast<int>(std::clamp(2 * rtt, minimumMS, 3000.0)));
 }
@@ -221,6 +224,7 @@ uint64_t NetRoutes::ProbeDue(Route path, Time now) {
 		if (!sample.ProbeExpired(now)) {
 			return 0;
 		}
+		sample.expiredProbes = std::min(sample.expiredProbes + 1, 2);
 		if (!sample.delivered) {
 			Sample(path, 0, true, now);
 		}

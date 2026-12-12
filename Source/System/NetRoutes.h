@@ -52,6 +52,7 @@ namespace RTE {
 			double penalty = 0;
 			int improvements = 0;
 			int losses = 0;
+			int expiredProbes = 0;
 			bool delivered = false;
 			Time sampled{};
 			Time sent{};
