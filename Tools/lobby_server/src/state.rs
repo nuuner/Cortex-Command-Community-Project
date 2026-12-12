@@ -2790,6 +2790,26 @@ mod tests {
             .count()
     }
     #[test]
+    fn stores_each_seat_behind_one_router_under_the_same_match() {
+        let mut s = st();
+        for player in 1..=4 {
+            let from = a(&format!("1.2.3.4:{player}"));
+            for packet in [stats_dgram(), desync_dgram()] {
+                let text = String::from_utf8(packet)
+                    .unwrap()
+                    .replace("player=1", &format!("player={player}"));
+                assert!(s.handle(S, from, text.as_bytes()).is_empty());
+            }
+        }
+        let lines = s.take_stats();
+        assert_eq!(lines.len(), 8);
+        for (i, (from, line)) in lines.iter().enumerate() {
+            assert!(line.contains("match=0123456789abcdef\t"));
+            assert!(line.contains(&format!("player={}\t", from.port())));
+            assert_eq!(line.starts_with("desync\t"), i % 2 == 1);
+        }
+    }
+    #[test]
     fn desync_pieces_are_taken_without_reply() {
         let mut s = st();
         let before = s.budget.0;

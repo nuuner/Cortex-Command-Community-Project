@@ -264,7 +264,7 @@ namespace {
 
 	long long s_StalledUpdateCount = 0; //!< How many simulation updates had to wait for the other machine's input.
 	double s_StalledMS = 0; //!< How long simulation updates have waited for the other machine's input in total, in milliseconds.
-	long long s_SentMessageCount = 0; //!< How many datagrams this machine has sent, counting the pieces of a split message one by one, and those the artificial loss threw away. Only what goes through SendToPeer.
+	long long s_SentMessageCount = 0; //!< How many datagrams this machine has sent, counting the pieces of a split message one by one, and those the artificial loss threw away. For menu matches this comes from NetLinks.
 	long long s_LostMessageCount = 0; //!< How many of those datagrams the artificial loss has thrown away.
 	std::mt19937_64 s_SendRandom{std::random_device{}()}; //!< Which datagrams the artificial loss throws away. Apart from s_LocalRandom, which is the main thread's, since the sender thread sends too. Guarded by s_SendMutex.
 	std::mutex s_SendMutex; //!< Keeps the pieces of a message together, and guards the numbers below, since the sender thread sends too.
@@ -299,7 +299,7 @@ namespace {
 	std::atomic<bool> s_KeepAliveRunning = false; //!< Whether the keep-alive thread is to keep going.
 	std::mt19937_64 s_LocalRandom{std::random_device{}()}; //!< Random numbers for what has nothing to do with the simulation: how long the artificial jitter holds a message, and new seeds for the simulation's random numbers.
 
-	uint64_t s_MatchID = 0; //!< The number that the host picked for the match, which both machines report it to the lobby server by.
+	uint64_t s_MatchID = 0; //!< The number that the host picked for the match, which all players report it to the lobby server by.
 	/// Where the reports about the match go, which a thread looks up so that the game doesn't wait for it, as the lobby does. The thread has a share of its own, so a game that quits first leaves it nothing freed to write to.
 	struct StatsLookup {
 		std::mutex Mutex;
@@ -310,6 +310,7 @@ namespace {
 	/// What the reports to the lobby server about the match go by, besides what the game keeps for itself. All of it is for the whole match so far, so that the last report tells all of it.
 	struct MatchReport {
 		std::shared_ptr<StatsLookup> Lookup; //!< Where the reports go, or nothing when they are off.
+		bool Released = false; //!< A cancelled menu launch never became a match.
 		int Sent = 0; //!< How many reports there have been, which the next one is numbered after.
 		bool LookupIsLogged = false; //!< Whether the log says yet where the server was found, or that it wasn't.
 		bool SendFailureIsLogged = false; //!< Whether the log says yet that a report couldn't be sent.
@@ -542,7 +543,7 @@ namespace {
 			}
 		}
 		// Chat, and the lines that name the other player, aren't for sending.
-		if (!s_Evidence.IsOpen || line.starts_with("Lockstep chat:") || line.starts_with("Lockstep: still ") || line.starts_with("Lockstep: starting a game from the menus with")) {
+		if (!s_Evidence.IsOpen || line.starts_with("Lockstep chat:") || line.starts_with("Lockstep removed:") || line.starts_with("Lockstep: still ") || line.starts_with("Lockstep: starting a game from the menus with")) {
 			return;
 		}
 		s_Evidence.HasDump = s_Evidence.HasDump || line.starts_with("Lockstep dump at update");
@@ -644,7 +645,7 @@ namespace {
 					std::this_thread::sleep_for(c_EvidenceResendDelay);
 				}
 				for (size_t part = 0; part < pieces.size(); ++part) {
-					std::string datagram = std::format("CCO1 desync\nv=1\nmatch={:016x}\nplayer={}\nn={}\npart={}\nparts={}\ndata={}", matchID, player, number, part + 1, pieces.size(), pieces[part]);
+					std::string datagram = std::format("CCO2 desync\nv=1\nmatch={:016x}\nplayer={}\nn={}\npart={}\nparts={}\ndata={}", matchID, player, number, part + 1, pieces.size(), pieces[part]);
 					// One piece at a time for the whole machine, each one at least the interval after the last one actually went.
 					std::lock_guard<std::mutex> lock(pacer->Mutex);
 					std::this_thread::sleep_until(pacer->NextSendAt);
@@ -667,6 +668,7 @@ namespace {
 		s_Evidence.OpenedAt = Clock::now();
 		s_Evidence.HasDump = false;
 		s_Evidence.Text = s_EvidenceHeader + "\n" + s_EvidenceSetup;
+		s_Evidence.Text += std::format("Lockstep participants: {}\n", s_Participants);
 		for (const auto& [loggedAt, line]: s_Evidence.InputLines) {
 			s_Evidence.Text += line + "\n";
 		}
@@ -1605,6 +1607,7 @@ bool NetLockstep::AwaitFrame(Tick inputUpdate, Lines lines) {
 				break;
 			}
 			if (frame->tick == 1 && s_StartedFromMenus) {
+				s_Report.Released = true;
 				s_Log << std::format("Lockstep start: sent nothing for {} ms at most since the lobby handed over the connection.", s_Match->Links().LongestSilence().count()) << std::endl;
 				s_Log << std::format("Lockstep: match {:016x} first update released.", s_MatchID) << std::endl;
 			}
@@ -1640,6 +1643,7 @@ bool NetLockstep::AwaitFrame(Tick inputUpdate, Lines lines) {
 			if (s_InputDelay != s_Match->Delay()) {
 				LogInputDelayChange(s_Match->Delay());
 				s_InputDelay = s_Match->Delay();
+				s_Report.LargestDelay = std::max(s_Report.LargestDelay, s_InputDelay);
 			}
 			s_Group.lastReady = Clock::now();
 			s_RemoteCompleteThrough = s_Match->Next() - 1;
@@ -1694,7 +1698,9 @@ void NetLockstep::BeginSimUpdate() {
 	{
 		// The evidence of a desync is all there once its correction is over and the Actors were dumped for it, or after c_EvidenceCaptureTime in any case.
 		std::unique_lock<std::mutex> lock(s_EvidenceMutex);
-		if (s_Evidence.IsOpen && ((!s_CorrectionIsWanted && s_Evidence.HasDump) || Clock::now() - s_Evidence.OpenedAt >= c_EvidenceCaptureTime)) {
+		// A group may advance between detecting a mismatch and reaching the
+		// shared boundary. RecoverGroup closes that capture after verification.
+		if (s_Evidence.IsOpen && ((!s_Match && !s_CorrectionIsWanted && s_Evidence.HasDump) || Clock::now() - s_Evidence.OpenedAt >= c_EvidenceCaptureTime)) {
 			lock.unlock();
 			CloseEvidenceCapture();
 		}
@@ -2365,6 +2371,27 @@ void NetLockstep::LogInputDelayChange(long long newDelay) {
 	s_DetailLog << std::format("Lockstep delay: update {}, from {} to {} updates, worst ping {:.0f} ms, typical ping {:.0f} ms, margin {:.0f} ms, allowance {}.", s_SimUpdate, s_InputDelay, newDelay, s_PingSamplesMS.empty() ? 0.0 : *std::max_element(s_PingSamplesMS.begin(), s_PingSamplesMS.end()), InputDelayRule::GetTypicalPingMS(s_PingSamplesMS), InputDelayRule::GetMarginMS(s_PingSamplesMS, g_TimerMan.GetDeltaTimeMS()), s_StallAllowance) << std::endl;
 }
 
+namespace {
+	// Snapshot before the links return to the lobby, and for periodic reports.
+	// Command-line matches have their own counters including simulated losses.
+	void SnapshotMenuTraffic() {
+		if (!s_StartedFromMenus || !s_Match) {
+			return;
+		}
+		const auto& links = s_Match->Links();
+		s_SentMessageCount = links.DatagramsSent();
+		s_LargestDatagramSent = links.MaxWireBytes();
+		// A guest only has a link to P1. P1 reports relay if any active guest uses it.
+		s_Relayed = false;
+		for (int slot = 0; slot < c_PlayerCount; ++slot) {
+			if (NetLockstep::IsParticipating(slot) && links.IsRelayed(slot)) {
+				s_Relayed = true;
+				break;
+			}
+		}
+	}
+} // namespace
+
 void NetLockstep::Stop() {
 	// Before the socket that it sends on is closed.
 	StopKeepAlive();
@@ -2413,6 +2440,7 @@ void NetLockstep::Stop() {
 		if (!s_LocalPlayer) {
 			s_Log << std::format("Lockstep host upload: {} bytes.", s_Match->BytesSent()) << std::endl;
 		}
+		SnapshotMenuTraffic();
 		if (s_StartedFromMenus && !System::IsSetToQuit() && !s_PeerIsGone && !s_LeaveIsWanted) {
 			NetLobby::ReturnFromMatch(std::move(s_Match->Links()), s_Match->Guests());
 		}
@@ -2458,7 +2486,7 @@ void NetLockstep::Stop() {
 }
 
 void NetLockstep::SendReport(bool isFinal) {
-	if (!s_Report.Lookup) {
+	if (!s_Report.Lookup || (s_StartedFromMenus && !s_Report.Released)) {
 		return;
 	}
 	++s_Report.Sent;
@@ -2496,6 +2524,7 @@ void NetLockstep::SendReport(bool isFinal) {
 	long long lostCount = 0;
 	{
 		std::lock_guard<std::mutex> lock(s_SendMutex);
+		SnapshotMenuTraffic();
 		sentCount = s_SentMessageCount;
 		lostCount = s_LostMessageCount;
 	}
@@ -2506,7 +2535,7 @@ void NetLockstep::SendReport(bool isFinal) {
 #else
 	const char* system = "linux";
 #endif
-	std::string report = std::format("CCO1 stats\nv=1\nmatch={:016x}\nseq={}\nfinal={}\nver={}\nos={}\nplayer={}\nlink={}\nactivity={}\nscene={}\nplayed_s={}\nupdates={}\nping_typ={}\nping_worst={}\ndelay_now={}\ndelay_max={}\nwaits={}\nwait_ms={}\nframe_typ_ms={}\nframe_worst_ms={}\ndesyncs={}\nrepairs={}\nrepair_bytes={}\nlost={}\nsent={}\nend={}",
+	std::string report = std::format("CCO2 stats\nv=1\nmatch={:016x}\nseq={}\nfinal={}\nver={}\nos={}\nplayer={}\nlink={}\nactivity={}\nscene={}\nplayed_s={}\nupdates={}\nping_typ={}\nping_worst={}\ndelay_now={}\ndelay_max={}\nwaits={}\nwait_ms={}\nframe_typ_ms={}\nframe_worst_ms={}\ndesyncs={}\nrepairs={}\nrepair_bytes={}\nlost={}\nsent={}\nend={}",
 	                                 s_MatchID, s_Report.Sent, isFinal ? 1 : 0, NetLobby::c_SimVersion, system, s_LocalPlayer + 1, s_Relayed ? "relay" : "direct", title(activity ? activity->GetPresetName() : ""), title(scene ? scene->GetPresetName() : ""),
 	                                 s_WaitCountingStart ? std::llround(SecondsSince(*s_WaitCountingStart)) : 0LL, s_Report.Updates, GetTypicalMS(s_Report.PingsByMS), std::llround(s_Report.WorstPingMS), s_InputDelay, s_Report.LargestDelay,
 	                                 s_StalledUpdateCount, std::llround(s_WaitedMS), GetTypicalMS(s_Report.FramesByMS), std::llround(s_Report.WorstFrameMS), s_Report.Desyncs, s_Report.Repairs, s_Report.RepairBytes, lostCount, sentCount,
@@ -2670,6 +2699,7 @@ void NetLockstep::StartWhenGameStarts(NetLinks&& links, const NetRoster& roster,
 		s_PlayerNames[slot] = roster.GetPlayer(slot).name;
 	}
 	links.SetScope(matchID, 0);
+	links.ResetTraffic();
 	s_PendingMatch.emplace(std::move(links), roster.occupied, localPlayer);
 }
 
@@ -2680,6 +2710,7 @@ bool NetLockstep::CancelLoad(std::string_view reason) {
 	StopKeepAlive();
 	s_SimUpdate = s_Report.Updates = 0;
 	s_Log << "Lockstep: launch cancelled before the first update. " << reason << std::endl;
+	SnapshotMenuTraffic();
 	NetLobby::ReturnFromStart(std::move(s_Match->Links()), reason);
 	s_Match.reset();
 	s_Desynced = false;

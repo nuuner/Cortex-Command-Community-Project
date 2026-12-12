@@ -264,7 +264,7 @@ fn stats_value_ok(key: &str, v: &str) -> bool {
         "final" => flag(v).is_some(),
         "ver" => !v.is_empty() && text(VERSION_MAX),
         "os" => matches!(v, "win" | "mac" | "linux"),
-        "player" => matches!(v, "1" | "2"),
+        "player" => matches!(v, "1" | "2" | "3" | "4"),
         "link" => matches!(v, "relay" | "direct"),
         "activity" | "scene" => text(TITLE_MAX),
         "end" => matches!(v, "running" | "finished" | "left" | "lost" | "desync"),
@@ -321,7 +321,7 @@ fn desync(pairs: &[&str]) -> Option<Request> {
         let ok = match k {
             "v" => v == "1",
             "match" => hex16(v).is_some(),
-            "player" => matches!(v, "1" | "2"),
+            "player" => matches!(v, "1" | "2" | "3" | "4"),
             "n" => matches!(small(v), Some(1..=3)),
             "part" | "parts" => small(v).is_some(),
             _ => base64_ok(v),
@@ -945,6 +945,20 @@ mod tests {
         assert!(parse(&desync_with(&[("data", &max)])).is_some());
     }
     #[test]
+    fn only_current_protocol_accepts_reports_from_seats_one_to_four() {
+        for player in ["1", "2", "3", "4", "0", "5", "01", "-1"] {
+            let valid = matches!(player, "1" | "2" | "3" | "4");
+            for mut packet in [
+                stats_with(&[("player", player)]),
+                desync_with(&[("player", player)]),
+            ] {
+                assert_eq!(parse(&packet).is_some(), valid, "player {player}");
+                packet[3] = b'1';
+                assert!(parse(&packet).is_none());
+            }
+        }
+    }
+    #[test]
     fn rejects_bad_desync() {
         let long = "A".repeat(1101);
         let mut unknown = desync_with(&[]);
@@ -969,7 +983,6 @@ mod tests {
             desync_with(&[("parts", "257")]),
             desync_with(&[("n", "4")]),
             desync_with(&[("n", "0")]),
-            desync_with(&[("player", "3")]),
             desync_with(&[("v", "2")]),
             desync_with(&[("match", "0123456789ABCDEF")]),
             desync_with(&[("part", "+1")]),

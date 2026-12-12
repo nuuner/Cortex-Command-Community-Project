@@ -184,3 +184,38 @@ caps = ["1796720120\t10.0.0.1\tdesync\tv=1\tmatch=c\tplayer=1\tn=001\tpart=%03d\
 assert ce["players"][1]["missing"] == [5, 6, 7, 8] and len(ce["players"][1]["text"]) == 3600000, ce["players"][1]["missing"]
 assert t.summarize(lines + both) == t.summarize(lines)
 print("ok")
+
+# Compare all available seats, even if the host never reported. Retries
+# must neither duplicate comparisons nor merge different events or slots.
+four = sum((pieces(evidence(p), p) for p in range(1, 5)), [])
+report = t.report_desyncs(four + four, od)
+assert all(f"P1 vs P{p}" in report for p in (2, 3, 4))
+assert all(report.count(f"P1 vs P{p}") == 1 for p in (2, 3, 4))
+assert open(os.path.join(od, "a-1-player4.txt")).read() == evidence(4)
+partial = t.report_desyncs(pieces(j, 2) + pieces(evidence(4), 4), od)
+assert "P2 vs P4" in partial
+assert "player 1's evidence is missing" in partial and "player 3's evidence is missing" in partial
+assert "P2 vs P4" in t.report_desyncs(pieces(j, 2) + pieces(evidence(4), 4) + [
+    part.rsplit("data=", 1)[0] + "data=!!!!" for part in pieces(h, 1)])
+group = [line("10.0.0.1", player=p, link="relay" if p in (1, 3) else "direct") for p in (4, 3, 2, 1)]
+assert "Matches: 1 (4 reports" in t.summarize(group + group)
+assert "relay 1 direct 0" in t.summarize(group)
+# The captured mask identifies missing trailing seats without inventing
+# participants on a sparse rematch. Ignore invalid wire slots and counts.
+sparse = t.report_desyncs(pieces("Lockstep participants: 13\n" + h, 1) + pieces(evidence(3), 3))
+assert "player 4's evidence is missing" in sparse and "player 2's evidence is missing" not in sparse
+assert not list(t.rebuild_desyncs(pieces(h, 0) + pieces(h, 5) + pieces(h, 1, n=4)))
+assert not list(t.rebuild_desyncs([both[0].replace("parts=003", "parts=999")]))
+
+# P1 found P3 divergent. Comparing the same log with P2 must not assign
+# P3's discrepancy to an unaffected player.
+tagged = h.replace("Lockstep: DESYNC!", "Lockstep mismatch: P3 epoch 0 update 300 local 1 peer 2.\nLockstep: DESYNC!")
+matching = h.partition("Lockstep: DESYNC!")[0]
+group_report = t.report_desyncs(pieces(tagged, 1) + pieces(matching, 2) + pieces(j, 3))
+assert "DESYNC by update" not in group_report.partition("P1 vs P3")[0]
+assert "objects DIFFERENT" in group_report.partition("P1 vs P3")[2]
+# The pair formatter's host/joiner descriptions must not attribute a
+# guest's mismatch to the absent host.
+guests = t.report_desyncs(pieces(j, 2) + pieces(matching, 4))
+assert "only P2 logged it" in guests and "only the host logged it" not in guests
+print("four-player telemetry ok")

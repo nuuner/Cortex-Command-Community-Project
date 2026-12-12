@@ -35,6 +35,7 @@ namespace RTE {
 		bool Bind(int slot, const sockaddr_in& endpoint, uint64_t session, uint64_t match = 0, uint32_t epoch = 0);
 		/// Bind the service endpoint first. Only this slot uses these credentials.
 		bool SetRelay(int slot, std::string_view token, std::string_view key);
+		bool IsRelayed(int slot) const;
 		void Unbind(int slot);
 		/// Retry the final host removal notice up to a short deadline, then revoke the session.
 		void Dismiss(int slot);
@@ -50,7 +51,10 @@ namespace RTE {
 		Clock::time_point LastHeard(int slot) const;
 		/// First send to cumulative acknowledgement of the newest input message.
 		double RTTMS(int slot) const;
-		/// Aggregate UDP payload accepted by the sender, including retries.
+		/// Start counting at the handoff from the lobby. Scope changes during recovery keep the counters.
+		void ResetTraffic();
+		/// UDP payload accepted by the sender, including retries and the relay envelope.
+		uint64_t DatagramsSent() const;
 		uint64_t BytesSent() const;
 		size_t MaxWireBytes() const;
 

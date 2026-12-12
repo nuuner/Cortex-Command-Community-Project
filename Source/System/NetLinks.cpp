@@ -98,6 +98,7 @@ struct NetLinks::State {
 	Sender sender;
 	std::array<std::optional<Peer>, 4> peers;
 	size_t next = 0;
+	uint64_t datagramsSent = 0;
 	uint64_t bytesSent = 0;
 	size_t maxWireBytes = 0;
 	uint64_t heartbeats = 0;
@@ -171,6 +172,7 @@ struct NetLinks::State {
 			}
 			const auto now = Clock::now();
 			longestSilence = std::max(longestSilence, now - std::exchange(peer.sent, now));
+			++datagramsSent;
 			bytesSent += wire.size();
 			maxWireBytes = std::max(maxWireBytes, wire.size());
 		} while (++index < count);
@@ -226,6 +228,11 @@ bool NetLinks::SetRelay(int slot, std::string_view token, std::string_view key) 
 	}
 	peer->relayHeader = std::move(header);
 	return true;
+}
+
+bool NetLinks::IsRelayed(int slot) const {
+	const auto* peer = m_State->Find(slot);
+	return peer && !peer->relayHeader.empty();
 }
 
 void NetLinks::Unbind(int slot) {
@@ -299,6 +306,14 @@ NetLinks::Clock::time_point NetLinks::LastHeard(int slot) const {
 	const Peer* peer = m_State->Find(slot);
 	return peer ? peer->heard : Clock::time_point{};
 }
+
+void NetLinks::ResetTraffic() {
+	m_State->datagramsSent = 0;
+	m_State->bytesSent = 0;
+	m_State->maxWireBytes = 0;
+}
+
+uint64_t NetLinks::DatagramsSent() const { return m_State->datagramsSent; }
 
 size_t NetLinks::MaxWireBytes() const { return m_State->maxWireBytes; }
 

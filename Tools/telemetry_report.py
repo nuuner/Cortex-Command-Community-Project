@@ -2,10 +2,13 @@
 
 Reads B2_KEY_ID, B2_APP_KEY and STATS_FILE_KEY from the environment or from --env FILE (KEY=value lines).
 `--dir PATH` reads already decrypted .log files instead of downloading.
+For each guest, link records the route to P1. P1 records relay if any active
+guest uses it. The summary counts a match as relayed if any seat reports relay.
 """
 import argparse
 import base64
 import os
+import re
 import statistics
 import subprocess
 import sys
@@ -27,6 +30,8 @@ def parse(line):
         return None
     d = dict(p.split("=", 1) for p in f[2:] if "=" in p)
     if not all(k in d for k in NUMERIC + ["match", "player", "link", "scene", "end"]):
+        return None
+    if d["player"] not in ("1", "2", "3", "4"):
         return None
     try:
         d.update({k: int(d[k]) for k in NUMERIC})
@@ -65,13 +70,15 @@ def summarize(lines):
     played = sum(r["played_s"] for r in reps)
     out.append("waited %.1f%% of play time" % (100 * sum(r["wait_ms"] for r in reps) / (played * 1000) if played else 0))
     scenes = defaultdict(lambda: [0, 0])
-    for m in matches.values():  # both players see the same desyncs, so take the larger count per match
+    for m in matches.values():  # players may see the same desyncs, so take the larger count per match
         s = scenes[m[0]["scene"]]
         s[0] += max(r["desyncs"] for r in m)
         s[1] += max(r["repairs"] for r in m)
     for name, (d, rp) in sorted(scenes.items()):
         out.append("%s: desyncs %d repairs %d" % (name, d, rp))
-    links = Counter(m[0]["link"] for m in matches.values())
+    # P1 reports relay if any active link is relayed. A guest reports its
+    # own link. Count each match once even when P1's record is missing.
+    links = Counter("relay" if any(r["link"] == "relay" for r in m) else "direct" for m in matches.values())
     out.append("relay %d direct %d" % (links["relay"], links["direct"]))
     nets = Counter(".".join(m[0]["ip"].split(".")[:3]) + ".0/24" for m in matches.values())
     out.append("By IP /24:")
@@ -86,7 +93,7 @@ def is_desync(line):
 def rebuild_desyncs(lines):
     """Yields one entry per (match, n) in the order first seen, each player's evidence text joined from its pieces.
     Only the base64 text of every piece is held at first, and one desync is decoded at a time."""
-    got = {}  # (match, n) -> player -> {"parts": int, "data": {part: [base64 text, ...]}}
+    got = {}  # (match, n) -> player -> parts and unique copies per part in arrival order
     for ln in lines:
         if not is_desync(ln):
             continue
@@ -95,9 +102,13 @@ def rebuild_desyncs(lines):
             key, player, part, parts, data = (d["match"], int(d["n"])), int(d["player"]), int(d["part"]), int(d["parts"]), d["data"]
         except (KeyError, ValueError):
             continue
+        if not (1 <= player <= 4 and 1 <= key[1] <= 3 and 1 <= part <= parts <= 256):
+            continue
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", key[0]):
+            continue
         piece = got.setdefault(key, {}).setdefault(player, {"parts": 0, "data": {}})
         piece["parts"] = max(piece["parts"], parts)
-        piece["data"].setdefault(part, []).append(data)
+        piece["data"].setdefault(part, {})[data] = None
     for (m, n), ps in got.items():
         players = {}
         for p, v in sorted(ps.items()):
@@ -144,6 +155,23 @@ def object_notes(text):
     return notes
 
 
+def comparison_log(text, guest=None):
+    """Keep only P1's mismatches with this guest. Older pair logs have no slot tags."""
+    rows = []
+    include = True
+    for line in text.splitlines():
+        if guest and (tag := re.match(r"Lockstep mismatch: P([2-4]) ", line)):
+            include = int(tag[1]) == guest
+        elif not line.startswith(("Lockstep: DESYNC!", "Lockstep checkpoint ", "Lockstep dump ", "Lockstep actor:")):
+            include = True
+        if include:
+            rows.append(line)
+    # compare finds each game by its header, which only piece 1 carries.
+    if not any(line.startswith("=== Lockstep:") for line in rows):
+        rows.insert(0, "=== Lockstep: (the first piece is missing)")
+    return "\n".join(rows)
+
+
 def report_desyncs(lines, out_dir=None):
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
@@ -156,31 +184,43 @@ def report_desyncs(lines, out_dir=None):
                 out.append("player %d: missing pieces %s" % (p, " ".join(map(str, v["missing"]))))
             if out_dir:
                 open(os.path.join(out_dir, "%s-%d-player%d.txt" % (e["match"], e["n"], p)), "w", encoding="utf-8").write(v["text"])
-        if not ps:
+        # Current captures name the active slots, including on sparse rematches.
+        # Older logs have only the reports themselves and at least two seats.
+        masks = [int(m[1]) for v in ps.values() if (m := re.search(r"(?m)^Lockstep participants: ([0-9]{1,2})$", v["text"]))]
+        expected = {p for p in range(1, 5) if any(mask & (1 << (p - 1)) for mask in masks)}
+        if not expected:
+            expected = set(range(1, max(2, max(ps)) + 1))
+        available = sorted(p for p, v in ps.items() if v["text"])
+        for p in sorted(expected - set(available)):
+            out.append("player %d's evidence is missing" % p)
+        if not available:
             continue
-        first = next(iter(ps.values()))["text"].splitlines()
+        base = available[0]
+        first = ps[base]["text"].splitlines()
         setup = first[first.index("The game as set up in the lobby:") + 1:][:3] if "The game as set up in the lobby:" in first else []
         if len(setup) == 3:
             out.append("Game: %s on %s" % (setup[1], setup[2]))
         agreed = {p: agreement(v["text"]) for p, v in ps.items()}
-        used = next((a for a in agreed.values() if a), {})  # player 1's agreed block, else player 2's
+        used = next((a for a in agreed.values() if a), {})  # first available agreement
         out.append("global scripts: " + ", ".join(k[14:] for k in used if k.startswith("global script ")))
         out.append("mods: " + ", ".join(k[4:] for k in used if k.startswith("mod ") and k != "mod loading order"))
         # Which alpha and systems played tells a logic bug from math that differs between systems.
         builds = {v["text"].partition("\n")[0].removeprefix("=== Lockstep: ").partition(" The times")[0] for v in ps.values() if v["text"].startswith("=== Lockstep:")}
         out.append("build: %s; multiplayer version %s" % (" / ".join(sorted(builds)) or "unknown", used.get("multiplayer version", "unknown")))
-        if len(ps) == 2:
-            a, b = agreed[1], agreed[2]
-            out += ["differs: %s: %s / %s" % (k, a.get(k, "-"), b.get(k, "-")) for k in a.keys() | b.keys() if a.get(k) != b.get(k)]
-            # compare finds the game by its "=== Lockstep:" line, which only piece 1 carries.
-            head = lambda s: s if any(ln.startswith("=== Lockstep:") for ln in s.splitlines()) else "=== Lockstep: (the first piece is missing)\n" + s
-            out += compare(head(ps[1]["text"]), head(ps[2]["text"]))
-            out += ["  player %d: %s" % (p, note) for p in (1, 2) for note in object_notes(ps[p]["text"])]
-        else:
-            p, v = next(iter(ps.items()))
-            out += [ln for ln in v["text"].splitlines() if "DESYNC!" in ln]
-            out += ["  player %d: %s" % (p, note) for note in object_notes(v["text"])]
-            out.append("player %d's evidence is missing, so nothing to compare." % (3 - p))
+        if len(available) == 1:
+            out += [ln for ln in ps[base]["text"].splitlines() if "DESYNC!" in ln]
+        for other in available[1:]:
+            out.append(f"P{base} vs P{other}")
+            a, b = agreed[base], agreed[other]
+            out += ["differs: %s: %s / %s" % (k, a.get(k, "-"), b.get(k, "-")) for k in sorted(a.keys() | b.keys()) if a.get(k) != b.get(k)]
+            left = comparison_log(ps[base]["text"], other if base == 1 else None)
+            verdict = compare(left, comparison_log(ps[other]["text"]))
+            if base != 1:
+                # The two-log comparison uses host and joiner as column labels.
+                labels = {"host": f"P{base}", "joiner": f"P{other}"}
+                verdict = [re.sub(r"\b(?:the )?(host|joiner)\b", lambda m: labels[m[1]], row) for row in verdict]
+            out += verdict
+        out += ["  player %d: %s" % (p, note) for p in available for note in object_notes(ps[p]["text"])]
     return "\n".join(out) if out else "No desync evidence."
 
 
