@@ -22,6 +22,7 @@
 #include "NetLobbyServer.h"
 #include "NetLockstep.h"
 #include "NetRules.h"
+#include "NetRoster.h"
 #include "NetLobby.h"
 #include "GameActivity.h"
 
@@ -447,6 +448,81 @@ static bool CheckNetworkRules() {
 	return allPassed;
 }
 
+static bool CheckRoster() {
+	bool allPassed = true;
+	auto expect = [&allPassed](std::string_view name, bool passed) {
+		if (!passed) {
+			std::cerr << "Security check failed: network roster " << name << std::endl;
+			allPassed = false;
+		}
+	};
+	const auto* activity = dynamic_cast<const GameActivity*>(g_PresetMan.GetEntityPreset("GAScripted", "Base.rte/Brain vs Brain"));
+	const auto* duel = dynamic_cast<const GameActivity*>(g_PresetMan.GetEntityPreset("GAScripted", "Base.rte/Duel"));
+	expect("presets", activity && duel);
+	if (!allPassed) {
+		return false;
+	}
+	const GameActivity& brain = *activity;
+	NetRoster roster;
+	const uint64_t oldSession = 22;
+	expect("host", roster.occupied == 1 && roster.Join(0, 4) == -1 && !roster.CanStart(brain));
+	expect("capacity", roster.Join(oldSession, 2) == 1 && roster.Join(33, 2) == -1);
+	expect("join", roster.Join(33, 4) == 2 && roster.Join(44, 4) == 3);
+	InputScheme controls;
+	controls.SetDevice(InputDevice::DEVICE_KEYB_ONLY);
+	controls.SetPreset(InputScheme::PresetArrowKeys);
+	const std::string scheme = controls.ToFixedFields();
+	for (int slot = 0; slot < 4; ++slot) {
+		expect("compatible", roster.SetPlayer(slot, "Player" + std::to_string(slot), scheme, true));
+	}
+	NetLobby::Setup setup;
+	setup.ActivityClass = "GAScripted";
+	setup.ActivityPreset = "Base.rte/Brain vs Brain";
+	setup.ScenePreset = "Base.rte/Grasslands";
+	setup.PlayerTeams = {0, 0, 1, 1};
+	expect("setup", roster.SetSetup(setup, brain));
+	expect("owner", roster.TechOwner(0) == 0 && roster.TechOwner(1) == 2 && roster.TechOwner(-1) == -1 && roster.TechOwner(2) == -1);
+	expect("unknown tech", !roster.RequestTech(33, 1, "MissingFaction.rte", brain));
+	expect("tech", !roster.RequestTech(oldSession, 0, "-All-", brain) && !roster.RequestTech(44, 1, "-All-", brain) && roster.RequestTech(33, 1, "-All-", brain));
+	const uint64_t rev = roster.revision;
+	expect("ready", roster.Ready(oldSession, rev, true) && roster.Ready(33, rev, true) && !roster.CanStart(brain) && roster.Ready(44, rev, true) && roster.CanStart(brain));
+	expect("no-op requests", roster.RequestTech(33, 1, "-All-", brain) && roster.RequestTeam(44, 1, brain) && roster.CanStart(brain));
+	expect("reject malformed scheme", !roster.SetPlayer(3, "Player3", "invalid", true) && roster.GetPlayer(3).scheme == scheme && roster.GetPlayer(3).device == InputDevice::DEVICE_KEYB_ONLY);
+	expect("retry", roster.Join(33, 4) == 2 && roster.Ready(44, rev, true) && roster.revision == rev && roster.ready == 14);
+	const auto previous = roster.GetSetup();
+	setup.ActivityPreset = "Base.rte/Duel";
+	expect("wrong preset", !roster.SetSetup(setup, brain) && roster.GetSetup() == previous);
+	expect("too small", !roster.SetSetup(setup, *duel) && roster.GetSetup() == previous && roster.CanStart(brain));
+	expect("full", roster.Join(55, 4) == -1);
+	roster.Leave(1);
+	expect("reuse", roster.Join(55, 4) == 1 && roster.occupied == 15);
+	expect("stale", !roster.Ready(oldSession, rev, true) && !roster.Ready(55, rev, true));
+	expect("reset", !roster.CanStart(brain) && roster.ready == 0);
+	expect("cleared slot", roster.revision == rev + 2 && roster.GetSetup().PlayerTeams[1] == -1 && roster.GetPlayer(1).name.empty() && roster.GetPlayer(1).acknowledged == 0);
+	expect("former owner", !roster.Ready(oldSession, roster.revision, true) && !roster.RequestTeam(oldSession, 1, brain));
+	expect("own team", !roster.RequestTeam(55, 2, brain) && roster.RequestTeam(55, 1, brain) && roster.TechOwner(1) == 1 && roster.GetSetup().PlayerTeams == Teams{0, 1, 1, 1});
+	expect("incompatible", roster.Ready(33, roster.revision, true) && roster.Ready(44, roster.revision, true) && roster.Ready(55, roster.revision, true) && !roster.CanStart(brain));
+	roster.Leave(1);
+	roster.Leave(2);
+	const uint64_t sparse = roster.revision;
+	expect("sparse", roster.occupied == 9 && roster.TechOwner(1) == 3 && roster.Ready(44, sparse, true) && roster.CanStart(brain));
+	expect("withdraw", roster.Ready(44, sparse, false) && !roster.CanStart(brain) && roster.Ready(44, sparse, true));
+	expect("unchanged", roster.SetPlayer(3, "Player3", scheme, true) && roster.SetSetup(roster.GetSetup(), brain) && roster.revision == sparse && roster.CanStart(brain));
+	controls.SetPreset(InputScheme::PresetWASDKeys);
+	expect("scheme", roster.SetPlayer(3, "Player3", controls.ToFixedFields(), true) && roster.revision == sparse + 1 && !roster.CanStart(brain) && roster.ready == 0);
+	setup = roster.GetSetup();
+	setup.FogOfWar = !setup.FogOfWar;
+	expect("options", roster.Ready(44, roster.revision, true) && roster.SetSetup(setup, brain) && roster.revision == sparse + 2 && roster.ready == 0);
+	expect("unassigned", roster.RequestTeam(44, -1, brain) && roster.Ready(44, roster.revision, true) && !roster.CanStart(brain));
+	setup = roster.GetSetup();
+	setup.CPUs = 2;
+	expect("CPU excluded", roster.SetSetup(setup, brain) && !roster.RequestTeam(44, 1, brain));
+	expect("co-op", roster.RequestTeam(44, 0, brain) && roster.Ready(44, roster.revision, true) && roster.CanStart(brain));
+	NetLobby::Setup parsed;
+	expect("published setup", parsed.FromText(roster.GetSetup().ToText()) && parsed.Occupied == 9 && parsed.Revision == roster.revision && parsed.CPUs == 2 && parsed.HasPlayersOnTeams());
+	return allPassed;
+}
+
 bool SecurityCheck::CheckLockDown() {
 	bool allPassed = true;
 	auto expect = [&allPassed](std::string_view name, bool passed) {
@@ -754,9 +830,10 @@ bool SecurityCheck::Run() {
 	bool inputLinesPassed = CheckInputLines();
 	bool literalParserPassed = CheckLiteralParser();
 	bool networkRulesPassed = CheckNetworkRules();
+	bool rosterPassed = CheckRoster();
 	bool lockDownPassed = CheckLockDown();
 	bool settingsNamesPassed = CheckSettingsNames(); // Last, since it changes the settings in memory.
-	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && fragmentsPassed && lobbyServerPassed && inputLinesPassed && literalParserPassed && networkRulesPassed && lockDownPassed && settingsNamesPassed;
+	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && fragmentsPassed && lobbyServerPassed && inputLinesPassed && literalParserPassed && networkRulesPassed && rosterPassed && lockDownPassed && settingsNamesPassed;
 	if (allPassed) {
 		std::cerr << "Security check passed." << std::endl;
 	}

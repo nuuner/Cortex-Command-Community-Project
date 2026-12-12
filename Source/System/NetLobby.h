@@ -1,5 +1,7 @@
 #pragma once
 
+#include "NetRules.h"
+
 #include <string>
 #include <string_view>
 #include <vector>
@@ -43,8 +45,11 @@ namespace RTE {
 			bool FogOfWar = false;
 			bool RequireClearPathToOrbit = false;
 			bool DeployUnits = true;
-			int PlayerTeams[2] = {0, 1}; //!< The team of the host and of the joiner.
-			int CPUTeam = -1;
+			Teams PlayerTeams = {0, 1, -1, -1};
+			Mask Occupied = 3;
+			Mask CPUs = 0;
+			uint64_t Revision = 0;
+			int CPUTeam = -1; //!< Single CPU selection of the legacy two-player menu.
 			std::string TeamTechs[4];
 			int TeamAISkills[4] = {};
 			bool Picking = false; //!< Whether the host is on the planet screen picking another activity or map.
@@ -58,7 +63,7 @@ namespace RTE {
 			/// @return Whether it was all there.
 			bool FromText(const std::string& text);
 
-			/// Checks that a setup round-trips through text, and that one from alpha 18, without Picking, still reads.
+			/// Checks roster and legacy setup formats, including Alpha 18 without Picking.
 			/// @return Whether it all held.
 			static bool Check();
 

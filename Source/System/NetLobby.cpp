@@ -211,7 +211,7 @@ namespace {
 			return "Fog of War was turned " + onOrOff(to.FogOfWar);
 		} else if (from.DeployUnits != to.DeployUnits) {
 			return "Deploy units was turned " + onOrOff(to.DeployUnits);
-		} else if (from.PlayerTeams[0] != to.PlayerTeams[0] || from.PlayerTeams[1] != to.PlayerTeams[1] || from.CPUTeam != to.CPUTeam) {
+		} else if (from.PlayerTeams != to.PlayerTeams || from.Occupied != to.Occupied || from.CPUs != to.CPUs || from.CPUTeam != to.CPUTeam) {
 			return "The teams changed.";
 		}
 		for (int team = 0; team < 4; ++team) {
@@ -503,6 +503,10 @@ std::string NetLobby::Setup::ToText() const {
 		text << " " << teamAISkill;
 	}
 	text << " " << Picking;
+	// Keep the pair menu's setup and ready echoes byte-for-byte compatible.
+	if (Revision || Occupied != 3 || CPUs || PlayerTeams[2] != -1 || PlayerTeams[3] != -1) {
+		text << " R1 " << static_cast<int>(Occupied) << " " << static_cast<int>(CPUs) << " " << Revision << " " << PlayerTeams[2] << " " << PlayerTeams[3];
+	}
 	for (const std::string& teamTech: TeamTechs) {
 		text << "\n" << teamTech;
 	}
@@ -510,27 +514,50 @@ std::string NetLobby::Setup::ToText() const {
 }
 
 bool NetLobby::Setup::FromText(const std::string& text) {
+	if (text.size() > NetFragments::c_MaxPieces * NetFragments::c_PieceBytes || std::count(text.begin(), text.end(), '\n') != 7) {
+		return false;
+	}
 	std::vector<std::string> lines = SplitLines(text);
-	// A team without a tech makes for an empty line, and the last of those doesn't come out as a line at all.
-	lines.resize(std::max<size_t>(lines.size(), 8));
-	ActivityClass = lines[0];
-	ActivityPreset = lines[1];
-	ScenePreset = lines[2];
+	lines.resize(8); // getline omits an empty final tech.
+	Setup setup;
+	setup.ActivityClass = lines[0];
+	setup.ActivityPreset = lines[1];
+	setup.ScenePreset = lines[2];
 	std::istringstream numbers(lines[3]);
-	numbers >> Difficulty >> StartingGold >> FogOfWar >> RequireClearPathToOrbit >> DeployUnits >> PlayerTeams[0] >> PlayerTeams[1] >> CPUTeam;
-	for (int& teamAISkill: TeamAISkills) {
+	numbers >> setup.Difficulty >> setup.StartingGold >> setup.FogOfWar >> setup.RequireClearPathToOrbit >> setup.DeployUnits >> setup.PlayerTeams[0] >> setup.PlayerTeams[1] >> setup.CPUTeam;
+	for (int& teamAISkill: setup.TeamAISkills) {
 		numbers >> teamAISkill;
 	}
-	// Alpha 18 doesn't send Picking. Judge the rest before it, so that its absence doesn't hide the version mismatch.
-	bool complete = !numbers.fail();
-	if (!(numbers >> Picking)) {
-		Picking = false;
+	if (!numbers || setup.ActivityPreset.empty() || setup.ScenePreset.empty()) {
+		return false;
+	}
+	// Alpha 18 ends after the AI skills. Alpha 21 adds Picking.
+	if (!numbers.eof() && !(numbers >> setup.Picking)) {
+		return false;
+	}
+	if (!numbers.eof()) {
+		std::string version;
+		int occupied = 0;
+		int cpus = 0;
+		if (!(numbers >> version >> occupied >> cpus >> std::ws) || version != "R1" || occupied < 1 || occupied > 15 || !(occupied & 1) || cpus < 0 || cpus > 15 || setup.CPUTeam != Activity::NoTeam) {
+			return false;
+		}
+		// Unsigned stream extraction alone would accept a negative revision.
+		if (numbers.peek() == '-' || !(numbers >> setup.Revision >> setup.PlayerTeams[2] >> setup.PlayerTeams[3]) || !numbers.eof()) {
+			return false;
+		}
+		setup.Occupied = static_cast<Mask>(occupied);
+		setup.CPUs = static_cast<Mask>(cpus);
 	}
 	for (int team = 0; team < 4; ++team) {
-		TeamTechs[team] = lines[4 + team];
+		setup.TeamTechs[team] = lines[4 + team];
 	}
 	auto validTeam = [](int team) { return team >= Activity::NoTeam && team < Activity::MaxTeamCount; };
-	return complete && !ActivityPreset.empty() && !ScenePreset.empty() && validTeam(PlayerTeams[0]) && validTeam(PlayerTeams[1]) && validTeam(CPUTeam);
+	if (!std::ranges::all_of(setup.PlayerTeams, validTeam) || !validTeam(setup.CPUTeam)) {
+		return false;
+	}
+	*this = std::move(setup);
+	return true;
 }
 
 bool NetLobby::Setup::Check() {
@@ -559,15 +586,32 @@ bool NetLobby::Setup::Check() {
 	Setup old;
 	old.Picking = true;
 	expect("without Picking", old.FromText(text) && !old.Picking);
+
+	Setup sparse = setup;
+	sparse.Occupied = 9;
+	sparse.PlayerTeams = {0, -1, -1, 3};
+	sparse.CPUs = 6;
+	sparse.Revision = UINT64_MAX;
+	expect("sparse and multiple CPUs", read.FromText(sparse.ToText()) && read == sparse);
+	auto rejects = [&](const std::string& extension) {
+		return !read.FromText(setup.ToText().insert(numbersEnd, extension)) && read == sparse;
+	};
+	expect("unknown version", rejects(" R2 9 6 1 -1 3"));
+	expect("mask bounds", rejects(" R1 17 6 1 -1 3") && rejects(" R1 9 256 1 -1 3") && rejects(" R1 8 6 1 -1 3"));
+	expect("revision bounds", rejects(" R1 9 6 -1 -1 3") && rejects(" R1 9 6 18446744073709551616 -1 3"));
+	expect("assignment bounds", rejects(" R1 9 6 1 4 3") && rejects(" R1 9 6 1 -1 -2"));
+	expect("field count", rejects(" R1 9 6 1 -1") && rejects(" R1 9 6 1 -1 3 2"));
+	expect("size bound", !read.FromText(sparse.ToText() + std::string(NetFragments::c_MaxPieces * NetFragments::c_PieceBytes, 'x')));
+	expect("legacy resets roster", read.FromText(setup.ToText()) && read == setup);
 	return allPassed;
 }
 
 std::string NetLobby::Setup::TeamError(const GameActivity& activity) const {
-	if (CPUTeam != Activity::NoTeam && !activity.TeamActive(CPUTeam)) {
+	if (CPUTeam != Activity::NoTeam && (CPUs || !activity.TeamActive(CPUTeam))) {
 		return "Assign the CPU to an available team.";
 	}
-	const Mask cpus = CPUTeam == Activity::NoTeam ? 0 : (1 << CPUTeam);
-	return NetRules::Error(activity, 3, {PlayerTeams[0], PlayerTeams[1], -1, -1}, cpus);
+	const Mask cpus = CPUTeam == Activity::NoTeam ? CPUs : (1 << CPUTeam);
+	return NetRules::Error(activity, Occupied, PlayerTeams, cpus);
 }
 
 bool NetLobby::Setup::HasPlayersOnTeams() const {
@@ -978,7 +1022,7 @@ void NetLobby::HandleJoinerSide(const std::string& received) {
 		s_Error = error;
 	} else if ((isStart || text.starts_with("L lobby\n")) && setupStart != std::string::npos && !s_GameIsToStart) {
 		Setup setup;
-		if (setup.FromText(text.substr(setupStart + 1))) {
+		if (setup.FromText(text.substr(setupStart + 1)) && setup.Occupied == 3 && !setup.CPUs && !setup.Revision) {
 			s_HasPeer = true;
 			s_PeerLastHeardFrom = Clock::now();
 			s_PeerName = SettingsMan::PlayerNameSafe(text.substr(nameStart + 1, setupStart - nameStart - 1));

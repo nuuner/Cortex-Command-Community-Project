@@ -103,6 +103,9 @@
     <ClInclude Include="Source\System\NetLockstep.h">
       <Filter>System</Filter>
     </ClInclude>
+    <ClInclude Include="Source\System\NetRoster.h">
+      <Filter>System</Filter>
+    </ClInclude>
     <ClInclude Include="Source\System\NetRules.h">
       <Filter>System</Filter>
     </ClInclude>
@@ -749,6 +752,9 @@
       <Filter>System</Filter>
     </ClCompile>
     <ClCompile Include="Source\System\NetLockstep.cpp">
+      <Filter>System</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\System\NetRoster.cpp">
       <Filter>System</Filter>
     </ClCompile>
     <ClCompile Include="Source\System\NetRules.cpp">

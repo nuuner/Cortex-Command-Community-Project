@@ -24,6 +24,7 @@ sources += files(
 'NetLobby.cpp',
 'NetLobbyServer.cpp',
 'NetLockstep.cpp',
+'NetRoster.cpp',
 'NetRules.cpp',
 'InstantAim.cpp',
 'PendingInput.cpp',
