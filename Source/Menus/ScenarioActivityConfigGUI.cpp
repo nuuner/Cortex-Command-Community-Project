@@ -125,7 +125,7 @@ void ScenarioActivityConfigGUI::SetEnabled(bool enable, const Activity* selected
 	m_LANPeerLeft = false;
 	m_LANCouldStart = false;
 	m_LANWasReady = false;
-	if (NetLobby::IsHosting() && enable && !m_CanHost && !NetLobby::HasPeer()) {
+	if (NetLobby::IsHosting() && enable && !m_CanHost && NetLobby::GetRoster().occupied == 1) {
 		NetLobby::Leave();
 	} else if (NetLobby::IsHosting() && !enable && NetLobby::IsStarting()) {
 		NetLobby::CancelStart("The host cancelled the start.");

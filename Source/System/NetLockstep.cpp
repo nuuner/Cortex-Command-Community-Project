@@ -2071,7 +2071,10 @@ bool NetLockstep::KeepWaiting(Clock::time_point waitStart, Clock::time_point& la
 	                          : NetMatch::Wait{-1, s_LastHeardFrom, now - std::max(waitStart, s_LastHeardFrom) > limit, false};
 	const std::string peer = !s_Match ? s_PeerName : wait.slot >= 0 && !s_PlayerNames[wait.slot].empty() ? s_PlayerNames[wait.slot] :
 	                         s_LocalPlayer ? "the host" : std::format("P{}", wait.slot + 1);
-	if (s_StartedFromMenus && s_Match && isLoading) {
+	// Only P1 can choose between cancellation and committing tick one.
+	// A connected guest may have loaded much earlier than the host.
+	const bool awaitingLaunch = s_StartedFromMenus && s_Match && isLoading && s_Match->Next() == 1;
+	if (awaitingLaunch && !s_LocalPlayer) {
 		const char* forced = std::getenv("CCCP_UI_SCRIPT") ? std::getenv("CCCP_NET_TEST_START_TIMEOUT_S") : nullptr;
 		if (now - waitStart >= std::chrono::seconds(forced ? std::max(1, std::atoi(forced)) : c_WaitTimeoutS)) {
 			EndGame("Timed out waiting for everyone to load.", "lost");
@@ -2095,9 +2098,10 @@ bool NetLockstep::KeepWaiting(Clock::time_point waitStart, Clock::time_point& la
 		std::string receiving = s_IncomingBlobID != 0 && s_BlobPartsLeft > 0 ? std::format(", receiving {} of {} parts of the host's game", s_BlobPartsDone.size() - s_BlobPartsLeft, s_BlobPartsDone.size()) : "";
 		s_Log << std::format("Lockstep: still waiting for {}'s input for update {} after {:.0f} s, last heard from {:.0f} s ago{}.", peer, s_SimUpdate, SecondsSince(waitStart), SecondsSince(wait.heard), receiving) << std::endl;
 	}
-	if (s_PeerIsGone || wait.silent || wait.stalled) {
+	const bool stalled = wait.stalled && !(awaitingLaunch && s_LocalPlayer);
+	if (s_PeerIsGone || wait.silent || stalled) {
 		std::string reason = s_PeerIsGone ? StartOfSentence(peer) + " left the game." : "Lost the connection to " + peer + ".";
-		if (!s_PeerIsGone && !wait.silent && wait.stalled) {
+		if (!s_PeerIsGone && !wait.silent && stalled) {
 			reason = "The match stopped progressing.";
 		}
 		const char* end = s_PeerIsGone ? "left" : "lost";
@@ -2124,6 +2128,10 @@ bool NetLockstep::KeepWaiting(Clock::time_point waitStart, Clock::time_point& la
 			return false;
 		}
 		if (s_LeaveIsWanted) {
+			if (awaitingLaunch && s_Match->RequestLoadCancellation()) {
+				// If release wins the race, the next update handles the leave normally.
+				return true;
+			}
 			s_WaitText.clear();
 			EndGame("You left the game.", "left");
 			return false;
@@ -2555,7 +2563,7 @@ void NetLockstep::StartWhenGameStarts(NetLinks&& links, const NetRoster& roster,
 }
 
 bool NetLockstep::CancelLoad(std::string_view reason) {
-	if (!s_StartedFromMenus || !s_Match || s_Epoch || s_RemoteCompleteThrough > 0) {
+	if (!s_StartedFromMenus || !s_Match || s_Epoch || s_RemoteCompleteThrough > 0 || s_Match->Next() != 1) {
 		return false;
 	}
 	StopKeepAlive();
@@ -2638,10 +2646,13 @@ void NetLockstep::PrepareGameStart() {
 		s_DetailLog << s_EvidenceSetup << std::flush;
 		// Loading the game sends nothing, until the first simulation update.
 		StartKeepAlive(0);
-		// Test only: the first game takes this many seconds longer to load, for trying out how the connection gets through a long load. Only the first, so that the Duel test's later matches keep their timing.
+		// Test only. One delay for the first load, or comma-separated delays
+		// for testing a timeout and a faster retry on the same connection.
 		static const char* s_TestLoadDelayS = std::getenv("CCCP_NET_TEST_LOAD_DELAY_S");
-		if (const char* delay = std::exchange(s_TestLoadDelayS, nullptr)) {
-			std::this_thread::sleep_for(std::chrono::seconds(std::atoi(delay)));
+		if (s_TestLoadDelayS) {
+			std::this_thread::sleep_for(std::chrono::seconds(std::atoi(s_TestLoadDelayS)));
+			const char* next = std::strchr(s_TestLoadDelayS, ',');
+			s_TestLoadDelayS = next ? next + 1 : nullptr;
 		}
 	}
 	if (!s_Active) {

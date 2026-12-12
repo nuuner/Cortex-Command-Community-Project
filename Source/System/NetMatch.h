@@ -17,6 +17,8 @@ namespace RTE {
 
 		/// Called once after loading. The host checks all agreements before committing any frame.
 		void Loaded(uint64_t agreement);
+		/// Once a guest has reported loaded, keep pumping until P1 cancels or commits.
+		bool RequestLoadCancellation();
 		/// Complete every missing tick through inputTick and exchange this update's pre-simulation hash.
 		void Submit(Tick inputTick, const Lines& lines, Tick update, uint64_t hash, bool slow);
 		uint64_t BytesSent() const { return m_Links.BytesSent() - m_InitialBytes; }
@@ -72,6 +74,7 @@ namespace RTE {
 		Mask m_Peers;
 		std::array<std::string, 4> m_Reasons;
 		Mask m_Loaded = 0;
+		bool m_RequestedCancellation = false;
 		Mask m_Finished = 0;
 		std::string m_Agreement;
 		std::string m_Error;

@@ -736,7 +736,8 @@ int NetLobby::GetCapacity() {
 }
 
 bool NetLobby::CanSelect(const GameActivity* activity) {
-	if (IsHosting() && HasPeer() && (!activity || NetRules::Capacity(*activity) < std::popcount(s_Roster.occupied))) {
+	// A slot is reserved at admission, even before its identity arrives.
+	if (IsHosting() && s_Roster.occupied != 1 && (!activity || NetRules::Capacity(*activity) < std::popcount(s_Roster.occupied))) {
 		s_Error = "This activity cannot fit the group. Pick another or disband the lobby.";
 		return false;
 	}
@@ -746,7 +747,11 @@ bool NetLobby::CanSelect(const GameActivity* activity) {
 
 void NetLobby::SetHostedSetup(const Setup& setup) {
 	if (IsHosting() && !s_Starting) {
-		if (const auto* activity = ActivityFor(setup); activity && s_Roster.SetSetup(setup, *activity)) {
+		const auto* activity = ActivityFor(setup);
+		if ((setup.ActivityPreset != s_Setup.ActivityPreset || setup.ActivityClass != s_Setup.ActivityClass) && !CanSelect(activity)) {
+			return;
+		}
+		if (activity && s_Roster.SetSetup(setup, *activity)) {
 			s_Setup = s_Roster.GetSetup();
 		}
 	}

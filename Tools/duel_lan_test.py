@@ -838,7 +838,7 @@ touch CHANGED{slot}
     steps += f"waitlan ready {ready}\n"
     if slot == 1:
         steps += "click 483 426\n"
-    # The last guest delays its first load only. Nobody may simulate or lose their slot.
+    # The first load misses P1's deadline. Nobody may simulate or lose their slot.
     steps += f"""waitlan cancelled 1
 shot returned
 waitlan occupied {occupied}
@@ -887,8 +887,14 @@ def check_group(exe, output, count=4):
             env.setdefault("LP_NUM_THREADS", "1")
             if slot == 1:
                 env["CCCP_NET_TEST_START_TIMEOUT_S"] = "4"
+            if slot == 2:
+                # A loaded guest's deadline expires before P1's while P3/P4 is loading.
+                # It must await P1's decision, keeping its link and the same roster.
+                env["CCCP_NET_TEST_START_TIMEOUT_S"] = "1"
             if slot == count:
-                env["CCCP_NET_TEST_LOAD_DELAY_S"] = "7"
+                # Retry after P2's former deadline, but before P1's. P1 must release
+                # tick one for the entire group and P2 must still be there.
+                env["CCCP_NET_TEST_LOAD_DELAY_S"] = "7,2"
             with (run / "process.log").open("w") as log:
                 processes.append(subprocess.Popen([exe, *MACOS_ARGS, "-net-no-stats"], cwd=run, env=env, stdout=log, stderr=subprocess.STDOUT))
 

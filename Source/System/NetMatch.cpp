@@ -293,6 +293,17 @@ void NetMatch::DropGuest(int slot, std::string_view reason) {
 	m_LastProgress = Clock::now();
 }
 
+bool NetMatch::RequestLoadCancellation() {
+	if (!m_Local || m_Agreement.empty() || m_Frames.Next() != 1) {
+		return false;
+	}
+	if (!m_RequestedCancellation) {
+		Broadcast("failed");
+		m_RequestedCancellation = true;
+	}
+	return true;
+}
+
 void NetMatch::Leave() {
 	Broadcast("leave");
 	// Give the final control message a chance to get through even on a lossy link.
@@ -305,8 +316,16 @@ void NetMatch::Leave() {
 void NetMatch::Control(const NetLinks::Packet& packet) {
 	const int slot = packet.slot;
 	const std::string_view text = packet.payload;
-	if (m_Frames.Next() == 1 && ((m_Local && text.starts_with("cancel ")) || (!m_Local && text == "failed"))) {
-		m_Error = m_Local ? std::string(text.substr(7, 120)) : std::format("P{} could not load the game.", slot + 1);
+	if (!m_Local && text == "failed") {
+		// Once P1 has committed the first decision, a crossed cancellation
+		// request can neither revoke it nor count as a state hash.
+		if (m_Frames.Next() == 1) {
+			m_Error = std::format("P{} could not load the game.", slot + 1);
+		}
+		return;
+	}
+	if (m_Local && m_Frames.Next() == 1 && text.starts_with("cancel ")) {
+		m_Error = text.substr(7, 120);
 		return;
 	}
 	if (text == "leave") {

@@ -33,6 +33,7 @@
 #include <bit>
 #include <cmath>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <iostream>
 #include <list>
@@ -531,6 +532,30 @@ static bool CheckRoster() {
 	expect("co-op", roster.RequestTeam(44, 0, brain) && roster.Ready(44, roster.revision, true) && roster.CanStart(brain));
 	NetLobby::Setup parsed;
 	expect("published setup", parsed.FromText(roster.GetSetup().ToText()) && parsed.Occupied == 9 && parsed.Revision == roster.revision && parsed.CPUs == 2 && parsed.HasPlayersOnTeams());
+
+	// Both guests have received slots but neither has supplied its identity.
+	// Use only loopback replies, without pumping the announcement socket.
+	expect("start pending lobby", NetLobby::StartHosting());
+	NetLobby::SetHostedSetup(setup);
+	sockaddr_in address{};
+	address.sin_family = AF_INET;
+	address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	NetLinks first(1, NetSocket::OpenUDP()), second(2, NetSocket::OpenUDP());
+	for (int fd: {first.Socket(), second.Socket()}) {
+		address.sin_port = 0;
+		socklen_t size = sizeof(address);
+		expect("pending endpoint", fd >= 0 && bind(fd, reinterpret_cast<sockaddr*>(&address), size) == 0 &&
+		       getsockname(fd, reinterpret_cast<sockaddr*>(&address), &size) == 0);
+		NetLobby::HandleHostSide(std::format("L hello\n{}\n{}\n-", NetLobby::c_SimVersion, 1 + fd), address);
+	}
+	const auto pending = NetLobby::GetRoster().GetSetup();
+	expect("pending identities", !NetLobby::HasPeer() && pending.Occupied == 7);
+	expect("pending capacity", !NetLobby::CanSelect(duel) && !NetLobby::CanSelect(nullptr) && NetLobby::CanSelect(activity));
+	setup.ActivityPreset = duel->GetModuleAndPresetName();
+	NetLobby::SetHostedSetup(setup);
+	expect("pending setup", NetLobby::GetRoster().GetSetup() == pending && NetLobby::GetSetup().ActivityPreset == pending.ActivityPreset &&
+	       NetLobby::GetError().find("cannot fit") != std::string::npos);
+	NetLobby::Leave();
 	return allPassed;
 }
 
@@ -701,6 +726,48 @@ static bool CheckMatchWaits() {
 	const auto quiet = match.WaitStatus(start, silentSince + 10s + 1ms, 10s);
 	expect("P2 cannot mask silent P3", quiet.silent && quiet.slot == 2 && !quiet.stalled);
 	expect("loading grace", !match.WaitStatus(start, silentSince + 11s, 120s).silent);
+
+	// P2 has loaded. Deliver a late failure on either side of the final
+	// guest's load to exercise both orders at P1's first commit boundary.
+	for (bool late: {false, true}) {
+		NetLinks host, p2(1), p3(2);
+		address.sin_port = htons(34567);
+		expect("bind first loader", host.Bind(1, address, 11) && p2.Bind(0, address, 11));
+		address.sin_port = htons(34568);
+		expect("bind last loader", host.Bind(2, address, 22) && p3.Bind(0, address, 22));
+		NetMatch launch(std::move(host), 7, 0);
+		p2.SetSender([&](int, const sockaddr_in&, std::string_view wire) { return launch.Links().Accept(1, wire); });
+		p3.SetSender([&](int, const sockaddr_in&, std::string_view wire) { return launch.Links().Accept(2, wire); });
+		launch.Loaded(42);
+		launch.Submit(1, {}, 1, 23, false);
+		auto loaded = [&](NetLinks& link) {
+			expect("send load", link.Send(0, "loaded 000000000000002a", NetLinks::Channel::Control) &&
+			       link.Send(0, NetFrames::EncodeInput(1, {})));
+			link.Flush();
+			launch.Pump();
+		};
+		NetMatch early(std::move(p2), 7, 1);
+		early.Loaded(42);
+		early.Submit(1, {}, 1, 23, false);
+		early.Pump();
+		early.Links().Flush();
+		launch.Pump();
+		expect("no early decision", !launch.Take() && launch.Error().empty());
+		expect("request cancellation", early.RequestLoadCancellation());
+		early.Pump();
+		if (late) {
+			loaded(p3);
+		}
+		early.Links().Flush();
+		if (!late) {
+			loaded(p3);
+		} else {
+			launch.Pump();
+		}
+		const auto frame = launch.Take();
+		expect("failure before commitment", late || (!frame && launch.Next() == 1 && launch.Error().find("could not load") != std::string::npos));
+		expect("failure after commitment", !late || (frame && frame->tick == 1 && launch.Error().empty()));
+	}
 	return allPassed;
 }
 
