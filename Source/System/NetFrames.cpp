@@ -19,10 +19,6 @@ namespace {
 		return tick >= 0 && tick < std::numeric_limits<Tick>::max(); // Next must remain representable.
 	}
 
-	bool ValidMasks(Mask active, Mask removed) {
-		return (active & 1) && (active | removed) <= 15 && !(active & removed);
-	}
-
 	bool Occupied(Mask active, int slot) {
 		return slot >= 0 && slot < 4 && (active & (1 << slot));
 	}
@@ -45,8 +41,7 @@ namespace {
 		return true;
 	}
 
-	// Big-endian unsigned integers. I carries a guest tick, D a decision (tick, active,
-	// removed), P the same decision plus a slot. I and P end with length-prefixed lines.
+	// Big-endian unsigned integers.
 	template <typename T> void Append(std::string& record, T number) {
 		for (size_t i = sizeof(T); i > 0; --i) {
 			record.push_back(static_cast<char>(number >> (8 * (i - 1))));
@@ -91,7 +86,7 @@ namespace {
 	}
 } // namespace
 
-NetFrames::NetFrames(Mask active, Tick first): m_Active(ValidMasks(active, 0) ? active : 0), m_Next(first) {}
+NetFrames::NetFrames(Mask active, Tick first): m_Active((active & 1) && active <= 15 ? active : 0), m_Next(first) {}
 
 // C carries tick, delay, slow slot plus one, and length-prefixed lines.
 // NetLinks supplies the bound slot and scopes the record to the current epoch.
@@ -129,14 +124,6 @@ bool NetFrames::Submit(int slot, Contribution input) {
 	if (!ValidTiming(input) || (slot == 0) != (input.delay != 0)) {
 		return false;
 	}
-	return Queue(slot, std::move(input));
-}
-
-bool NetFrames::Submit(int slot, Tick tick, Lines lines) {
-	return tick >= m_Next && Queue(slot, {tick, std::move(lines)});
-}
-
-bool NetFrames::Queue(int slot, Contribution input) {
 	const Tick tick = input.tick;
 	if (slot < 0 || slot >= 4 || m_Next < 0 || !ValidTick(tick) || !Fits(input.lines)) {
 		return false;
@@ -162,8 +149,6 @@ bool NetFrames::Queue(int slot, Contribution input) {
 void NetFrames::ResetPending(uint32_t epoch) {
 	m_Epoch = epoch;
 	m_Pending.clear();
-	m_Decision.reset();
-	m_Received = 0;
 }
 
 void NetFrames::Remove(int slot, std::string_view reason) {
@@ -248,90 +233,4 @@ uint64_t NetFrames::Digest(const Frame& frame) {
 	StateHasher hash;
 	hash.Add(record);
 	return hash.GetHash();
-}
-
-std::string NetFrames::EncodeInput(Tick tick, const Lines& lines) {
-	if (!ValidTick(tick) || !Fits(lines)) {
-		return {};
-	}
-	std::string record = "I";
-	Append<uint64_t>(record, tick);
-	AppendLines(record, lines);
-	return record;
-}
-
-bool NetFrames::SubmitInput(const NetLinks::Packet& packet, Tick* accepted) {
-	std::string_view record = packet.payload;
-	if (packet.slot == 0 || !Occupied(m_Active, packet.slot) || !record.starts_with('I')) {
-		return false;
-	}
-	record.remove_prefix(1);
-	uint64_t tick;
-	Lines lines;
-	if (!Read(record, tick) || tick >= std::numeric_limits<Tick>::max() || !ReadLines(record, lines) || !Submit(packet.slot, static_cast<Tick>(tick), std::move(lines))) {
-		return false;
-	}
-	if (accepted) {
-		*accepted = static_cast<Tick>(tick);
-	}
-	return true;
-}
-
-std::vector<std::string> NetFrames::Encode(const Frame& frame) {
-	if (!ValidTick(frame.tick) || !ValidMasks(frame.active, frame.removed)) {
-		return {};
-	}
-	std::vector<std::string> records{"D"};
-	Append<uint64_t>(records.front(), frame.tick);
-	Append(records.front(), frame.active);
-	Append(records.front(), frame.removed);
-	for (int slot = 0; slot < 4; ++slot) {
-		const auto& lines = frame.inputs[slot];
-		if (!Occupied(frame.active, slot)) {
-			if (!lines.empty()) {
-				return {};
-			}
-			continue;
-		}
-		if (!Fits(lines)) {
-			return {};
-		}
-		auto& part = records.emplace_back(records.front());
-		part.front() = 'P';
-		Append(part, static_cast<uint8_t>(slot));
-		AppendLines(part, lines);
-	}
-	return records;
-}
-
-std::optional<Frame> NetFrames::Receive(std::string_view record) {
-	uint8_t kind;
-	uint64_t tick;
-	Mask active, removed;
-	if (!Read(record, kind) || !Read(record, tick) || !ValidTick(m_Next) || tick != static_cast<uint64_t>(m_Next) || !Read(record, active) || !Read(record, removed)) {
-		return std::nullopt;
-	}
-	if (kind == 'D') {
-		if (!m_Decision && record.empty() && ValidMasks(active, removed) && (active | removed) == m_Active) {
-			m_Decision = Frame{m_Next, active, removed, {}};
-		}
-		return std::nullopt;
-	}
-	uint8_t slot;
-	if (kind != 'P' || !m_Decision || m_Decision->active != active || m_Decision->removed != removed || !Read(record, slot) || !Occupied(active, slot) || Occupied(m_Received, slot)) {
-		return std::nullopt;
-	}
-	Lines lines;
-	if (!ReadLines(record, lines)) {
-		return std::nullopt;
-	}
-	m_Decision->inputs[slot] = std::move(lines);
-	m_Received |= 1 << slot;
-	if (m_Received != active) {
-		return std::nullopt;
-	}
-	m_Active = active;
-	++m_Next;
-	m_Received = 0;
-	return std::exchange(m_Decision, std::nullopt);
 }

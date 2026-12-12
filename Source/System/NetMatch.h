@@ -19,11 +19,11 @@ namespace RTE {
 
 		/// Called once after loading. The host checks all agreements before committing any frame.
 		void Loaded(uint64_t agreement);
-		bool Parallel() const { return m_Mesh.has_value(); }
-		bool ReleasedForPlay() const { return Parallel() ? m_InitialDelay != 0 : m_Frames.Next() != 1; }
-		double MeshRTT() const { return m_Mesh->RTTMS(); }
-		void Stall() { m_Mesh->Stall(); }
-		bool TakeStall() { return m_Mesh->TakeStall(); }
+		bool ReleasedForPlay() const { return m_InitialDelay != 0; }
+		Mask Ready() const { return m_Mesh.Ready(); }
+		double MeshRTT() const { return m_Mesh.RTTMS(); }
+		void Stall() { m_Mesh.Stall(); }
+		bool TakeStall() { return m_Mesh.TakeStall(); }
 		/// Ask P1 once, then wait for cancellation or commitment up to the disconnect deadline.
 		bool RequestLoadCancellation();
 		/// Complete every missing tick through inputTick and exchange this update's pre-simulation hash.
@@ -44,7 +44,7 @@ namespace RTE {
 		void Freeze();
 		bool AtBoundary() const;
 		bool AtLeadLimit() const;
-		bool Agreed() const { return !m_Mesh || m_Stop.Complete(); }
+		bool Agreed() const { return m_Stop.Complete(); }
 		Mask Guests() const { return m_ControlPeers & ~1; }
 		Mask Divergent() const { return m_Divergent & Guests(); }
 		NetLinks& Links() { return m_Links; }
@@ -84,7 +84,7 @@ namespace RTE {
 		int m_Local;
 		Mask m_ControlPeers;
 		Mask m_InputPeers;
-		std::optional<NetMesh> m_Mesh;
+		NetMesh m_Mesh;
 		Tick m_InitialDelay = 0;
 		std::array<std::string, 4> m_Reasons;
 		Mask m_Loaded = 0;
@@ -99,11 +99,6 @@ namespace RTE {
 		Tick m_Update = 0;
 		std::optional<NetLinks::Clock::time_point> m_LastProgress;
 		long long m_SplitMessages = 0;
-		struct Decision {
-			Frame frame;
-			Tick delay;
-			int slowSlot;
-		};
 		InputDelayRule m_Rule;
 		Tick m_Wanted = 3;
 		Tick m_Target = 3;
@@ -111,7 +106,6 @@ namespace RTE {
 		int m_SlowSlot = -1;
 		std::array<bool, 4> m_Slow{};
 		std::array<Tick, 4> m_Through{};
-		std::optional<std::pair<Tick, int>> m_IncomingTiming;
 		Receipt m_Log;
 		Mismatch m_Mismatch;
 		NetLinks::Clock::time_point m_LastNotice{};
@@ -148,7 +142,6 @@ namespace RTE {
 		bool m_Released = false;
 		Tick m_DifferingUpdates = 0;
 		std::set<Tick> m_Unmatched;
-		std::deque<Decision> m_Ready;
 		std::array<std::deque<std::pair<Channel, std::string>>, 4> m_Outgoing;
 		struct Checkpoint {
 			uint64_t state;
@@ -167,7 +160,6 @@ namespace RTE {
 		bool BoundaryControl(int slot, std::string_view kind, std::string_view data);
 		void InputConflict(int slot, Tick tick);
 		void SubmitLines(Tick inputTick, const Lines& lines);
-		void ReceiveDecision(std::string_view packet);
 		void Control(const NetLinks::Packet& packet);
 		void Broadcast(std::string_view text);
 		void FlushOutgoing();

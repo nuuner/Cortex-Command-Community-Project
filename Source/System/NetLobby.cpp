@@ -1326,7 +1326,9 @@ void NetLobby::HandleJoinerSide(const std::string& message) {
 }
 
 void NetLobby::UpdateRoster() {
-	if (!s_Links) {
+	// After "load", any subsequent controls (including pair introductions)
+	// belong to NetMatch even if the menu gets another update first.
+	if (!s_Links || (IsJoined() && s_GameIsToStart)) {
 		return;
 	}
 	while (auto packet = s_Links->Take(Channel::Control)) {

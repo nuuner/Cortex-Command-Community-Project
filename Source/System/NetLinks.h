@@ -25,6 +25,7 @@ namespace RTE {
 		struct Packet {
 			int slot;
 			std::string payload;
+			Clock::time_point received = Clock::now();
 		};
 
 		/// Takes ownership of a NetSocket::OpenUDP socket. Without one, only queues and the decoder operate.
@@ -39,6 +40,8 @@ namespace RTE {
 		bool BindPair(int slot, uint64_t session, uint64_t match, uint32_t epoch);
 		/// Direct candidates must echo a scoped challenge before carrying data.
 		bool AddPath(int slot, Route path, const sockaddr_in& endpoint);
+		/// Only proven addresses are candidates. Never advertise the relay endpoint.
+		const sockaddr_in* DirectEndpoint(int slot) const;
 		void RemovePairs();
 		/// Bind or add the service endpoint first. Only this slot uses these credentials.
 		bool SetRelay(int slot, std::string_view token, std::string_view key);

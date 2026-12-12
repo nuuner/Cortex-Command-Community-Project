@@ -248,17 +248,6 @@ namespace {
 	std::deque<long long> s_StallNoticesReceived; //!< The simulation updates that the other machine lately said it had to wait in.
 	long long s_LastStallNotice = 0; //!< The simulation update that this machine last told the other one that it had to wait in.
 	std::deque<double> s_PingSamplesMS; //!< The latest measurements of how long a message takes to get to the other machine and back, in milliseconds.
-	// Only the transitional host decision path adds a second leg.
-	std::deque<double> DelaySamples() {
-		auto samples = s_PingSamplesMS;
-		if (s_Match && !s_Match->Parallel()) {
-			for (double& sample: samples) {
-				sample *= 2.0;
-			}
-		}
-		return samples;
-	}
-
 	struct GroupTiming {
 		Clock::time_point lastReady;
 		double workMS = 0;
@@ -923,7 +912,11 @@ namespace {
 					if (s_Match) {
 						// Only this thread touches the socket while the simulation
 						// thread is inside the synchronous save or loader.
-						s_Match->Links().Pump();
+						if (s_Match->ReleasedForPlay()) {
+							s_Match->Links().Pump();
+						} else {
+							s_Match->Pump();
+						}
 					} else {
 						SendNow(std::format("{} e\n", epoch));
 					}
@@ -1536,7 +1529,7 @@ bool NetLockstep::AwaitLaunch() {
 	// Include the completed mod hashes, never the temporary loading marker.
 	std::string agreement = NetLobby::GetAgreementText();
 	while (agreement.find("checking mod files\tyes\n") != std::string::npos) {
-		s_Match->Links().Pump();
+		s_Match->Pump();
 		if (!KeepWaiting(start, draw, progress)) {
 			return false;
 		}
@@ -1582,9 +1575,6 @@ bool NetLockstep::AwaitLaunch() {
 			s_LogFile << std::format("Lockstep receive: {} {} P{} {}\n", s_Epoch, tick, slot + 1, GetClockUS());
 		});
 	}
-	if (!s_Match->Parallel()) {
-		return true;
-	}
 	s_Match->SetTarget(s_InputDelayIsFixed ? s_InputDelay : InputDelayRule::c_StartupDelay);
 	while (!s_Match->ReleasedForPlay()) {
 		if (s_StartedFromMenus && !s_LocalPlayer) {
@@ -1605,6 +1595,7 @@ bool NetLockstep::AwaitLaunch() {
 			std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		}
 	}
+	s_Log << std::format("Lockstep mesh: {} confirmed peers.", std::popcount(s_Match->Ready())) << std::endl;
 	if (s_InputDelay != s_Match->Delay()) {
 		LogInputDelayChange(s_Match->Delay());
 		s_InputDelay = s_Match->Delay();
@@ -1733,7 +1724,7 @@ bool NetLockstep::AwaitFrame(Tick inputUpdate, Lines lines) {
 		if (!s_Group.blocked) {
 			s_Group.blocked = blocked;
 		}
-		if (s_Match->Parallel() && s_SimUpdate > c_StartSettleUpdates && s_SimUpdate - s_LastStallNotice >= c_StallNoticeInterval &&
+		if (s_SimUpdate > c_StartSettleUpdates && s_SimUpdate - s_LastStallNotice >= c_StallNoticeInterval &&
 		    std::chrono::duration<double, std::milli>(blocked - *s_Group.blocked).count() > g_TimerMan.GetDeltaTimeMS()) {
 			s_LastStallNotice = s_SimUpdate;
 			s_Match->Stall();
@@ -1752,7 +1743,7 @@ bool NetLockstep::AwaitFrame(Tick inputUpdate, Lines lines) {
 	}
 	s_PeerIsGone = s_Match->Disconnected();
 	s_Desynced = !s_PeerIsGone || !s_StartedFromMenus;
-	const std::string reason = s_Match->Error().empty() ? "Host decision does not match the submitted input or roster." : s_Match->Error();
+	const std::string reason = s_Match->Error().empty() ? "Frame does not match the submitted input or roster." : s_Match->Error();
 	EndGame(reason, s_PeerIsGone ? "left" : "desync");
 	return false;
 }
@@ -1993,7 +1984,7 @@ void NetLockstep::BeginSimUpdate() {
 			const auto intervalEnd = Clock::now();
 			const double elapsedMS = std::chrono::duration<double, std::milli>(intervalEnd - intervalStart).count();
 			intervalStart = intervalEnd;
-			s_DetailLog << std::format("Lockstep timing: update {}, delay {} (allowance {}), worst ping {:.0f} ms, typical ping {:.0f} ms, margin {:.0f} ms, longest gap between updates {:.0f} ms, {} frames, waited {:.0f} ms in all and {:.0f} ms at most over {:.3f} ms. {}", s_SimUpdate, s_InputDelay, s_StallAllowance, s_PingSamplesMS.empty() ? 0.0 : *std::max_element(s_PingSamplesMS.begin(), s_PingSamplesMS.end()), InputDelayRule::GetTypicalPingMS(s_PingSamplesMS), InputDelayRule::GetMarginMS(DelaySamples(), g_TimerMan.GetDeltaTimeMS()), longestIntervalMS, s_FramesSinceTiming, totalWaitMS, longestWaitMS, elapsedMS, g_TimerMan.TakeSpeedStats()) << std::endl;
+			s_DetailLog << std::format("Lockstep timing: update {}, delay {} (allowance {}), worst ping {:.0f} ms, typical ping {:.0f} ms, margin {:.0f} ms, longest gap between updates {:.0f} ms, {} frames, waited {:.0f} ms in all and {:.0f} ms at most over {:.3f} ms. {}", s_SimUpdate, s_InputDelay, s_StallAllowance, s_PingSamplesMS.empty() ? 0.0 : *std::max_element(s_PingSamplesMS.begin(), s_PingSamplesMS.end()), InputDelayRule::GetTypicalPingMS(s_PingSamplesMS), InputDelayRule::GetMarginMS(s_PingSamplesMS, g_TimerMan.GetDeltaTimeMS()), longestIntervalMS, s_FramesSinceTiming, totalWaitMS, longestWaitMS, elapsedMS, g_TimerMan.TakeSpeedStats()) << std::endl;
 			longestIntervalMS = longestWaitMS = totalWaitMS = 0.0;
 			s_FramesSinceTiming = 0;
 		}
@@ -2404,7 +2395,7 @@ void NetLockstep::NoteStall() {
 
 std::string NetLockstep::AdaptInputDelay() {
 	if (s_Match) {
-		if (s_Match->Parallel() && s_Match->TakeStall()) {
+		if (s_Match->TakeStall()) {
 			NoteStall();
 		}
 		if (s_StallAllowance > 0 && s_SimUpdate - s_LastStallAllowanceChange > c_StallAllowanceDuration) {
@@ -2416,17 +2407,8 @@ std::string NetLockstep::AdaptInputDelay() {
 		if (!s_PingSamplesMS.empty() && s_SimUpdate % InputDelayRule::c_PingInterval != 0) {
 			return {};
 		}
-		double ping = 0;
-		if (s_Match->Parallel()) {
-			ping = s_Match->MeshRTT();
-		} else {
-			std::array<double, 4> rtt{};
-			for (int slot = 0; slot < c_PlayerCount; ++slot) {
-				rtt[slot] = s_Match->RTTMS(slot);
-			}
-			ping = s_LocalPlayer ? rtt[0] : InputDelayRule::PathMS(rtt, s_Participants);
-		}
-		if (s_Match->Parallel() && ping == 0) {
+		const double ping = s_Match->MeshRTT();
+		if (ping == 0) {
 			s_PingSamplesMS.clear();
 		}
 		if (ping > 0) {
@@ -2438,12 +2420,12 @@ std::string NetLockstep::AdaptInputDelay() {
 			}
 		}
 		if (!s_LocalPlayer) {
-			if (s_Match->Parallel() && !s_InputDelayIsFixed && s_PingSamplesMS.empty()) {
+			if (!s_InputDelayIsFixed && s_PingSamplesMS.empty()) {
 				s_Match->SetTarget(InputDelayRule::c_StartupDelay);
 			} else if (s_InputDelayIsFixed || s_PingSamplesMS.empty()) {
 				s_Match->SetTarget(s_InputDelay);
 			} else {
-				const auto wanted = InputDelayRule::GetWantedDelay(DelaySamples(), g_TimerMan.GetDeltaTimeMS(), s_StallAllowance, c_MaxInputDelay);
+				const auto wanted = InputDelayRule::GetWantedDelay(s_PingSamplesMS, g_TimerMan.GetDeltaTimeMS(), s_StallAllowance, c_MaxInputDelay);
 				s_Match->SetTarget(wanted);
 			}
 		}
@@ -2477,7 +2459,7 @@ std::string NetLockstep::AdaptInputDelay() {
 }
 
 void NetLockstep::LogInputDelayChange(long long newDelay) {
-	s_DetailLog << std::format("Lockstep delay: update {}, from {} to {} updates, worst ping {:.0f} ms, typical ping {:.0f} ms, margin {:.0f} ms, allowance {}.", s_SimUpdate, s_InputDelay, newDelay, s_PingSamplesMS.empty() ? 0.0 : *std::max_element(s_PingSamplesMS.begin(), s_PingSamplesMS.end()), InputDelayRule::GetTypicalPingMS(s_PingSamplesMS), InputDelayRule::GetMarginMS(DelaySamples(), g_TimerMan.GetDeltaTimeMS()), s_StallAllowance) << std::endl;
+	s_DetailLog << std::format("Lockstep delay: update {}, from {} to {} updates, worst ping {:.0f} ms, typical ping {:.0f} ms, margin {:.0f} ms, allowance {}.", s_SimUpdate, s_InputDelay, newDelay, s_PingSamplesMS.empty() ? 0.0 : *std::max_element(s_PingSamplesMS.begin(), s_PingSamplesMS.end()), InputDelayRule::GetTypicalPingMS(s_PingSamplesMS), InputDelayRule::GetMarginMS(s_PingSamplesMS, g_TimerMan.GetDeltaTimeMS()), s_StallAllowance) << std::endl;
 }
 
 namespace {
@@ -2490,7 +2472,7 @@ namespace {
 		const auto& links = s_Match->Links();
 		s_SentMessageCount = links.DatagramsSent();
 		s_LargestDatagramSent = links.MaxWireBytes();
-		// A guest only has a link to P1. P1 reports relay if any active guest uses it.
+		// Include any active link using a relay.
 		s_Relayed = false;
 		for (int slot = 0; slot < c_PlayerCount; ++slot) {
 			if (NetLockstep::IsParticipating(slot) && links.IsRelayed(slot)) {
@@ -2542,7 +2524,7 @@ void NetLockstep::Stop() {
 	if (s_Match) {
 		SendHeldBackMessages(s_ArtificialLossPercent, true);
 		for (int slot = 0; slot < c_PlayerCount; ++slot) {
-			if (slot != s_LocalPlayer && IsParticipating(slot) && (!slot || !s_LocalPlayer)) {
+			if (slot != s_LocalPlayer && IsParticipating(slot)) {
 				s_Log << std::format("Lockstep link: P{} waited {:.3f} ms for P{}.", s_LocalPlayer + 1, s_Group.waitedMS[slot], slot + 1) << std::endl;
 			}
 		}

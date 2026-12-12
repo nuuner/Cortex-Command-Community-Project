@@ -80,6 +80,13 @@ bool NetRecovery::Collect(Mask waiting, Replies& answers, const std::function<bo
 			}
 		}
 	}
+	// A guest may reply, then leave while another guest is still
+	// receiving. Only surviving requests belong in the correction.
+	for (int slot = 1; slot < 4; ++slot) {
+		if (!(Guests() & (1 << slot))) {
+			answers[slot].clear();
+		}
+	}
 	return true;
 }
 

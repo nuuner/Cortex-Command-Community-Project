@@ -1452,6 +1452,8 @@ def check_group(exe, output, count=4, chat=False, online=None, stats=None, force
         for slot in slots:
             log = (output / f"P{slot}/process.log").read_text(errors="replace")
             played = log.partition("first update released.")[2]
+            if not online:
+                assert f"Lockstep mesh: {count - 1} confirmed peers." in log, log[-2000:]
             largest = int(re.findall(r"largest datagram sent (\d+) bytes", played)[0])
             sent = int(re.findall(r"0 of (\d+) datagrams were thrown away", played)[0])
             assert 0 < int(launched[slot - 1]["max_wire_bytes"]) <= largest <= 1200 and sent > 0, log[-2000:]

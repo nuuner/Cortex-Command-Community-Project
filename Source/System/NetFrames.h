@@ -58,18 +58,6 @@ namespace RTE {
 		std::string Record(int slot, Tick tick) const;
 		static uint64_t Digest(const Frame& frame);
 
-		/// Legacy host decision path. Timing is supplied separately.
-		bool Submit(int slot, Tick tick, Lines lines);
-
-		/// Guest to host. The link supplies the slot. Simulation code checks event permissions.
-		static std::string EncodeInput(Tick tick, const Lines& lines);
-		bool SubmitInput(const NetLinks::Packet& packet, Tick* accepted = nullptr);
-
-		/// Host to guest. Deliver the records in order on NetLinks' input channel.
-		/// An invalid frame or input encodes to an empty vector or string respectively.
-		static std::vector<std::string> Encode(const Frame& frame);
-		std::optional<Frame> Receive(std::string_view record);
-
 	private:
 		Mask m_Active;
 		Tick m_Next;
@@ -79,11 +67,5 @@ namespace RTE {
 		std::array<std::string, 4> m_Reasons;
 		std::map<Tick, std::array<std::optional<Contribution>, 4>> m_Pending;
 		std::deque<Frame> m_Applied;
-
-		bool Queue(int slot, Contribution input);
-
-		// NetLinks delivers records in order, so only one frame can be in assembly.
-		std::optional<Frame> m_Decision;
-		Mask m_Received = 0;
 	};
 } // namespace RTE

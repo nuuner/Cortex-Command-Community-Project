@@ -21,16 +21,6 @@ double InputDelayRule::MeshRTT(const std::array<std::array<double, 4>, 4>& rtt, 
 	return slowest;
 }
 
-double InputDelayRule::PathMS(const std::array<double, 4>& rtt, uint8_t active) {
-	double slowest = 0.0;
-	for (size_t slot = 1; slot < rtt.size(); ++slot) {
-		if (active & (1 << slot)) {
-			slowest = std::max(slowest, rtt[slot]);
-		}
-	}
-	return slowest;
-}
-
 double InputDelayRule::GetTypicalPingMS(const std::deque<double>& pingSamplesMS) {
 	if (pingSamplesMS.empty()) {
 		return 0.0;
@@ -86,10 +76,6 @@ void InputDelayRule::Reset() {
 }
 
 bool InputDelayRule::Check() {
-	std::array<double, 4> ping{0, 30, 80, 400};
-	if (PathMS(ping, 3) != 30 || PathMS(ping, 7) != 80 || PathMS(ping, 15) != 400) {
-		return false;
-	}
 	bool allPassed = true;
 	auto expect = [&allPassed](const std::string& name, bool passed, const std::string& what) {
 		if (!passed) {

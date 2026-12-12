@@ -609,45 +609,47 @@ static bool CheckFrames() {
 		burst[p] = {std::string(6999, 'a' + p), std::to_string(p)};
 	}
 	NetFrames q(15, 31);
+	auto submit = [&](int slot, Tick tick, const Lines& lines) {
+		return q.Submit(slot, {tick, lines, slot ? 0 : 3});
+	};
 	for (int p: {3, 0, 2}) {
-		q.Submit(p, 31, burst[p]);
+		submit(p, 31, burst[p]);
 	}
 	expect("gap", !q.Commit());
-	expect("repeat", q.Submit(3, 31, burst[3]) && !q.Submit(3, 31, {}));
-	expect("empty", q.Submit(1, 31, {}));
+	expect("repeat", submit(3, 31, burst[3]) && !submit(3, 31, {}));
+	expect("empty", submit(1, 31, {}));
 	auto f = q.Commit();
 	expect("once", f && f->tick == 31 && f->inputs[3] == burst[3] && !q.Commit());
-	expect("immutable", !q.Submit(1, 31, burst[1]) && !q.Submit(3, 31, burst[3]));
+	expect("immutable", !submit(1, 31, burst[1]) && submit(3, 31, burst[3]));
 	if (!allPassed) {
 		return false;
 	}
 
 	// P2 and P3 leave with input queued for both the next and a later tick.
 	for (int p: {0, 1, 2, 3}) {
-		q.Submit(p, 33, burst[p]);
+		submit(p, 33, burst[p]);
 	}
 	expect("next only", !q.Commit() && q.Next() == 32);
-	q.Submit(1, 32, burst[1]);
-	q.Submit(2, 32, burst[2]);
+	submit(1, 32, burst[1]);
+	submit(2, 32, burst[2]);
 	for (int p: {2, 1, 1, 0, -1, 4}) {
 		q.Remove(p);
 	}
-	expect("removed", !q.Submit(1, 32, {}) && q.Submit(0, 32, {}) && q.Submit(3, 32, burst[3]));
+	expect("removed", !submit(1, 32, {}) && submit(0, 32, {}) && submit(3, 32, burst[3]));
 	auto departure = q.Commit();
 	auto later = q.Commit();
 	expect("departure", departure && departure->tick == 32 && departure->active == 9 && departure->removed == 6 && departure->inputs[1].empty() && departure->inputs[2].empty());
 	expect("future", later && later->tick == 33 && later->active == 9 && !later->removed && later->inputs[1].empty() && later->inputs[2].empty() && later->inputs[3] == burst[3]);
 	expect("frozen", f->active == 15 && !f->removed && f->inputs[2] == burst[2]);
-	expect("window", !q.Submit(-1, 34, {}) && !q.Submit(4, 34, {}) && q.Submit(0, 153, {}) && !q.Submit(0, 154, {}));
+	expect("window", !submit(-1, 34, {}) && !submit(4, 34, {}) && submit(0, 153, {}) && !submit(0, 154, {}));
 	const Lines oversized{std::string(7000, 'a'), "b"};
-	expect("bounds", !q.Submit(0, 34, oversized) && !q.Submit(0, 34, Lines(1001, "x")) && NetFrames::EncodeInput(34, oversized).empty());
+	expect("bounds", !submit(0, 34, oversized) && !submit(0, 34, Lines(1001, "x")) && NetFrames::Encode(Contribution{34, oversized}).empty());
 
-	const auto records = NetFrames::Encode(*f);
-	expect("decision and four parts", records.size() == 5);
-	if (!allPassed) {
-		return false;
+	// Send three maximum-size contributions on the same logical link.
+	std::vector<std::string> records;
+	for (Tick tick = 31; tick <= 33; ++tick) {
+		records.push_back(NetFrames::Encode(Contribution{tick, burst[0], 3}));
 	}
-	// Take the 21,000-byte aggregate through actual link fragmentation and ordering.
 	sockaddr_in address{};
 	address.sin_family = AF_INET;
 	address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -672,57 +674,33 @@ static bool CheckFrames() {
 	if (!allPassed) {
 		return false;
 	}
-	NetFrames guest(15, 31);
+	NetFrames guest(9, 31);
 	for (size_t i = 0; i + 1 < wire.size(); ++i) {
 		receiver.Accept(0, wire[i]);
 	}
 	for (size_t i = 0; i + 1 < records.size(); ++i) {
 		auto packet = receiver.Take();
-		expect("partial", packet && packet->payload == records[i] && !guest.Receive(packet->payload) && guest.Next() == 31);
+		expect("partial", packet && packet->payload == records[i] && guest.Accept(*packet) && !guest.Commit());
 	}
 	expect("last fragment withheld", !receiver.Take() && receiver.Accept(0, wire.back()));
 	auto finalPacket = receiver.Take();
-	auto delivered = finalPacket ? guest.Receive(finalPacket->payload) : std::nullopt;
-	expect("ordered", delivered && delivered->tick == 31 && delivered->active == 15 && delivered->inputs == f->inputs && guest.Next() == 32);
-	for (const auto& record: records) {
-		expect("no replay", !guest.Receive(record));
+	expect("ordered", finalPacket && guest.Accept(*finalPacket) && guest.Next() == 31);
+	for (Tick tick = 31; tick <= 33; ++tick) {
+		expect("local", guest.Submit(3, {tick, {}}));
+		auto frame = guest.Commit();
+		expect("once", frame && frame->inputs[0] == burst[0] && guest.Accept({0, records[tick - 31]}) && !guest.Commit());
 	}
-
-	auto parts = NetFrames::Encode(*departure);
-	expect("sparse records", parts.size() == 3);
-	if (!allPassed) {
-		return false;
-	}
-	auto future = NetFrames::Encode(*later);
-	auto wrongMask = *departure;
-	wrongMask.active = 11;
-	wrongMask.removed = 4;
-	auto other = NetFrames::Encode(wrongMask);
-	expect("fixtures", future.size() == 3 && other.size() == 4);
-	if (!allPassed) {
-		return false;
-	}
-	expect("decision", !guest.Receive(parts[0]) && !guest.Receive(parts[1]));
-	expect("invalid part", !guest.Receive(future.back()) && !guest.Receive(other.back()) && !guest.Receive(parts.back().substr(0, parts.back().size() - 1)) && !guest.Receive(parts.back() + "x"));
-	auto sparse = guest.Receive(parts.back());
-	expect("sparse", sparse && sparse->removed == 6 && sparse->active == 9 && sparse->inputs == departure->inputs);
-	wrongMask.tick = 33;
-	wrongMask.removed = 0;
-	for (const auto& record: NetFrames::Encode(wrongMask)) {
-		expect("cannot rejoin", !guest.Receive(record));
-	}
-	expect("next after departure", !guest.Receive(future[0]) && !guest.Receive(future[1]) && guest.Receive(future[2]) && guest.Next() == 34);
 
 	NetFrames host(13, 31);
-	const auto input = NetFrames::EncodeInput(31, burst[3]);
-	expect("sender", !input.empty() && !host.SubmitInput({0, input}) && !host.SubmitInput({1, input}) && !host.SubmitInput({3, records.back()}));
-	expect("malformed", !host.SubmitInput({3, input.substr(0, input.size() - 1)}) && !host.SubmitInput({3, input + "x"}) && !host.SubmitInput({3, ""}));
+	const auto input = NetFrames::Encode(Contribution{31, burst[3]});
+	expect("sender", !input.empty() && !host.Accept({0, input}) && !host.Accept({1, input}) && !host.Accept({3, records.back()}));
+	expect("malformed", !host.Accept({3, input.substr(0, input.size() - 1)}) && !host.Accept({3, input + "x"}) && !host.Accept({3, ""}));
 	// A count of 1,001 zero-length lines and one 7,001-byte line are well formed but over the limits.
-	const std::string header = input.substr(0, 9);
-	expect("wire bounds", !host.SubmitInput({3, header + "\x03\xe9" + std::string(2002, '\0')}) && !host.SubmitInput({3, header + std::string("\0\1\x1b\x59", 4) + std::string(7001, 'a')}));
+	const std::string header = input.substr(0, 11);
+	expect("wire bounds", !host.Accept({3, header + "\x03\xe9" + std::string(2002, '\0')}) && !host.Accept({3, header + std::string("\0\1\x1b\x59", 4) + std::string(7001, 'a')}));
 	Tick accepted = -1;
-	expect("invalid receipt", !host.SubmitInput({3, input + "x"}, &accepted) && accepted == -1);
-	expect("guest input", host.SubmitInput({3, input}, &accepted) && accepted == 31 && host.SubmitInput({2, NetFrames::EncodeInput(31, {})}) && host.Submit(0, 31, {}));
+	expect("invalid receipt", !host.Accept({3, input + "x"}, &accepted) && accepted == -1);
+	expect("guest input", host.Accept({3, input}, &accepted) && accepted == 31 && host.Accept({2, NetFrames::Encode(Contribution{31, {}})}) && host.Submit(0, {31, {}, 3}));
 	auto bound = host.Commit();
 	expect("link identity", bound && bound->inputs[3] == burst[3] && bound->inputs[2].empty());
 	return allPassed;
@@ -869,8 +847,7 @@ static bool CheckMeshBoundary() {
 	return allPassed;
 }
 
-// Start directly after launch so the fixture can isolate the control and
-// history paths even before group link setup runs in the menu.
+// Start directly after launch to isolate the control and history paths.
 namespace RTE {
 	bool CheckMatchRepair() {
 		using namespace std::chrono_literals;
@@ -898,7 +875,6 @@ namespace RTE {
 		NetMatch host(NetLinks(0, NetSocket::OpenUDP()), 7, 0, 42);
 		NetMatch guest(NetLinks(2, NetSocket::OpenUDP()), 7, 2, 42);
 		auto bindLocal = [](NetMatch& match, NetMatch& peer) {
-			match.m_Mesh.emplace(match.m_Local, 7, 42);
 			match.m_Loaded = match.m_ControlPeers;
 			match.m_InitialDelay = 3;
 			match.m_Agreement = "ready";
@@ -976,10 +952,11 @@ static bool CheckMatchWaits() {
 	std::this_thread::sleep_for(2ms);
 	// P2 delivers a real fragmented record. P3 sends nothing.
 	guest.SetSender([&](int, const sockaddr_in&, std::string_view wire) { return links.Accept(1, wire); });
-	expect("transfer", guest.Send(0, NetFrames::EncodeInput(1, {std::string(5000, 'a')})));
+	expect("transfer", guest.Send(0, NetFrames::Encode(Contribution{1, {std::string(5000, 'a')}})));
 	guest.Pump();
 	expect("received", links.LastHeard(1) > silentSince);
 	NetMatch match(std::move(links), 7, 0, 0);
+	match.Loaded(42);
 	const auto start = silentSince - 130s;
 	expect("live links can stall", match.WaitStatus(start, Clock::now(), 10s).stalled);
 	match.Pump();
@@ -989,47 +966,6 @@ static bool CheckMatchWaits() {
 	expect("P2 cannot mask silent P3", quiet.silent && quiet.slot == 2 && !quiet.stalled);
 	expect("loading grace", !match.WaitStatus(start, silentSince + 11s, 120s).silent);
 
-	// P2 has loaded. Deliver a late failure on either side of the final
-	// guest's load to exercise both orders at P1's first commit boundary.
-	for (bool late: {false, true}) {
-		NetLinks host, p2(1), p3(2);
-		address.sin_port = htons(34567);
-		expect("bind first loader", host.Bind(1, address, 11) && p2.Bind(0, address, 11));
-		address.sin_port = htons(34568);
-		expect("bind last loader", host.Bind(2, address, 22) && p3.Bind(0, address, 22));
-		NetMatch launch(std::move(host), 7, 0, 0);
-		p2.SetSender([&](int, const sockaddr_in&, std::string_view wire) { return launch.Links().Accept(1, wire); });
-		p3.SetSender([&](int, const sockaddr_in&, std::string_view wire) { return launch.Links().Accept(2, wire); });
-		launch.Loaded(42);
-		launch.Submit(1, {}, 1, 23, false);
-		auto loaded = [&](NetLinks& link) {
-			expect("send load", link.Send(0, "loaded 000000000000002a", NetLinks::Channel::Control) &&
-			       link.Send(0, NetFrames::EncodeInput(1, {})));
-			link.Flush();
-			launch.Pump();
-		};
-		NetMatch early(std::move(p2), 7, 1, 0);
-		early.Loaded(42);
-		early.Submit(1, {}, 1, 23, false);
-		early.Pump();
-		early.Links().Flush();
-		launch.Pump();
-		expect("no early decision", !launch.Take() && launch.Error().empty());
-		expect("request cancellation", early.RequestLoadCancellation());
-		early.Pump();
-		if (late) {
-			loaded(p3);
-		}
-		early.Links().Flush();
-		if (!late) {
-			loaded(p3);
-		} else {
-			launch.Pump();
-		}
-		const auto frame = launch.Take();
-		expect("failure before commitment", late || (!frame && launch.Next() == 1 && launch.Error().find("could not load") != std::string::npos));
-		expect("failure after commitment", !late || (frame && frame->tick == 1 && launch.Error().empty()));
-	}
 	// The input and control channels may overtake each other. Hold just the
 	// start release, then consume P1's first input without returning P2's.
 	enum class Fault { Load, Hash, Final, Boundary };
@@ -1144,6 +1080,117 @@ static bool CheckMatchWaits() {
 	return allPassed;
 }
 
+static bool CheckGroupLaunch() {
+	using namespace std::chrono_literals;
+	bool allPassed = true;
+	auto expect = [&](std::string_view name, bool passed) {
+		if (!passed) {
+			std::cerr << "Security check failed: group launch " << name << std::endl;
+			allPassed = false;
+		}
+	};
+	for (Mask active: {15, 13, 7}) {
+		const bool cancel = active == 7;
+		std::array<std::optional<NetMatch>, 4> matches;
+		std::array<sockaddr_in, 4> addresses{};
+		std::array<NetLinks, 4> links{NetLinks(0, NetSocket::OpenUDP()), NetLinks(1, NetSocket::OpenUDP()),
+		                              NetLinks(2, NetSocket::OpenUDP()), NetLinks(3, NetSocket::OpenUDP())};
+		for (int slot = 0; slot < 4; ++slot) {
+			if (!(active & (1 << slot))) {
+				continue;
+			}
+			auto& address = addresses[slot];
+			address.sin_family = AF_INET;
+			address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+			socklen_t size = sizeof(address);
+			auto* endpoint = reinterpret_cast<sockaddr*>(&address);
+			expect("loopback", !bind(links[slot].Socket(), endpoint, size) && !getsockname(links[slot].Socket(), endpoint, &size));
+			if (slot) {
+				expect("admission", links[0].Bind(slot, address, slot, 42) && links[slot].Bind(0, addresses[0], slot, 42));
+			}
+		}
+		// In the sparse group both guests can reach only P1.
+		if (active == 13) {
+			for (int guest: {2, 3}) {
+				links[guest].SetSender([&](int socket, const sockaddr_in& endpoint, std::string_view wire) {
+					return endpoint.sin_port != addresses[0].sin_port ||
+					       sendto(socket, wire.data(), static_cast<int>(wire.size()), 0, reinterpret_cast<const sockaddr*>(&endpoint), sizeof(endpoint)) == static_cast<int>(wire.size());
+				});
+			}
+		}
+		for (int slot = 0; slot < 4; ++slot) {
+			if (active & (1 << slot)) {
+				matches[slot].emplace(std::move(links[slot]), active, slot, 42);
+				matches[slot]->Loaded(cancel && slot == 2 ? 99 : 77);
+			}
+		}
+		for (int round = 0; round < 200; ++round) {
+			for (auto& match: matches) {
+				if (match) {
+					match->Pump();
+				}
+			}
+			if (!matches[0]->Error().empty() || std::all_of(matches.begin(), matches.end(), [](const auto& m) { return !m || m->ReleasedForPlay(); })) {
+				break;
+			}
+			std::this_thread::sleep_for(1ms);
+		}
+		if (cancel) {
+			expect("failed load", !matches[0]->Error().empty() && !matches[0]->ReleasedForPlay() && !matches[1]->ReleasedForPlay());
+			continue;
+		}
+		int pairCount = 0;
+		for (int a = 0; a < 4; ++a) {
+			if (matches[a]) {
+				expect("released", matches[a]->ReleasedForPlay() && matches[a]->Error().empty());
+				for (int b = a + 1; b < 4; ++b) {
+					if (matches[b] && matches[a]->RTTMS(b) && matches[b]->RTTMS(a)) {
+						++pairCount;
+					}
+				}
+			}
+		}
+		expect("all active pairs", (active == 15 && pairCount == 6) || (active == 13 && pairCount == 3 && !matches[0]->RTTMS(1)));
+		if (active == 13) {
+			expect("forwarded pair", !matches[2]->Links().DirectEndpoint(3) && !matches[3]->Links().DirectEndpoint(2));
+		}
+		for (int slot = 0; slot < 4; ++slot) {
+			if (matches[slot]) {
+				matches[slot]->Submit(1, {std::to_string(slot)}, 1, 23, false);
+			}
+		}
+		for (int round = 0; round < 8; ++round) {
+			for (auto& match: matches) {
+				if (match) {
+					match->Pump();
+				}
+			}
+		}
+		for (auto& match: matches) {
+			if (match) {
+				const auto frame = match->Take();
+				expect("all origins", frame && frame->active == active && frame->inputs[2] == Lines{"2"} && frame->inputs[3] == Lines{"3"});
+			}
+		}
+		if (active == 15) {
+			NetMesh paths(0, active, 42);
+			paths.Pump(matches[0]->Links());
+			for (int slot = 1; slot < 4; ++slot) {
+				auto report = "paths " + std::string(9, '\0');
+				for (int other = 0; other < 4; ++other) {
+					report[7 + 2 * other] = slot != other;
+				}
+				report.back() = 1;
+				expect("late report", paths.Report({slot, report, NetLinks::Clock::now() - 3s}) && !paths.Confirmed() && !paths.TakeStall());
+				report.back() = 0;
+				expect("new report", paths.Report({slot, report}));
+			}
+			expect("all fresh", paths.Confirmed());
+		}
+	}
+	return allPassed;
+}
+
 static bool CheckRecovery() {
 	bool allPassed = true;
 	auto expect = [&allPassed](std::string_view name, bool passed) {
@@ -1168,14 +1215,53 @@ static bool CheckRecovery() {
 	recovery.Remove(3);
 	expect("failed guest removed", recovery.CanResume());
 	NetFrames frames(15, 401);
-	expect("pending", frames.Submit(2, 401, {"departing"}) && frames.Submit(1, 401, {"stale"}));
+	expect("pending", frames.Submit(2, {401, {"departing"}}) && frames.Submit(1, {401, {"stale"}}));
 	frames.Remove(2);
 	frames.ResetPending();
-	expect("delay gap", frames.Submit(0, 401, {}) && frames.Submit(3, 401, {}) && !frames.Commit());
-	expect("replayed input", frames.Submit(1, 401, {"replayed"}));
+	expect("delay gap", frames.Submit(0, {401, {}, 3}) && frames.Submit(3, {401, {}}) && !frames.Commit());
+	expect("replayed input", frames.Submit(1, {401, {"replayed"}}));
 	auto next = frames.Commit();
 	expect("one removal", next && next->tick == 401 && next->active == 11 && next->removed == 4 &&
 	                      next->inputs[1] == Lines{"replayed"} && next->inputs[2].empty() && !frames.Commit());
+	// P3 has already received P1's release. P2 must reject the direct
+	// packet without acknowledging it, then accept the retry exactly once.
+	sockaddr_in address{};
+	address.sin_family = AF_INET;
+	address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	address.sin_port = htons(34567);
+	NetLinks guest(1), host(0), origin(2);
+	const int peer = 2;
+	expect("epoch links", guest.Bind(0, address, 11, 42) && host.Bind(1, address, 11, 42, 1) &&
+	       guest.BindPair(peer, 33, 42, 0) && guest.AddPath(peer, Route::Direct, address) &&
+	       origin.BindPair(1, 33, 42, 0) && origin.AddPath(1, Route::Direct, address));
+	guest.SetSender([&](int, const sockaddr_in&, std::string_view wire) { return origin.AcceptFrom(address, wire); });
+	origin.SetSender([&](int, const sockaddr_in&, std::string_view wire) { return guest.AcceptFrom(address, wire); });
+	guest.Flush();
+	origin.Flush();
+	guest.ExpectRelease(1);
+	origin.SetScope(42, 1);
+	std::string futureEpochPacket;
+	origin.SetSender([&](int, const sockaddr_in&, std::string_view wire) {
+		if (wire.starts_with("CCL2") && wire.size() > NetFragments::c_LinkHeaderBytes) {
+			futureEpochPacket = wire;
+		}
+		return true;
+	});
+	expect("send early action", origin.Send(1, NetFrames::Encode(Contribution{401, {"jump"}})));
+	origin.Flush();
+	expect("before P1 release", !futureEpochPacket.empty() && !guest.Accept(peer, futureEpochPacket) && !guest.Take());
+	host.SetSender([&](int, const sockaddr_in&, std::string_view wire) { return guest.Accept(0, wire); });
+	expect("send release", host.Send(1, "resume", NetLinks::Channel::Control));
+	host.Flush();
+	expect("after P1 release", guest.Take(NetLinks::Channel::Control).value_or(NetLinks::Packet{}).payload == "resume" &&
+	       guest.Accept(peer, futureEpochPacket) && !guest.Accept(peer, futureEpochPacket));
+	NetFrames resumed(7, 401);
+	resumed.ResetPending(1);
+	auto action = guest.Take();
+	expect("one delivery", action && resumed.Accept(*action) && !guest.Take());
+	expect("other origins", resumed.Submit(0, {401, {}, 3}) && resumed.Submit(1, {401, {}}));
+	auto applied = resumed.Commit();
+	expect("one simulated action", applied && applied->inputs[peer] == Lines{"jump"} && !resumed.Commit());
 	return allPassed;
 }
 
@@ -1478,6 +1564,9 @@ static bool CheckMeshLinks() {
 	staleEcho[28] = 1;
 	p3.SetScope(41, 1);
 	expect("fresh challenge on epoch change", !p3.AcceptFrom(other, staleEcho));
+	host.RemovePairs();
+	expect("cancel forwarding only", !host.AcceptFrom(server, original) && host.Send(1, "cancel", Channel::Control));
+	host.SetScope(41, 0);
 	host.Unbind(2);
 	expect("departed target", !host.AcceptFrom(server, original));
 	p3.RemovePairs();
@@ -1601,6 +1690,18 @@ static bool CheckLinks() {
 	expect("healthy reply retained", !repair.Pump(responders, true) && repair.Take(1) == "N" && repair.Take(2) == "Y");
 	expect("retry only P2", repair.Request(2, request) && reply(1, 2, 2) && !repair.Pump(responders, true) && repair.Take(1) == "Y");
 	expect("unsolicited reply", reply(2, 2, 1) && repair.Pump(responders, true) == 2 && !repair.RejectReply(2));
+	// P2 replied first but then departed before P3 replied. Its answer
+	// cannot influence the surviving group's correction request.
+	NetRecovery::Replies answers;
+	int round = 0;
+	expect("request before departure", repair.Request(6, request));
+	expect("discard departed reply", repair.Collect(6, answers, [&]() {
+		if (++round == 1) {
+			return reply(1, 3, 3) && !repair.Pump(responders, true);
+		}
+		repair.Remove(1);
+		return round == 2 && reply(2, 3, 2) && !repair.Pump(responders, true);
+	}) && answers[1].empty() && answers[2] == "Y");
 	const std::string first(1107, 'a');
 	const std::string original = first + "end";
 	const auto a0 = wire(1, 11, 1, 0, 2, first);
@@ -2235,10 +2336,11 @@ bool SecurityCheck::Run() {
 	bool meshBoundaryPassed = CheckMeshBoundary();
 	bool meshRepairPassed = CheckMatchRepair();
 	bool waitsPassed = CheckMatchWaits();
+	bool groupPassed = CheckGroupLaunch();
 	bool recoveryPassed = CheckRecovery();
 	bool lockDownPassed = CheckLockDown();
 	bool settingsNamesPassed = CheckSettingsNames(); // Last, since it changes the settings in memory.
-	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && fragmentsPassed && lobbyServerPassed && inputLinesPassed && literalParserPassed && networkRulesPassed && permissionsPassed && rosterPassed && linksPassed && meshLinksPassed && meshRoutesPassed && framesPassed && meshFramesPassed && meshBoundaryPassed && meshRepairPassed && waitsPassed && recoveryPassed && lockDownPassed && settingsNamesPassed;
+	bool allPassed = untrustedInputPassed && strictReadingPassed && rebuildPacketPassed && controlSchemePassed && fragmentsPassed && lobbyServerPassed && inputLinesPassed && literalParserPassed && networkRulesPassed && permissionsPassed && rosterPassed && linksPassed && meshLinksPassed && meshRoutesPassed && framesPassed && meshFramesPassed && meshBoundaryPassed && meshRepairPassed && waitsPassed && groupPassed && recoveryPassed && lockDownPassed && settingsNamesPassed;
 	if (allPassed) {
 		std::cerr << "Security check passed." << std::endl;
 	}

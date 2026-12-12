@@ -24,9 +24,6 @@ namespace RTE {
 		/// Worst active direction. GetWantedDelay converts the RTT to one-way transit.
 		static double MeshRTT(const std::array<std::array<double, 4>, 4>& rtt, Mask active);
 
-		/// Half the slowest active guest RTT to reach the host and half to reach every guest, including the origin.
-		static double PathMS(const std::array<double, 4>& rtt, uint8_t active);
-
 		/// Gets the typical one of the measurements: the middle one, or the higher of the two in the middle.
 		/// @param pingSamplesMS The measurements, in milliseconds.
 		/// @return The typical measurement, or 0 when there are none.

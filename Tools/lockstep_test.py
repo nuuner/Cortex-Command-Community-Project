@@ -208,11 +208,11 @@ def check_recovery(options, logs, records, stopped):
     expected = set(dict(options.drop))
     if options.drop_during_rebuild:
         expected.add(options.drop_during_rebuild)
-    if options.fail_rebuild:
-        expected.add(options.fail_rebuild)
-        assert logs[options.fail_rebuild - 1].count("Lockstep failed rebuild verification") == 10
+    for guest in options.fail_rebuild:
+        expected.add(guest)
+        assert logs[guest - 1].count("Lockstep failed rebuild verification") == 10
         if options.malformed_reply:
-            assert logs[0].count(f"Lockstep invalid recovery reply from P{options.fail_rebuild}.") == 10
+            assert logs[0].count(f"Lockstep invalid recovery reply from P{guest}.") == 10
             assert not any("Host verification failed" in log for log in logs)
     assert stopped == expected, f"Departures {stopped} instead of {expected}"
     resumed = re.compile(r"Lockstep resumed: epoch (\d+) update (\d+) hash ([0-9a-f]{16})")
@@ -238,7 +238,7 @@ def check_recovery(options, logs, records, stopped):
             continue
         assert before(trace) == prefix, f"P{slot} diverged before fault"
         assert resumed.findall(log) == result, f"P{slot} resumed differently"
-        for departed in (options.drop_during_rebuild, options.fail_rebuild):
+        for departed in (options.drop_during_rebuild, *options.fail_rebuild):
             if departed:
                 assert f"Lockstep removed: P{departed} at {boundary}." in log
         if rebuild:
@@ -247,12 +247,12 @@ def check_recovery(options, logs, records, stopped):
             if options.two_cpus:
                 assert cpus[0] == "12 3 35 99", cpus
             # Check every post-rebuild frame, including the original delay gap.
-            # The host sees guest submissions, guests see every ordered input.
+            # Each survivor receives every other origin once.
             received = re.findall(r"Lockstep receive: (\d+) (\d+) P(\d+)", log.split("Lockstep resumed:")[-1])
             assert all(e == epoch and int(t) >= int(boundary) for e, t, _ in received)
             last = int(re.search(r"ran (\d+) updates", log)[1])
-            for sender in range(2 if slot == 1 else 1, options.players + 1):
-                if options.players == 2 and sender == slot:
+            for sender in range(1, options.players + 1):
+                if sender == slot:
                     continue
                 ticks = [int(t) for _, t, player in received if int(player) == sender and int(t) <= last]
                 expected_ticks = [] if sender in stopped else list(range(int(boundary), last + 1))
@@ -311,7 +311,7 @@ def main():
     parser.add_argument("--force-fog-desync", type=int, metavar="UPDATE", help="change only P2's team's fog on the selected guests")
     parser.add_argument("--force-gold-desync", type=int, metavar="UPDATE", help="change a team's gold on the selected guests to force a shared rebuild")
     parser.add_argument("--drop-during-rebuild", type=int, metavar="SLOT", help="kill this guest while receiving the host snapshot")
-    parser.add_argument("--fail-rebuild", type=int, metavar="SLOT", help="keep one guest from verifying the snapshot through the retry limit")
+    parser.add_argument("--fail-rebuild", action="append", default=[], type=int, metavar="SLOT", help="fail a guest through the retry limit (repeat for group abort)")
     parser.add_argument("--malformed-reply", action="store_true", help="send a truncated recovery reply from the --fail-rebuild guest")
     parser.add_argument("--fail-correction", action="store_true", help="fail a guest's correction verification to exercise rebuild fallback")
     parser.add_argument("--fail-host-verification", action="store_true", help="require the host to stop after failing its own verification")
@@ -343,8 +343,11 @@ def main():
     recovery = bool(options.force_resync or options.force_desync or options.force_fog_desync or options.force_gold_desync)
     if options.malformed_reply and not options.fail_rebuild:
         parser.error("--malformed-reply requires --fail-rebuild SLOT")
-    if options.fail_rebuild is not None and (not options.force_resync or not 1 < options.fail_rebuild <= options.players):
+    if any(not options.force_resync or not 1 < guest <= options.players for guest in options.fail_rebuild):
         parser.error("--fail-rebuild requires an active guest and --force-resync")
+    if len(set(options.fail_rebuild)) != len(options.fail_rebuild) or options.drop_during_rebuild in options.fail_rebuild:
+        parser.error("rebuild faults require distinct guests")
+    group_abort = options.fail_host_verification or len(options.fail_rebuild) >= 2
     if options.desync_slots or options.drop_during_rebuild is not None or options.fail_rebuild or options.fail_correction or options.fail_host_verification:
         if not explicit_roster or not recovery:
             parser.error("group recovery tests require --players and a forced fault")
@@ -445,7 +448,7 @@ def main():
                     net_log["CCCP_NET_TEST_PLAY"] = "1"
                 if options.drop_during_rebuild == slot:
                     net_log["CCCP_NET_TEST_DROP_REBUILD"] = "1"
-                if slot == options.fail_rebuild:
+                if slot in options.fail_rebuild:
                     net_log["CCCP_NET_TEST_FAIL_REBUILD"] = "1"
                     if options.malformed_reply:
                         net_log["CCCP_NET_TEST_MALFORMED_REPLY"] = "1"
@@ -482,7 +485,7 @@ def main():
                     stop_process(processes[slot - 1])
                     stopped.add(slot)
             timed_out = time.monotonic() >= deadline
-            if timed_out or (not options.attack and not options.fail_host_verification and 1 not in stopped and any(p.returncode for i, p in enumerate(processes, 1) if i not in stopped and i != options.fail_rebuild)):
+            if timed_out or (not options.attack and not group_abort and 1 not in stopped and any(p.returncode for i, p in enumerate(processes, 1) if i not in stopped and i not in options.fail_rebuild)):
                 for process in processes:
                     stop_process(process)
                 break
@@ -496,15 +499,17 @@ def main():
             detail = ("Lockstep timing", "Lockstep wait", "Lockstep delay")
             report = "\n".join(line for line in report.splitlines() if ("Lockstep" in line or "break" in line or "seconds" in line) and not any(kind in line for kind in detail))
             print(f"{name}: exit code {process.returncode}\n{report}")
-            if names.index(name) + 1 == options.fail_rebuild:
+            if not group_abort and names.index(name) + 1 in options.fail_rebuild:
                 assert process.returncode == 1 and "removed you" in report
-                stopped.add(options.fail_rebuild)
+                stopped.add(names.index(name) + 1)
             if names.index(name) + 1 not in stopped:
                 failed |= process.returncode != (1 if 1 in stopped else 0)
 
-        if options.fail_host_verification:
+        if group_abort:
             for name, log in logs.items():
                 game = log.read_bytes()[log_starts[name]:]
+                if names.index(name) + 1 in options.fail_rebuild:
+                    assert game.count(b"Lockstep failed rebuild verification") == 10
                 assert b"Host verification failed" in game and b"Lockstep resumed:" not in game, name
             assert not timed_out and all(p.returncode == 1 for p in processes)
             print("Host verification failed. All processes stopped without resuming.")
@@ -524,8 +529,7 @@ def main():
                 failed = True
             if explicit_roster:
                 group_logs.append(last_game)
-                if options.players == 2 and name == "joiner":
-                    assert not re.search(r"Lockstep receive: \d+ \d+ P2 ", last_game), "Guest received its own input"
+                assert not re.search(rf"Lockstep receive: \d+ \d+ P{names.index(name) + 1} ", last_game), "Received own input"
                 if names.index(name) + 1 in stopped or 1 in stopped:
                     continue
                 if DELAY.findall(last_game) != DELAY.findall(group_logs[0]):
@@ -599,14 +603,12 @@ def main():
             paths = delivery_times(group_logs)
             expected = {(origin, destination) for origin in range(1, options.players + 1)
                         for destination in range(1, options.players + 1) if origin != destination}
-            if options.players > 2:  # Transitional group decisions still echo guest inputs.
-                expected.update((guest, guest) for guest in guests)
             if options.updates > 30 and (set(paths) != expected or any(min(samples) < 0 for samples in paths.values())):
                 print("Missing or negative input delivery timings.")
                 failed = True
             upload = UPLOAD.search(group_logs[0])
             waits = {(int(local), int(peer)) for game in group_logs for local, _, peer in LINK.findall(game)}
-            if not upload or int(upload[1]) <= 0 or waits != {path for path in expected if 1 in path}:
+            if not upload or int(upload[1]) <= 0 or waits != expected:
                 print("Incomplete host upload or per-link waits.")
                 failed = True
             if options.real_time or options.windowed:

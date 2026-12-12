@@ -42,6 +42,7 @@ namespace {
 		std::array<std::string, c_MaxPieces> pieces;
 		uint8_t count = 0;
 		uint8_t received = 0;
+		Clock::time_point arrived{};
 	};
 
 	struct Stream {
@@ -138,6 +139,7 @@ struct NetLinks::State {
 	uint64_t heartbeats = 0;
 	std::optional<uint32_t> releaseEpoch;
 	uint64_t nextMatch = 0;
+	bool forwarding = true;
 	Clock::duration longestSilence{};
 
 	State(int localSlot, int ownedSocket): local(localSlot), socket(ownedSocket) {}
@@ -366,7 +368,13 @@ bool NetLinks::AddPath(int slot, Route path, const sockaddr_in& endpoint) {
 	return true;
 }
 
+const sockaddr_in* NetLinks::DirectEndpoint(int slot) const {
+	const auto* peer = m_State->Find(slot);
+	return peer ? peer->routes.Direct() : nullptr;
+}
+
 void NetLinks::RemovePairs() {
+	m_State->forwarding = false;
 	if (m_State->local) {
 		for (int slot = 1; slot < 4; ++slot) {
 			m_State->peers[slot].reset();
@@ -438,6 +446,7 @@ std::chrono::milliseconds NetLinks::LongestSilence() const {
 }
 
 void NetLinks::SetScope(uint64_t match, uint32_t epoch) {
+	m_State->forwarding = match && epoch != c_ReturnEpoch;
 	if (m_State->local) {
 		for (int slot = 1; slot < 4; ++slot) {
 			if (auto* pair = m_State->Find(slot); pair && (pair->match != match || epoch == c_ReturnEpoch)) {
@@ -573,7 +582,7 @@ bool NetLinks::Receive(int slot, Route path, std::string_view wire) {
 			// Check both live roster entries and replace only the outer session.
 			// Neither host leg acknowledges or queues the inner sequence.
 			Peer* destination = m_State->Find(target);
-			if (sender != slot || !destination || destination->match != match || destination->epoch != epoch) {
+			if (!m_State->forwarding || sender != slot || !destination || destination->match != match || destination->epoch != epoch) {
 				return false;
 			}
 			auto leg = destination->routes.Preferred();
@@ -665,6 +674,7 @@ bool NetLinks::Receive(int slot, Route path, std::string_view wire) {
 				auto& incoming = stream.incoming[sequence - i];
 				incoming.count = incoming.received = 1;
 				incoming.pieces[0] = records[i];
+				incoming.arrived = Clock::now();
 			}
 		} else {
 			Incoming& incoming = stream.incoming[sequence];
@@ -674,6 +684,7 @@ bool NetLinks::Receive(int slot, Route path, std::string_view wire) {
 			incoming.count = count;
 			incoming.pieces[index] = wire;
 			++incoming.received;
+			incoming.arrived = Clock::now();
 		}
 		while (stream.contiguous < UINT32_MAX) {
 			auto next = stream.incoming.find(stream.contiguous + 1);
@@ -713,7 +724,7 @@ std::optional<NetLinks::Packet> NetLinks::TakeNext(std::optional<Channel> channe
 		Stream& stream = peer->streams[index / 4];
 		if (stream.taken < stream.contiguous) {
 			auto message = stream.incoming.extract(++stream.taken);
-			Packet result{slot, {}};
+			Packet result{slot, {}, message.mapped().arrived};
 			for (size_t j = 0; j < message.mapped().count; ++j) {
 				result.payload += message.mapped().pieces[j];
 			}
@@ -753,6 +764,12 @@ bool NetLinks::AcceptFrom(const sockaddr_in& source, std::string_view wire) {
 			}
 			const auto nonce = Read<uint64_t>(header);
 			if (!echo) {
+				// Our first challenge can beat P1's offer to this guest. Now
+				// that the peer is listening, allow one immediate retry. A
+				// matching echo in this batch will cancel it before Flush.
+				if (nonce && candidate->nonce && candidate->firstChallenge) {
+					candidate->retry = {};
+				}
 				return nonce && m_State->Write(*peer, Route::Direct, source, Probe(m_State->local, slot, *peer, nonce, true));
 			}
 			if (!candidate->Confirm(nonce)) {
