@@ -250,6 +250,8 @@ void HandleEarlyMainArgs(int argCount, char** argValue) {
 			NetLockstep::SetForcedResyncUpdate(std::atoll(argValue[++i]));
 		} else if (!lastArg && currentArg == "-net-force-desync") {
 			NetLockstep::SetForcedDesyncUpdate(std::atoll(argValue[++i]));
+		} else if (!lastArg && currentArg == "-net-force-gold-desync") {
+			NetLockstep::SetForcedGoldDesyncUpdate(std::atoll(argValue[++i]));
 		} else if (!lastArg && currentArg == "-net-force-fog-desync") {
 			NetLockstep::SetForcedFogDesyncUpdate(std::atoll(argValue[++i]));
 		} else if (!lastArg && currentArg == "-net-attack") {

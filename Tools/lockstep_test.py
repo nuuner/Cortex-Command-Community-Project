@@ -109,6 +109,7 @@ def main():
     parser.add_argument("--receive-buffer", type=int, metavar="BYTES", help="have each one keep only this many bytes of what comes in before taking it, as some machines do")
     parser.add_argument("--force-resync", type=int, metavar="UPDATE", help="have the host rebuild both games from its own at this sim update, as it does when the joiner can't be corrected with less")
     parser.add_argument("--force-desync", type=int, metavar="UPDATE", help="have the joiner throw its simulation off at this sim update, for the two to find out and recover from")
+    parser.add_argument("--force-gold-desync", type=int, metavar="UPDATE", help="have the joiner change a team's gold and throw its simulation off at this sim update, which recreating objects can't mend, so the host has to rebuild both games")
     parser.add_argument("--input-burst", type=int, metavar="UPDATE", help="give the host a long wait's worth of input in this one sim update, as it gets after a wait: mouse movement in a row, gamepad stick movement, then mouse movement between wheel turns, which takes more than one packet to send")
     parser.add_argument("--fog", action="store_true", help="play with fog of war, which has the actors reveal the map with random sight rays")
     parser.add_argument("--joiner-setting", action="append", default=[], metavar="'NAME = VALUE'", help="give the joiner this setting where the host keeps its own, as two players' machines can be set differently; can be given more than once")
@@ -172,6 +173,8 @@ def main():
                 args += ["-net-force-resync", str(options.force_resync)]
             if options.force_desync and name == "joiner":
                 args += ["-net-force-desync", str(options.force_desync)]
+            if options.force_gold_desync and name == "joiner":
+                args += ["-net-force-gold-desync", str(options.force_gold_desync)]
             if options.fog:
                 args.append("-fog-of-war")
             if not options.windowed:
@@ -210,6 +213,10 @@ def main():
                 failed = True
             elif options.real_time or options.windowed:
                 print("\n".join(report_lines(name, last_game, options.spike)))
+            # Differing gold is left by recreating objects, so the joiner has to turn that down and be rebuilt.
+            if options.force_gold_desync and name == "joiner" and ("the gold differs from the host's" not in last_game or "rebuilt this game from the host's" not in last_game):
+                print("The joiner wasn't rebuilt after its gold was made to differ.")
+                failed = True
             if "was too long to send" in last_game:
                 print(f"The {name} had a message that was too long to send.")
                 failed = True
@@ -240,7 +247,7 @@ def main():
             host_trace, joiner_trace = (trace[max(index for index, line in enumerate(trace) if "Lockstep correction" in line):] if count else trace for trace, count in zip((host_trace, joiner_trace), corrections))
             failed = failed or corrections[0] != corrections[1]
             # A correction that wasn't asked for means the two stopped matching, even if it got them matching again.
-            if not (options.force_desync or options.force_resync):
+            if not (options.force_desync or options.force_resync or options.force_gold_desync):
                 print("They stopped matching without being made to.")
                 failed = True
             # One correction has to be enough, as a second one means it left something different that the first didn't fix.

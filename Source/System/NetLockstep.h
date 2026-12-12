@@ -92,6 +92,10 @@ namespace RTE {
 		/// @param simUpdate The simulation update to do it at.
 		static void SetForcedFogDesyncUpdate(long long simUpdate) { s_ForcedFogDesyncUpdate = simUpdate; }
 
+		/// Sets this machine to change the first team's gold at a simulation update, once, along with throwing its simulation off, so that the machines stop matching in a way that recreating objects can't mend. This is for testing that the correction rebuilds then.
+		/// @param simUpdate The simulation update to do it at.
+		static void SetForcedGoldDesyncUpdate(long long simUpdate) { s_ForcedGoldDesyncUpdate = simUpdate; }
+
 		/// Sets the host to put an attack into what it sends the other machine when it corrects it, as a modified game could. This is for testing that the other machine stops it.
 		/// @param kind Which attack: rebuild-class-name, copy-script-path, copy-include, copy-script-not-lua, copy-script-value or copy-huge-rotation.
 		static void SetAttack(const std::string& kind) { s_Attack = kind; }
@@ -274,6 +278,7 @@ namespace RTE {
 		static long long s_ForcedResyncUpdate; //!< The simulation update at which the host rebuilds the machines from its own game for testing, or -1.
 		static long long s_ForcedDesyncUpdate; //!< The simulation update at which this machine throws its simulation off for testing, or -1.
 		static long long s_ForcedFogDesyncUpdate; //!< The simulation update at which this machine changes some of the second team's fog for testing, or -1.
+		static long long s_ForcedGoldDesyncUpdate; //!< The simulation update at which this machine changes the first team's gold for testing, or -1.
 		static std::string s_Attack; //!< The attack the host puts into its corrections for testing, or empty.
 		static bool s_StatsDisabled; //!< Whether this machine's matches go unreported to the lobby server.
 		static std::string s_LastGameEnding; //!< Why the last game that was set up in the menus ended.

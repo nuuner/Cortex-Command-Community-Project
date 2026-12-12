@@ -226,6 +226,23 @@ function Duel:StartActivity(isNewGame)
         second.ToDelete = true
     end
 end
+
+-- A glow at each brain's AboveHUDPos twice a second. Each machine draws a different player's HUD, so a position that went by its own drawing would desync the matches.
+local updateDuel = Duel.UpdateActivity
+function Duel:UpdateActivity()
+    updateDuel(self)
+    self.hudProbeUpdates = (self.hudProbeUpdates or 0) + 1
+    if self.hudProbeUpdates % 30 == 0 then
+        for player = Activity.PLAYER_1, Activity.PLAYER_2 do
+            local brain = self:GetPlayerBrain(player)
+            if MovableMan:IsActor(brain) then
+                local glow = CreateMOPixel("Teleporter Glow Short", "Base.rte")
+                glow.Pos = brain.AboveHUDPos
+                MovableMan:AddParticle(glow)
+            end
+        end
+    end
+end
 """
 
 # Fog of War for both teams, made at the start the way activities with it make it. Duel makes none of its own.
