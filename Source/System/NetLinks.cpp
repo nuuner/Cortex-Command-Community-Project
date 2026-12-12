@@ -138,6 +138,8 @@ struct NetLinks::State {
 	int local;
 	int socket;
 	Sender sender;
+	InputObserver observeInput;
+	bool switchDuringBurst = false;
 	sockaddr_in service{};
 	bool forceRelay = false;
 	std::array<std::optional<NetLobbyServer::Reply>, 4> offers;
@@ -305,6 +307,16 @@ struct NetLinks::State {
 				++traffic[slot][static_cast<size_t>(*path)].inputs;
 				if (duplicate) {
 					++traffic[slot][static_cast<size_t>(*overlap)].inputs;
+				}
+				if (observeInput) {
+					observeInput(slot, *path, sequence, index, retry, duplicate);
+					// Simulate failure after the first piece. Keep the sequence,
+					// remaining fragments and ACK state on the same logical link.
+					if (switchDuringBurst && slot == 2 && count > 1 && !index && !retry) {
+						switchDuringBurst = false;
+						path = peer.routes.Choose(now, true);
+						overlap.reset();
+					}
 				}
 			}
 			if (message) {
@@ -837,7 +849,21 @@ std::optional<NetLinks::Packet> NetLinks::TakeNext(std::optional<Channel> channe
 	return std::nullopt;
 }
 
-void NetLinks::SetSender(Sender sender) { m_State->sender = std::move(sender); }
+void NetLinks::ObserveInput(InputObserver observer, bool switchDuringBurst) {
+	m_State->observeInput = std::move(observer);
+	m_State->switchDuringBurst = switchDuringBurst;
+}
+
+void NetLinks::SetSender(Sender sender) {
+	// Probes from admission did not traverse the simulated match path.
+	// Invalidate outstanding IDs too, so queued echoes cannot seed its RTT.
+	for (auto& peer: m_State->peers) {
+		if (peer) {
+			peer->routes.ResetMeasurements();
+		}
+	}
+	m_State->sender = std::move(sender);
+}
 
 int NetLinks::Socket() const { return m_State->socket; }
 
@@ -910,8 +936,8 @@ bool NetLinks::AcceptFrom(const sockaddr_in& source, std::string_view wire) {
 				return false;
 			}
 			// A first-try challenge also measures the direct path during setup.
-			if (candidate->firstChallenge && routes.Direct() == &candidate->endpoint) {
-				const auto now = Clock::now();
+			const auto now = Clock::now();
+			if (candidate->firstChallenge && now - *candidate->firstChallenge < 250ms && routes.Direct() == &candidate->endpoint) {
 				routes.Sample(Route::Direct, std::chrono::duration<double, std::milli>(now - *candidate->firstChallenge).count(), false, now);
 			}
 			return true;
@@ -958,7 +984,9 @@ void NetLinks::Flush() {
 		}
 		for (Route path: {Route::Direct, Route::Host, Route::Relay}) {
 			if (auto id = peer->routes.ProbeDue(path, now)) {
-				m_State->SendVia(*peer, path, Probe(m_State->local, slot, *peer, id, false, true));
+				if (!m_State->SendVia(*peer, path, Probe(m_State->local, slot, *peer, id, false, true))) {
+					peer->routes.ProbeUnsent(path);
+				}
 			}
 		}
 		const bool setup = peer->match && !peer->epoch && !peer->streams[static_cast<size_t>(Channel::Input)].queued;

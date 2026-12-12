@@ -1126,8 +1126,10 @@ static bool CheckGroupLaunch() {
 			allPassed = false;
 		}
 	};
-	for (Mask active: {15, 13, 7}) {
-		const bool cancel = active == 7;
+	enum class Launch { Healthy, Sparse, Mismatch, CancelEarly, CancelLate };
+	for (auto test: {Launch::Healthy, Launch::Sparse, Launch::Mismatch, Launch::CancelEarly, Launch::CancelLate}) {
+		const Mask active = test == Launch::Healthy ? 15 : test == Launch::Sparse ? 13 : 7;
+		const bool cancel = test == Launch::Mismatch;
 		std::array<std::optional<NetMatch>, 4> matches;
 		std::array<sockaddr_in, 4> addresses{};
 		std::array<NetLinks, 4> links{NetLinks(0, NetSocket::OpenUDP()), NetLinks(1, NetSocket::OpenUDP()),
@@ -1161,16 +1163,34 @@ static bool CheckGroupLaunch() {
 				matches[slot]->Loaded(cancel && slot == 2 ? 99 : 77);
 			}
 		}
+		// P2's request races P1's release. In the late case P1 has
+		// committed but P2 has not pumped the release yet.
+		if (test == Launch::CancelEarly) {
+			expect("early request", matches[1]->RequestLoadCancellation());
+			matches[1]->Pump();
+		}
+		bool crossed = false;
 		for (int round = 0; round < 200; ++round) {
 			for (auto& match: matches) {
 				if (match) {
 					match->Pump();
+					if (test == Launch::CancelLate && !crossed && matches[0]->ReleasedForPlay()) {
+						crossed = matches[1]->RequestLoadCancellation();
+					}
 				}
 			}
 			if (!matches[0]->Error().empty() || std::all_of(matches.begin(), matches.end(), [](const auto& m) { return !m || m->ReleasedForPlay(); })) {
 				break;
 			}
 			std::this_thread::sleep_for(1ms);
+		}
+		if (test == Launch::CancelEarly) {
+			expect("cancel before release", matches[0]->Error().find("could not load") != std::string::npos &&
+			       !matches[0]->ReleasedForPlay() && !matches[0]->Take());
+			continue;
+		}
+		if (test == Launch::CancelLate) {
+			expect("cancel after release", crossed && matches[0]->ReleasedForPlay());
 		}
 		if (cancel) {
 			expect("failed load", !matches[0]->Error().empty() && !matches[0]->ReleasedForPlay() && !matches[1]->ReleasedForPlay());
@@ -1187,7 +1207,7 @@ static bool CheckGroupLaunch() {
 				}
 			}
 		}
-		expect("all active pairs", (active == 15 && pairCount == 6) || (active == 13 && pairCount == 3 && !matches[0]->RTTMS(1)));
+		expect("all active pairs", (active == 15 && pairCount == 6) || (active == 13 && pairCount == 3 && !matches[0]->RTTMS(1)) || (active == 7 && pairCount == 3));
 		if (active == 13) {
 			expect("forwarded pair", !matches[2]->Links().DirectEndpoint(3) && !matches[3]->Links().DirectEndpoint(2));
 		}
@@ -1206,7 +1226,7 @@ static bool CheckGroupLaunch() {
 		for (auto& match: matches) {
 			if (match) {
 				const auto frame = match->Take();
-				expect("all origins", frame && frame->active == active && frame->inputs[2] == Lines{"2"} && frame->inputs[3] == Lines{"3"});
+				expect("all origins", frame && frame->active == active && frame->inputs[2] == Lines{"2"} && frame->inputs[3] == (active == 7 ? Lines{} : Lines{"3"}));
 			}
 		}
 		if (active == 15) {
@@ -1373,6 +1393,41 @@ static bool CheckMeshRoutes() {
 	capped.Sample(Route::Host, 350, false, start);
 	expect("slow switch", capped.Choose(start, false) == Route::Direct && capped.Choose(start + 1s, true) == Route::Host);
 	expect("overlap capped", capped.Backup(start + 1499ms, false) == Route::Direct && !capped.Backup(start + 1501ms, false));
+
+	NetRoutes stalled;
+	stalled.direct[0].proven = true;
+	const auto beforeLoad = stalled.ProbeDue(Route::Direct, start);
+	expect("late startup echo rejected", beforeLoad && !stalled.Echo(Route::Direct, beforeLoad, start + 3s));
+	const auto afterLoad = stalled.ProbeDue(Route::Direct, start + 3s);
+	expect("fresh startup measurement", afterLoad && stalled.Echo(Route::Direct, afterLoad, start + 3120ms) &&
+	       stalled.Choose(start + 3120ms, false, true) == Route::Direct && stalled.RTTMS() == 120);
+
+	// A pending admission probe was sent without the simulated match transport.
+	NetLinks admission(0, NetSocket::OpenUDP());
+	sockaddr_in endpoint{};
+	endpoint.sin_family = AF_INET;
+	endpoint.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	endpoint.sin_port = htons(34567);
+	expect("admission link", admission.Bind(1, endpoint, 11, 42));
+	std::string echo;
+	admission.SetSender([&](int, const sockaddr_in&, std::string_view wire) {
+		if (wire.starts_with("CCP1")) {
+			echo = wire;
+			std::swap(echo[4], echo[5]);
+			echo[7] = 3;
+		}
+		return true;
+	});
+	admission.Flush();
+	admission.SetSender([](int, const sockaddr_in&, std::string_view) { return true; });
+	expect("reject echo from previous sender", !echo.empty() && !admission.Accept(1, echo));
+
+	NetRoutes congested;
+	congested.direct[0].proven = true;
+	const auto unsent = congested.ProbeDue(Route::Direct, start);
+	congested.ProbeUnsent(Route::Direct);
+	expect("unsent probe has no pending echo or loss timeout", unsent && !congested.Echo(Route::Direct, unsent, start + 10ms) &&
+	       congested.ProbeDue(Route::Direct, start + 250ms));
 
 	NetRoutes probes;
 	probes.viaHost = true;

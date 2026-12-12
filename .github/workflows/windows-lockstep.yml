@@ -95,7 +95,7 @@ jobs:
       - name: Check multiplayer matrix coverage
         run: python Tools/test_multiplayer_matrix.py
 
-      - name: Group loss, departure and recovery
+      - name: Group loss, departure, recovery and route change during fragmentation
         run: python Tools/multiplayer_matrix.py --quick --trace-dir multiplayer-traces
 
       - name: Keep per-player logs and traces on failure

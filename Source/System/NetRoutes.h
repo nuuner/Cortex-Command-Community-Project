@@ -38,6 +38,7 @@ namespace RTE {
 
 		/// Each path has at most one timed probe in flight. Zero means no probe due.
 		uint64_t ProbeDue(Route path, Time now);
+		void ProbeUnsent(Route path);
 		bool Echo(Route path, uint64_t id, Time now);
 		void ResetMeasurements();
 		void Forget(Route path);
@@ -55,6 +56,7 @@ namespace RTE {
 			Time next{};
 			uint64_t pending = 0;
 			bool Fresh(Time now) const;
+			bool ProbeExpired(Time now) const;
 			double Score() const { return smoothed + jitter + penalty; }
 		};
 		std::array<Measurement, 3> m_Paths{};

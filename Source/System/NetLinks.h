@@ -86,6 +86,9 @@ namespace RTE {
 		/// Optional nonblocking datagram sender for network simulation. Return false on local failure.
 		using Sender = std::function<bool(int socket, const sockaddr_in& endpoint, std::string_view wire)>;
 		void SetSender(Sender sender);
+		/// Local tests observe each transmitted input piece, including retries and overlap.
+		using InputObserver = std::function<void(int, Route, uint32_t, uint8_t, bool, bool)>;
+		void ObserveInput(InputObserver observer, bool switchDuringBurst);
 		void Pump();
 		/// The lobby multiplexes discovery and introductions on this same socket.
 		int Socket() const;

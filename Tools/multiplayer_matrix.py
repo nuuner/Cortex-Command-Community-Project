@@ -14,7 +14,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from lockstep_delay_report import LINK, UPLOAD, delivery_times, summarize
+from lockstep_delay_report import LINK, delivery_times, summarize, traffic
 
 
 def skirmish(players):
@@ -28,6 +28,8 @@ def quick_cases() -> list[list[str]]:
         skirmish(4) + ["--loss", "3", "--updates", "600"],
         skirmish(4) + ["--drop", "2", "300", "--updates", "900"],
         skirmish(4) + ["--force-desync", "301", "--desync-slots", "2", "4", "--loss", "3", "--updates", "900"],
+        skirmish(3) + ["--mesh-case", "switch", "--loss", "3", "--latency", "10",
+                       "--joiner-latency", "25", "--jitter", "3", "--updates", "300"],
     ]
 
 
@@ -35,6 +37,7 @@ def cases() -> list[list[str]]:
     # Keep Duel's defaults, including input seeds 1 and 2, for the three baseline comparisons.
     baseline = ["--real-time", "--latency", "50", "--jitter", "10", "--loss", "3", "--updates", "1500"]
     pairs = [["--players", "2", *baseline] for _ in range(3)]
+    brains = ["--activity", "GAScripted", "Brain vs Brain", "Fredeleig Bunkers", "--updates", "600"]
     return quick_cases() + pairs + [
         skirmish(2) + ["--two-cpus", "--force-resync", "302", "--updates", "600"],
         skirmish(4) + baseline,
@@ -46,6 +49,22 @@ def cases() -> list[list[str]]:
         # The dropout fixture finishes editing, checks brain retention and verifies that the preset CPU survives.
         ["--players", "4", "--teams", "2", "2", "2", "2", "--activity", "GAScripted",
          "Wave Defense", "Ketanot Hills", "--fog", "--drop", "2", "600", "--updates", "900"],
+        skirmish(3) + baseline,
+        ["--players", "3", "--teams", "1", "2", "2", *brains],
+        ["--players", "4", "--teams", "1", "1", "2", "2", *brains],
+        skirmish(4) + ["--mesh-case", "partial-drop", "--updates", "600"],
+        skirmish(3) + ["--mesh-case", "terminal-drop", "--updates", "300"],
+        ["--players", "2", "--teams", "2", "2", "--activity", "GAScripted", "Wave Defense",
+         "Ketanot Hills", "--mesh-case", "lone-host", "--updates", "900"],
+        skirmish(4) + ["--drop", "2", "300", "--drop", "3", "300", "--updates", "600"],
+        skirmish(3) + ["--force-fog-desync", "301", "--desync-slots", "3", "--updates", "600"],
+        skirmish(3) + ["--force-resync", "302", "--fail-rebuild", "3", "--updates", "600"],
+        skirmish(4) + ["--force-resync", "302", "--drop-during-rebuild", "3", "--updates", "600"],
+        skirmish(3) + ["--mesh-case", "conflict", "--updates", "300"],
+        skirmish(3) + ["--force-resync", "302", "--fail-host-verification", "--updates", "600"],
+        skirmish(3) + ["--drop", "1", "300", "--updates", "600"],
+        skirmish(4) + ["--force-resync", "302", "--fail-rebuild", "2", "--fail-rebuild", "3",
+                       "--drop-during-rebuild", "4", "--updates", "600"],
     ]
 
 
@@ -57,17 +76,25 @@ def timing_report(args, directory):
         spike = list(map(int, args[start:start + 3]))
     names = ("Host", "Joiner", "P3", "P4")[:players]
     logs = [(directory / f"LogMultiplayer{name}.txt").read_text(errors="replace") for name in names]
-    upload = UPLOAD.search(logs[0])
-    if not upload or int(upload[1]) <= 0:
-        raise ValueError("Missing aggregate host upload")
-
-    # A guest killed at the drop marker never writes a final timing or datagram summary.
-    survivors = set(range(1, players + 1))
-    if "--drop" in args:
-        survivors.remove(int(args[args.index("--drop") + 1]))
-    slots = {}
-    for slot in sorted(survivors):
-        log = logs[slot - 1]
+    departures = {int(args[i + 1]) for i, flag in enumerate(args)
+                  if flag in ("--drop", "--drop-during-rebuild", "--fail-rebuild")}
+    if "--mesh-case" in args and args[args.index("--mesh-case") + 1] in ("partial-drop", "lone-host", "terminal-drop"):
+        departures.add(2)
+    survivors = set(range(1, players + 1)) - departures
+    slots = {f"P{slot}": traffic(log) for slot, log in enumerate(logs, 1)}
+    result = {"args": args, "players": players, "host_upload_bytes": slots["P1"]["upload_bytes"],
+              "aggregate_upload_bytes": sum(slot["upload_bytes"] for slot in slots.values()),
+              "upload_complete": all(slot["upload_complete"] for slot in slots.values()), "slots": slots}
+    # These cases check exit status and trace prefixes. They have no completed match to time.
+    if "conflict" in args or "--fail-host-verification" in args or args.count("--fail-rebuild") >= 2 or 1 in departures:
+        return dict(result, outcome="expected abort")
+    for slot, log in enumerate(logs, 1):
+        data = slots[f"P{slot}"]
+        if slot in departures:
+            continue
+        required = survivors - {slot}
+        if not data["upload_complete"] or any(not sum(data["path_inputs"].get(f"P{peer}", {}).values()) for peer in required):
+            raise ValueError(f"Incomplete input paths for P{slot}")
         metrics = summarize(log, spike)
         if metrics["average_delay"] is None or metrics["waiting_percent"] is None:
             raise ValueError(f"Missing timing for P{slot}")
@@ -77,16 +104,16 @@ def timing_report(args, directory):
         if not largest or not 0 < int(largest[1]) <= 1200:
             raise ValueError(f"Missing or invalid datagram size for P{slot}")
         waits = {int(peer): float(ms) for local, ms, peer in LINK.findall(log) if int(local) == slot}
-        if waits.keys() != (survivors - {1} if slot == 1 else {1}):
+        # A terminal disconnect has no subsequent removal tick. Ignore waits for the departed peer.
+        if not required <= waits.keys() or slot in waits:
             raise ValueError(f"Incomplete link waits for P{slot}")
-        slots[f"P{slot}"] = dict(metrics, largest_datagram_bytes=int(largest[1]),
-                                 waited_ms={f"P{peer}": ms for peer, ms in waits.items()})
+        data.update(metrics, waited_ms={f"P{peer}": waits[peer] for peer in sorted(required)})
 
     paths = delivery_times(logs)
     delivery = {}
     for origin in sorted(survivors):
         for destination in sorted(survivors):
-            if origin == destination == 1:
+            if origin == destination:
                 continue
             samples = paths.get((origin, destination))
             if not samples or min(samples) < 0:
@@ -95,8 +122,7 @@ def timing_report(args, directory):
                 "samples": len(samples), "mean_ms": sum(samples) / len(samples),
                 "p95_ms": sorted(samples)[math.ceil(len(samples) * 0.95) - 1],
             }
-    return {"args": args, "players": players, "host_upload_bytes": int(upload[1]),
-            "slots": slots, "input_delivery": delivery}
+    return dict(result, input_delivery=delivery)
 
 
 def main():
@@ -108,6 +134,7 @@ def main():
     options = parser.parse_args()
     runs = quick_cases() if options.quick else cases()
     results = []
+    failures = []
     with tempfile.TemporaryDirectory() as scratch:
         root = options.trace_dir or Path(scratch)
         root.mkdir(parents=True, exist_ok=True)
@@ -115,11 +142,18 @@ def main():
             print(f"Case {number}/{len(runs)}: {args}", flush=True)
             directory = Path(tempfile.mkdtemp(prefix=f"case-{number:02d}-", dir=root))
             # The runner checks deadlines, slot assignment, state hashes and every post-recovery checkpoint.
-            subprocess.run([sys.executable, Path(__file__).with_name("lockstep_test.py"), "--exe", options.exe,
-                            "--trace-dir", directory, *args], check=True)
-            results.append(timing_report(args, directory))
-    if options.report:
-        options.report.write_text(json.dumps(results, indent=2, allow_nan=False) + "\n")
+            try:
+                subprocess.run([sys.executable, Path(__file__).with_name("lockstep_test.py"), "--exe", options.exe,
+                                "--trace-dir", directory, *args], check=True)
+                results.append(timing_report(args, directory))
+            except (subprocess.CalledProcessError, ValueError, OSError) as exc:
+                failures.append(number)
+                print(f"Case {number} failed: {exc}", flush=True)
+                results.append({"args": args, "outcome": "failed", "error": str(exc)})
+            if options.report:
+                options.report.write_text(json.dumps(results, indent=2, allow_nan=False) + "\n")
+    if failures:
+        sys.exit(f"Failed multiplayer cases: {failures}")
     print(f"All {len(results)} multiplayer cases passed.")
 
 

@@ -195,12 +195,22 @@ void NetMatch::SubmitLines(Tick inputTick, const Lines& lines) {
 			contribution.slowSlot = slow == m_Slow.end() ? -1 : static_cast<int>(slow - m_Slow.begin());
 		}
 		if (m_Frames.Submit(m_Local, contribution)) {
+			if (m_Dispatch) {
+				m_Dispatch(m_Submitted, m_Local);
+			}
 			const auto record = NetFrames::Encode(contribution);
 			for (int slot = 0; slot < 4; ++slot) {
-				if (m_InputPeers & (1 << slot)) {
+				if (!(m_InputPeers & (1 << slot)) || (m_TestFault == TestFault::OnlyP3 && slot != 2)) {
+					continue;
+				}
+				if (m_TestFault == TestFault::ConflictingChat && slot == 2) {
+					contribution.lines.emplace_back("Say\tconflict");
+					m_Outgoing[slot].emplace_back(Channel::Input, NetFrames::Encode(contribution));
+				} else {
 					m_Outgoing[slot].emplace_back(Channel::Input, record);
 				}
 			}
+			m_TestFault = TestFault::None;
 			continue;
 		}
 		m_Error = "Input exceeds the frame limits.";
@@ -435,7 +445,7 @@ bool NetMatch::RepairControl(int slot, std::string_view kind, Tick tick, int ori
 	}
 	if (!known) {
 		if (m_Log) {
-			m_Log(tick, origin);
+			m_Log(tick, origin, slot);
 		}
 		m_LastProgress = Clock::now();
 	}
@@ -803,7 +813,11 @@ void NetMatch::Compare() {
 		while (!hashes.empty() && hashes.begin()->first <= m_Update) {
 			const auto [tick, hash] = *hashes.begin();
 			if (own.at(tick).inputs != hash.inputs) {
+				const bool sameState = own.at(tick).state == hash.state;
 				InputConflict(slot, tick - 1);
+				if (sameState) {
+					m_Error += " Simulation hashes agree.";
+				}
 				return;
 			}
 			if (own.at(tick).state != hash.state) {
@@ -883,7 +897,7 @@ void NetMatch::Pump() {
 		}
 		through = tick;
 		if (m_Log && !repaired) {
-			m_Log(tick, packet->slot);
+			m_Log(tick, packet->slot, -1);
 		}
 		m_LastProgress = Clock::now();
 	}

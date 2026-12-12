@@ -1,12 +1,14 @@
 A test build of LAN and online multiplayer for the Cortex Command Community Project. Expect bugs.
 
-## New in Alpha 23
+## New in Alpha 24
 
-Host a game for **two to four people**, one per computer. Guests can leave without stopping the others. The host can remove a guest and has the final say on restarting or ending a match. These controls apply to two-player games too.
+In games for **two to four people**, each player sends input to everyone else in parallel. Each pair can use direct UDP or an online relay. Guests can also send through the host. A connection can change routes during play. P1 still controls launch, guest removal, restart and ending the match.
 
-**All players need Alpha 23.** Online play also requires an updated lobby server (CCO2). If your server still runs the Alpha 22 protocol, use LAN or a matching self-hosted server. LAN works offline.
+**All players need Alpha 24** (simulation version 23). Online play requires a CCO3 lobby server. Older clients and servers are incompatible. LAN works offline.
 
-Linux tests covered two-player Duel, 1v2 and 2v2 Brain vs Brain, four-team Skirmish Defense and four-player Wave Defense against the CPU. We also tested guest purchases, a scripted victory and returning to the lobby. Other eligible activities and mods may have scripts that fall out of sync or mishandle departures.
+In three Linux Duel runs with 50 ms one-way latency, up to 10 ms jitter and 3% loss, both players averaged **5 updates** of input delay, down from about 9 in Alpha 23. Both spent less time waiting. In a four-player Skirmish Defense run, delay also fell but players spent more time waiting for missing inputs. These are local simulations of network conditions.
+
+Linux tests covered two-player Duel, 1v2 and 2v2 Brain vs Brain, four-team Skirmish Defense and four-player Wave Defense against the CPU. Tests also covered chat, guest departures, pause ownership and rematches. Other eligible activities and mods may have scripts that fall out of sync or mishandle departures.
 
 ## Install
 
@@ -23,7 +25,7 @@ There is no Intel Mac build.
 - Use the same build, game resolution and mods. Windows players need other Windows players. macOS and Linux players can play together.
 - For LAN, use the same local network. Guest networks and VPNs may block discovery.
 - Online games need a name of up to 32 letters and digits. Anyone can join a listed game with room. Share a private code only with people you trust.
-- The server sees everyone's IP address. Each guest and host exchange addresses. A relayed connection routes that guest's traffic through the server, unencrypted, and can add delay.
+- **All players may learn one another's IP addresses**, including in publicly listed games. The online server also sees your address. Forwarding through the host or server does not encrypt traffic or guarantee that your address stays private.
 - The Multiplayer screen and online hosts contact the lobby service (`cccp-mp.fly.dev:27650`). LAN hosting needs no service. Match reports can include your IP address, timing and game state after a desync. Launch with `-net-no-stats` to disable reports. Set `LobbyServerAddress = -` in `Userdata/Settings.ini` to disable online play and reporting.
 
 ## Start a game
@@ -68,7 +70,7 @@ When a guest leaves, gets kicked or times out, the other players keep their slot
 
 - **Missing game** — Check the build, network and firewall. For online games check the server version too.
 - **Lobby mismatch** — Match the named setting or copy the same version of the named mod to each computer.
-- **Lag** — Try a wired connection and choose a host with enough upload for every guest. Input travels through the host. The slowest connection affects everyone. In three Linux Duel tests with 50 ms one-way latency, up to 10 ms jitter and 3% loss, the shared input delay averaged 9.0–9.4 updates versus 5 in Alpha 21. That adds about 67–73 ms at 60 updates per second.
+- **Lag** — Use wired connections where possible. Each computer needs upload capacity for every other player. P1 may also forward traffic. The slowest required link affects everyone. A guest departure can briefly pause the group while the remaining players agree on the last input to keep.
 - **Mac Wi-Fi** — A cable can help. The earlier alpha workaround, `sudo ifconfig awdl0 down`, disables the Apple wireless direct link interface until Wi-Fi restarts.
 - **Bug reports** — Collect each player's log from the game folder, plus `LogConsole.txt` and, after a crash, `AbortLog.txt`. Include the activity, scene and slots.
 
@@ -81,6 +83,7 @@ When a guest leaves, gets kicked or times out, the other players keep their slot
 
 ## Earlier alphas
 
+- Alpha 23 added games for up to four people, guest departures and host controls.
 - Alpha 22 reduced desyncs when mods position objects above actors and fixed repeated desyncs caused by differences in team gold.
 - Alpha 21: restart a match for both players (Esc, F9, Enter), chat background and sound, the reason the game waits, and the reason a match ended.
 - Alpha 20: Fog of War no longer covers your own bunker on wrapping maps, fewer desyncs with AI, the lobby names a mod whose copy differs, and buy menu fixes.

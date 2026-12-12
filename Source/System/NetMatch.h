@@ -36,8 +36,12 @@ namespace RTE {
 		Tick Delay() const { return m_Delay; }
 		int SlowSlot() const { return m_SlowSlot; }
 		int WaitingFor() const;
-		using Receipt = std::function<void(Tick, int)>;
+		using Dispatch = std::function<void(Tick, int)>;
+		using Receipt = std::function<void(Tick, int, int)>; //!< Tick, origin and repair source (-1 for original).
+		void OnDispatch(Dispatch log) { m_Dispatch = std::move(log); }
 		void OnReceive(Receipt log) { m_Log = std::move(log); }
+		enum class TestFault { None, OnlyP3, ConflictingChat };
+		void FaultNextSubmission(TestFault fault) { m_TestFault = fault; }
 		void Pump();
 
 		using Mismatch = std::function<void(int, Tick, uint64_t, uint64_t)>;
@@ -108,6 +112,8 @@ namespace RTE {
 		std::array<bool, 4> m_Slow{};
 		std::array<Tick, 4> m_Through{};
 		Receipt m_Log;
+		Dispatch m_Dispatch;
+		TestFault m_TestFault = TestFault::None;
 		Mismatch m_Mismatch;
 		NetLinks::Clock::time_point m_LastNotice{};
 		Tick m_Boundary = 0;

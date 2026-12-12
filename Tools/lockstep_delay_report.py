@@ -2,7 +2,8 @@
 """Sums up how a lockstep game's input delay and waits went, from the game's log: how much of the time it waited for the other machine, how long its delay was, and how quickly the delay came back down after a lag spike.
 
 For local test groups, pass all the logs from --trace-dir to match each dispatch to
-the arrival of the complete frame. Host upload counts UDP payload, including retries.
+remote receipt of the individual contribution. Compare only processes on the same
+machine. Upload counts UDP payload offered to the link including retries and forwarding.
 
 Run it on the logs that the game writes, LogMultiplayerHost.txt and LogMultiplayerJoiner.txt. Only the last game in each is looked at. For example:
     python Tools/lockstep_delay_report.py LogMultiplayerHost.txt LogMultiplayerJoiner.txt --spike 1800 150 1
@@ -19,6 +20,9 @@ ELAPSED = re.compile(r"Lockstep timing: update (\d+),.*?(?:at most over |Speed: 
 CLOCK = re.compile(r"Lockstep clock: match ([0-9a-f]{16}) P([1-4])")
 EVENT = re.compile(r"Lockstep (dispatch|receive): (\d+) (\d+) P([1-4]) (\d+)")
 UPLOAD = re.compile(r"Lockstep host upload: (\d+) bytes")
+TRAFFIC = re.compile(r"Lockstep traffic: (partial|final) upload (\d+) bytes, max (\d+), changes (\d+), duplicates (\d+)\.")
+INPUTS = re.compile(r"Mesh inputs to P(\d): direct (\d+), host (\d+), relay (\d+)\.")
+STALLS = re.compile(r"Lockstep: (\d+) updates waited for the other player's input, for (\d+) ms in total")
 LINK = re.compile(r"Lockstep link: P(\d) waited ([\d.]+) ms for P(\d)")
 WAIT = re.compile(r"Lockstep wait: update (\d+), waited (\d+) ms")
 DELAY = re.compile(r"Lockstep delay: update (\d+), from (\d+) to (\d+) updates")
@@ -41,7 +45,10 @@ def summarize(game_text, spike):
     elapsed = {int(update): float(ms) for update, ms in ELAPSED.findall(game_text)}
     late_waits = [(waited, elapsed.get(update, 1000)) for update, _, waited in timings if update >= 360]
     late_ms = sum(duration for _, duration in late_waits)
+    stalls = STALLS.search(game_text)
     result = {
+        "stalled_updates": int(stalls[1]) if stalls else None,
+        "stalled_ms": int(stalls[2]) if stalls else None,
         "waiting_percent": float(end.group(1)) if end else None,
         "waiting_percent_after_5s": 100 * sum(wait for wait, _ in late_waits) / late_ms if late_ms else None,
         "average_delay": sum(delay for _, delay, _ in timings) / len(timings) if timings else None,
@@ -75,6 +82,21 @@ def summarize(game_text, spike):
     return result
 
 
+def traffic(game):
+    samples = TRAFFIC.findall(game)
+    if not samples:
+        raise ValueError("Missing traffic counters")
+    phase, sent, size, changes, duplicates = samples[-1]
+    if int(sent) <= 0 or not 0 < int(size) <= 1200:
+        raise ValueError("Invalid upload or datagram size")
+    paths = ("direct", "host", "relay")
+    inputs = {f"P{peer}": dict(zip(paths, map(int, counts))) for peer, *counts in INPUTS.findall(game)}
+    # Count peers with data on each path. One peer can use multiple paths over a run.
+    active = {path: sum(count[path] > 0 for count in inputs.values()) for path in paths}
+    return dict(upload_bytes=int(sent), upload_complete=phase == "final", largest_datagram_bytes=int(size),
+                route_changes=int(changes), duplicate_inputs=int(duplicates), active_paths=active, path_inputs=inputs)
+
+
 def report_lines(name, game_text, spike):
     """Says what summarize found, one line for the delay and one for the spike if there was one."""
     result = summarize(game_text, spike)
@@ -90,7 +112,11 @@ def report_lines(name, game_text, spike):
     for local, waited, peer in LINK.findall(game_text):
         lines.append(f"P{local} waited {waited} ms for P{peer}")
     upload = UPLOAD.search(game_text)
-    if upload:
+    if TRAFFIC.search(game_text):
+        data = traffic(game_text)
+        lines.append(f"{name} upload: {data['upload_bytes']:,} bytes" + ("" if data["upload_complete"] else " (partial)") +
+                     f", {data['route_changes']} path changes, {data['duplicate_inputs']} overlap copies")
+    elif upload:
         lines.append(f"Aggregate host upload: {int(upload[1]):,} bytes")
     return lines
 
@@ -108,7 +134,7 @@ def delivery_times(games):
             key = match, epoch, tick, origin
             if kind == "dispatch" and local == origin:
                 dispatched[key] = int(micros)
-            elif kind == "receive":
+            elif kind == "receive" and local != origin:
                 received.append((key, int(local), int(micros)))
     paths = defaultdict(list)
     for key, local, end in received:

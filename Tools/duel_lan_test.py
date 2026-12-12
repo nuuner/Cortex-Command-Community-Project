@@ -1502,7 +1502,7 @@ def check_group(exe, output, count=4, chat=False, online=None, stats=None, force
             assert "DESYNCED" not in log and log.count("Lockstep: DESYNC!") == int(bool(force_desync) and slot in (1, 3)), log[-2000:]
             assert log.count("launch cancelled before the first update") == 1 and log.count("first update released") == ({1: 4, 2: 2, 3: 3, 4: 4}[slot] if controls else 1), log[-2500:]
         assert all(sum(routes.get((a, b), ())) > 0 for a in slots for b in slots if a != b), routes
-        if online in ("list", "code"):
+        if online in (None, "list", "code"):
             assert all(routes[a, b][0] > 0 for a in slots for b in slots if a != b), routes
         if online == "mixed":
             assert routes[2, 4][0] and routes[4, 2][0], routes

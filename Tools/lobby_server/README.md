@@ -4,17 +4,25 @@ A small UDP server for Cortex Command's online multiplayer. It keeps the list of
 looks up games by invite code. It introduces up to three guests to one host for direct UDP
 connections and relays individual links when punch-through fails. Standard library only, no dependencies.
 
-## Multiplayer Alpha 23
+## Multiplayer Alpha 24
 
-Alpha 23 uses simulation version 22 and **CCO2 only**. All players and the lobby server must
-upgrade together. Alpha 22 uses simulation version 21 and cannot join Alpha 23 games.
-LAN play can run offline.
+Alpha 24 requires simulation version 23 and **CCO3** for listed and code-only games.
+Alpha 23 clients use simulation version 22 and CCO2 and cannot join. LAN games work offline.
 
 A host advertises occupied slots and a capacity of two to four, set by the activity. Code-only games
 stay off the public list. An introduction reserves a slot until the host accepts or releases it, or it
 expires. Guests behind one public IP have separate sessions. A host can mix direct and relayed guests.
 The relay checks the sending side's key and forwards with the receiving side's key. Closing one link
 leaves the others intact. This routing check does not encrypt traffic.
+
+P1 authorizes up to three additional guest pairs for a frozen match. These pairs do not consume
+player seats. Players exchange inputs directly where possible. A guest pair can also use P1
+forwarding or request a relay. Host links take priority under the four-relayed-pairs-per-IP
+limit. Refusing a standby relay leaves existing seats and working paths in place.
+
+Each pair belongs to its launch and two admitted sessions. Offers expire after 30 seconds if
+unused. Cancellation, removal, return to the lobby and disbanding revoke the affected pairs.
+A rematch uses fresh pair IDs.
 
 The host waits for a revisioned acknowledgement before accepting a new guest's hello. A delayed notice
 can name an offer that expired during a capacity change. The service replies with `expired` for the
@@ -29,9 +37,9 @@ all sessions from the original host socket and removes the listing in one operat
    its own loopback server and disables match reporting.
 2. Schedule the change together. Let existing games finish before stopping the old service. A restart
    loses the in-memory registrations, codes and relays.
-3. Manually upgrade the single server first. Verify the running version with matching
-   test clients before publishing the game. If the upgrade fails, restore the previous server and
-   keep the previous client release available.
+3. Manually upgrade the single server to CCO3 first. Verify listings, invite codes and a relayed
+   match with Alpha 24 test clients before publishing the game. If the upgrade fails, restore the
+   previous server and keep the previous client release available.
 4. Only after verification, manually push a `multiplayer-alpha-*` tag to publish the matching clients. Ask all players
    to upgrade and hosts to recreate their lobbies. CI tests alone do not release or deploy anything.
 
@@ -40,16 +48,24 @@ cargo test --locked --manifest-path Tools/lobby_server/Cargo.toml
 python3 Tools/test_telemetry_report.py
 python3 Tools/test_multiplayer_matrix.py
 python3 Tools/multiplayer_matrix.py --exe build/CortexCommand --report /tmp/cccp-multiplayer-timing.json
+python3 Tools/duel_lan_test.py --exe build/CortexCommand --group --chat
 for route in list code relay mixed; do
     python3 Tools/duel_lan_test.py --exe build/CortexCommand --group --online "$route" || exit 1
 done
 ```
 
-The matrix's `--quick` subset covers group loss, a P2 departure and forced correction. The full run
-also repeats the two-player timing comparison three times. The JSON records each command's arguments,
-delays in simulation updates, per-link waits and input delivery in milliseconds, maximum datagram sizes
-and aggregate host upload in bytes including retries. Use `--trace-dir PATH` to retain each case's
-logs, input and traces. Compare only real-time runs for gameplay latency. The service tests run separately.
+The matrix's `--quick` subset covers group loss, departure, forced correction and a route change
+during fragmented input. The full run repeats the two-player timing comparison three times. Use
+`--trace-dir PATH` to keep each case's inputs, logs and traces. Compare only real-time runs for
+gameplay latency. Dispatch and receipt clocks are comparable only on the same machine.
+
+The JSON includes delay in updates, stalls, waits and input delivery by direction in milliseconds,
+maximum datagram sizes, primary path changes and input datagrams per path. Active paths count
+peers that used each path during the run, including retries. Overlap copies count simultaneous
+duplicates. Upload counts UDP payload offered per sender and in total, including simulated losses,
+retries, forwarding and envelopes. A killed process leaves a partial sample, marked
+`upload_complete: false`. Expected aborts report traffic separately from match timings.
+The menu tests exercise the local service independently of the timing matrix.
 
 ## Run locally
 
@@ -134,7 +150,8 @@ The probe registers a private game named `probe` and removes it again. It skips 
 ## What the server can see
 
 Player addresses (public and LAN), game names, player names, activity and scene names, and all relayed
-game traffic. Relayed traffic is not encrypted. Logs mask the last two bytes of addresses.
+game traffic. Every match participant may learn the others' IP addresses, including in listed
+games. P1 forwarding and relay traffic are unencrypted. Logs mask the last two bytes of addresses.
 
 Reports use the same match ID for P1 through P4. Clients can disable match and desync reports with
 `-net-no-stats`. A `stats` request carries match numbers (ping, input delay, waits, desyncs) and no names or chat. The server

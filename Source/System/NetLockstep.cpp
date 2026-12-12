@@ -257,6 +257,9 @@ namespace {
 		bool logEvents = false;
 		Mask testDrops = 0;
 		Tick stopAfter = 0;
+		std::string_view meshCase;
+		std::array<std::optional<Route>, 4> paths{};
+		uint64_t changes = 0, duplicates = 0;
 	};
 	GroupTiming s_Group;
 	InputDelayRule s_InputDelayRule; //!< Decides the input delay from the measurements.
@@ -1459,6 +1462,26 @@ namespace {
 		}
 	}
 
+	void LogTestTraffic(std::string_view phase) {
+		const auto& links = s_Match->Links();
+		for (int slot = 0; slot < c_PlayerCount; ++slot) {
+			if (slot == NetLockstep::GetLocalPlayer()) {
+				continue;
+			}
+			s_LogFile << std::format("Mesh inputs to P{}: direct {}, host {}, relay {}.\n", slot + 1,
+			                         links.SentVia(slot, Route::Direct).inputs, links.SentVia(slot, Route::Host).inputs,
+			                         links.SentVia(slot, Route::Relay).inputs);
+		}
+		s_LogFile << std::format("Lockstep traffic: {} upload {} bytes, max {}, changes {}, duplicates {}.", phase,
+		                         s_Match->BytesSent(), links.MaxWireBytes(), s_Group.changes, s_Group.duplicates) << std::endl;
+	}
+
+	void TestDrop(Tick update) {
+		LogTestTraffic("partial");
+		s_LogFile << "Lockstep progress: " << update << std::endl;
+		std::this_thread::sleep_for(std::chrono::seconds(2));
+	}
+
 	void LogTestCPUs() {
 		const auto& game = *static_cast<const GameActivity*>(g_ActivityMan.GetActivity());
 		int mask = 0;
@@ -1571,7 +1594,30 @@ bool NetLockstep::AwaitLaunch() {
 		// Test processes share the machine's steady clock. No timestamps are
 		// sent on the wire or compared between different computers.
 		s_LogFile << std::format("Lockstep clock: match {:016x} P{}\n", s_MatchID, s_LocalPlayer + 1);
-		s_Match->OnReceive([](Tick tick, int slot) {
+		if (const auto* test = std::getenv("CCCP_NET_TEST_MESH")) {
+			s_Group.meshCase = test;
+		}
+		s_Match->Links().ObserveInput([](int slot, Route path, uint32_t sequence, uint8_t piece, bool retry, bool duplicate) {
+			s_Group.duplicates += duplicate;
+			if (retry) {
+				return;
+			}
+			// Count changes in the primary input path, excluding standby probes and gap retries.
+			const auto previous = std::exchange(s_Group.paths[slot], path);
+			if (previous && *previous != path) {
+				constexpr std::array names{"direct", "host", "relay"};
+				++s_Group.changes;
+				s_LogFile << std::format("Lockstep route: P{} {} to {} sequence {} piece {}.\n", slot + 1,
+				                         names[static_cast<size_t>(*previous)], names[static_cast<size_t>(path)], sequence, piece);
+			}
+		}, s_LocalPlayer == 1 && s_Group.meshCase == "switch");
+		s_Match->OnDispatch([](Tick tick, int slot) {
+			s_LogFile << std::format("Lockstep dispatch: {} {} P{} {}\n", s_Epoch, tick, slot + 1, GetClockUS());
+		});
+		s_Match->OnReceive([](Tick tick, int slot, int donor) {
+			if (donor >= 0) {
+				s_LogFile << std::format("Lockstep repair: {} {} P{} via P{}\n", s_Epoch, tick, slot + 1, donor + 1);
+			}
 			s_LogFile << std::format("Lockstep receive: {} {} P{} {}\n", s_Epoch, tick, slot + 1, GetClockUS());
 		});
 	}
@@ -1615,10 +1661,13 @@ bool NetLockstep::AwaitFrame(Tick inputUpdate, Lines lines) {
 			s_Group.workMS = 0;
 		}
 	}
-	if (s_Group.stopAfter && s_SimUpdate == s_Group.stopAfter + 1) {
-		// Stop submitting at a reproducible boundary while the runner kills us.
-		s_LogFile << "Lockstep progress: " << s_Group.stopAfter << std::endl;
-		std::this_thread::sleep_for(std::chrono::seconds(2));
+	const bool dropping = s_Group.stopAfter && s_SimUpdate == s_Group.stopAfter + 1;
+	const bool partial = dropping && s_Group.meshCase == "partial-drop";
+	if (dropping && !partial) {
+		TestDrop(s_Group.stopAfter);
+	}
+	if (s_Group.meshCase == "lone-host" && s_LocalPlayer == 1 && s_SimUpdate == 120) {
+		lines.emplace_back("Z 1");
 	}
 	if (s_SimUpdate == 30 && (s_Group.testDrops || (s_Group.logEvents && std::getenv("CCCP_NET_TEST_PLAY")))) {
 		PrepareTestEditors(*static_cast<GameActivity*>(g_ActivityMan.GetActivity()));
@@ -1626,10 +1675,18 @@ bool NetLockstep::AwaitFrame(Tick inputUpdate, Lines lines) {
 	DeterminismChecker::StartHistoryUpdate(s_SimUpdate);
 	s_StateHashParts.erase(s_StateHashParts.begin(), s_StateHashParts.upper_bound(std::max(s_Match->Compared(s_LocalPlayer), s_SimUpdate - c_MaxUpdatesAhead - 1)));
 	const auto hash = GetStateHash(&s_StateHashParts[s_SimUpdate], static_cast<int>(s_SimUpdate % c_FogHashSlices));
-	if (s_Group.logEvents && inputUpdate > s_LocalCompleteThrough) {
-		s_LogFile << std::format("Lockstep dispatch: {} {} P{} {}\n", s_Epoch, inputUpdate, s_LocalPlayer + 1, GetClockUS());
+	const bool conflict = s_Group.meshCase == "conflict" && s_LocalPlayer == 1 && s_SimUpdate == 120;
+	if (conflict) {
+		s_Match->FaultNextSubmission(NetMatch::TestFault::ConflictingChat);
+	} else if (partial) {
+		s_Match->FaultNextSubmission(NetMatch::TestFault::OnlyP3);
+		lines.emplace_back("Say\tlast record");
 	}
 	s_Match->Submit(inputUpdate, lines, s_SimUpdate, hash, s_Group.slow);
+	if (partial) {
+		s_Match->Pump();
+		TestDrop(s_Group.stopAfter);
+	}
 	if (inputUpdate > s_LocalCompleteThrough) {
 		s_LocalCompleteThrough = inputUpdate;
 		s_UnconfirmedLines.emplace(inputUpdate, std::move(lines));
@@ -2111,6 +2168,9 @@ void NetLockstep::BeginSimUpdate() {
 	s_ApplyingInput = false;
 	if (s_Paused && s_ResumeAtUpdate > 0 && s_SimUpdate >= s_ResumeAtUpdate) {
 		s_Paused = false;
+		if (s_Group.meshCase == "lone-host") {
+			s_LogFile << "Lockstep pause ended at " << s_SimUpdate << std::endl;
+		}
 		s_ConfirmAction.reset();
 		s_ResumeAtUpdate = 0;
 	}
@@ -2499,6 +2559,9 @@ void NetLockstep::Stop() {
 		if (s_LeaveIsWanted || (s_StartedFromMenus && System::IsSetToQuit())) {
 			s_Match->Leave();
 		} else if (!s_Desynced && s_SimUpdate > 0 && !s_PeerIsGone) {
+			if (s_Group.meshCase == "terminal-drop" && s_LocalPlayer == 1) {
+				TestDrop(s_SimUpdate);
+			}
 			s_Match->Finish(s_StartedFromMenus ? s_MatchID : 0);
 		}
 		if (!s_Match->Error().empty()) {
@@ -2523,6 +2586,9 @@ void NetLockstep::Stop() {
 	}
 	if (s_Match) {
 		SendHeldBackMessages(s_ArtificialLossPercent, true);
+		if (s_Group.logEvents) {
+			LogTestTraffic("final");
+		}
 		for (int slot = 0; slot < c_PlayerCount; ++slot) {
 			if (s_StartedFromMenus && slot != s_LocalPlayer) {
 				const auto& links = s_Match->Links();
@@ -2908,6 +2974,11 @@ void NetLockstep::PrepareGameStart() {
 				std::this_thread::sleep_for(std::chrono::milliseconds(1));
 			}
 		});
+	}
+	if (s_Match && !s_StartedFromMenus) {
+		// Service match probes while loading, as the menu launch does.
+		// The simulated sender must already be draining its latency queue.
+		StartKeepAlive(0);
 	}
 	if (!s_Match) {
 		// A game being rebuilt keeps coming in while this machine draws, which is more than some systems keep by default. This is where games started from the menus and from the command line both come through.
@@ -3613,6 +3684,7 @@ bool NetLockstep::RecoverGroup() {
 				return false;
 			}
 			if (s_Group.logEvents && std::getenv("CCCP_NET_TEST_DROP_REBUILD") && transfer.Receiving(c_ReloadBlob)) {
+				LogTestTraffic("partial");
 				s_LogFile << "Lockstep receiving rebuild" << std::endl;
 				std::this_thread::sleep_for(std::chrono::seconds(2));
 			}

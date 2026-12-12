@@ -290,6 +290,8 @@ def main():
     parser.add_argument("--activity", nargs=3, default=["GAScripted", "Duel", "Ketanot Hills"], metavar=("TYPE", "ACTIVITY", "SCENE"), help="the Activity and Scene to play (default: %(default)s)")
     parser.add_argument("--updates", type=int, default=1500, help="how many sim updates to play for (default: %(default)s)")
     parser.add_argument("--players", type=int, choices=range(2, 5), help="number of processes (default: two, using the original pair protocol)")
+    parser.add_argument("--mesh-case", choices=("switch", "partial-drop", "conflict", "terminal-drop", "lone-host"),
+                        help="exercise a mesh fault with an explicit roster")
     parser.add_argument("--drop", nargs=2, type=int, action="append", default=[], metavar=("SLOT", "UPDATE"), help="stop a guest after an update (repeatable), or stop P1 to test host loss")
     parser.add_argument("--teams", type=int, nargs="+", choices=range(1, 5), help="team numbers for P1 through PN (default: one team per player)")
     parser.add_argument("--input-seeds", type=int, nargs="+", help="one input seed per player (default: 1 through N)")
@@ -325,6 +327,19 @@ def main():
     parser.add_argument("--attack", choices=ATTACKS, help="have the host attack the joiner through a correction, as a modified game could, and check that the attack leaves no file behind instead of comparing the traces")
     options = parser.parse_args()
     explicit_roster = options.players is not None or options.teams is not None or bool(options.drop)
+    if options.mesh_case:
+        minimum = 2 if options.mesh_case in ("terminal-drop", "lone-host") else 3
+        if not options.players or options.players < minimum or options.drop or options.attack:
+            parser.error(f"--mesh-case {options.mesh_case} needs at least {minimum} explicit --players and no other drop or attack")
+        options.delay = options.delay or 5
+        if options.mesh_case == "switch":
+            options.input_burst = options.input_burst or 120
+        if options.mesh_case == "partial-drop":
+            options.drop = [(2, 300)]
+        if options.mesh_case == "lone-host":
+            if options.players != 2 or options.activity[1] != "Wave Defense":
+                parser.error("--mesh-case lone-host needs two players on Wave Defense")
+            options.drop = [(2, 600)]
     options.players = options.players or 2
     options.teams = options.teams or list(range(1, options.players + 1))
     if options.two_cpus and (not explicit_roster or options.activity[1] != "Skirmish Defense" or
@@ -348,6 +363,8 @@ def main():
     if len(set(options.fail_rebuild)) != len(options.fail_rebuild) or options.drop_during_rebuild in options.fail_rebuild:
         parser.error("rebuild faults require distinct guests")
     group_abort = options.fail_host_verification or len(options.fail_rebuild) >= 2
+    conflict = options.mesh_case == "conflict"
+    terminal = options.mesh_case == "terminal-drop"
     if options.desync_slots or options.drop_during_rebuild is not None or options.fail_rebuild or options.fail_correction or options.fail_host_verification:
         if not explicit_roster or not recovery:
             parser.error("group recovery tests require --players and a forced fault")
@@ -391,7 +408,7 @@ def main():
                 player_input.write_text("1 k 0 7 1\n" if slot in drops else "")
             else:
                 write_random_input(player_input, seed, options.updates)
-            if options.input_burst and name == "host":
+            if options.input_burst and name == ("joiner" if options.mesh_case == "switch" else "host"):
                 update = options.input_burst
                 motion = [f"{update} m 0 {300 + step % 40 + 0.34765625} 200.15625 1.0390625 -0.5078125" for step in range(2000)]
                 sticks = [f"{update} j a 0 {step % 2} {step * 97 % 65536 - 32768}" for step in range(4000)]
@@ -442,6 +459,8 @@ def main():
             net_log = {"CCCP_NET_LOG": "1"} if options.real_time else {}
             if explicit_roster:
                 net_log["CCCP_NET_TEST_LOG"] = str(logs[name])
+                if options.mesh_case:
+                    net_log["CCCP_NET_TEST_MESH"] = options.mesh_case
                 if options.two_cpus:
                     net_log["CCCP_NET_TEST_TWO_CPUS"] = "1"
                 if recovery or options.attack:
@@ -462,7 +481,9 @@ def main():
                     net_log["CCCP_NET_TEST_DROP"] = str(drops[slot])
             # Pipe buffers can fill while the parent waits for another process.
             reports.append(cleanup.enter_context((trace_dir / f"{name}.stderr").open("w+", errors="replace")))
-            process = subprocess.Popen(args, stderr=reports[-1], env={**os.environ, "CCCP_SETTINGSPATH": str(settings), "CCCP_LOBBY_SERVER": "-", **net_log})
+            env = dict(os.environ, CCCP_SETTINGSPATH=str(settings), CCCP_LOBBY_SERVER="-")
+            env.pop("CCCP_NET_TEST_MESH", None)
+            process = subprocess.Popen(args, stderr=reports[-1], env={**env, **net_log})
             processes.append(process)
             cleanup.callback(stop_process, process)
 
@@ -470,11 +491,13 @@ def main():
         deadline = time.monotonic() + options.timeout
         timed_out = False
         stopped = set()
+        markers = {2: options.updates} if terminal else drops
         while None in [process.poll() for process in processes]:
-            for slot in drops.keys() - stopped:
+            for slot in markers.keys() - stopped:
                 name = names[slot - 1]
-                marker = f"Lockstep progress: {drops[slot]}".encode()
+                marker = f"Lockstep progress: {markers[slot]}".encode()
                 if logs[name].exists() and marker in logs[name].read_bytes()[log_starts[name]:].splitlines():
+                    assert processes[slot - 1].poll() is None
                     stop_process(processes[slot - 1])
                     stopped.add(slot)
             slot = options.drop_during_rebuild
@@ -485,7 +508,9 @@ def main():
                     stop_process(processes[slot - 1])
                     stopped.add(slot)
             timed_out = time.monotonic() >= deadline
-            if timed_out or (not options.attack and not group_abort and 1 not in stopped and any(p.returncode for i, p in enumerate(processes, 1) if i not in stopped and i not in options.fail_rebuild)):
+            expect_success = not options.attack and not group_abort and not conflict and 1 not in stopped
+            if timed_out or (expect_success and any(p.returncode for i, p in enumerate(processes, 1)
+                                                     if i not in stopped and i not in options.fail_rebuild)):
                 for process in processes:
                     stop_process(process)
                 break
@@ -505,14 +530,36 @@ def main():
             if names.index(name) + 1 not in stopped:
                 failed |= process.returncode != (1 if 1 in stopped else 0)
 
-        if group_abort:
-            for name, log in logs.items():
+        if group_abort or conflict:
+            assert not timed_out and stopped == ({options.drop_during_rebuild} if options.drop_during_rebuild else set())
+            # Compare the actual deterministic prefix before the forced fault.
+            fault = 120 if conflict else options.force_resync or options.force_desync or options.force_gold_desync or options.force_fog_desync
+            prefix = None
+            for slot, (name, log) in enumerate(logs.items(), 1):
                 game = log.read_bytes()[log_starts[name]:]
-                if names.index(name) + 1 in options.fail_rebuild:
-                    assert game.count(b"Lockstep failed rebuild verification") == 10
-                assert b"Host verification failed" in game and b"Lockstep resumed:" not in game, name
-            assert not timed_out and all(p.returncode == 1 for p in processes)
-            print("Host verification failed. All processes stopped without resuming.")
+                complete = traces[slot - 1].read_text().rpartition("\n")[0]
+                trace = [line for line in complete.splitlines() if int(line.split()[0]) < fault]
+                if prefix is None:
+                    prefix = trace
+                assert b"Lockstep resumed:" not in game
+                if slot in stopped:
+                    # Killing the process can leave the end of the last pre-fault tick buffered.
+                    assert trace and trace == prefix[:len(trace)], f"P{slot} diverged before leaving"
+                    assert b"Lockstep receiving rebuild" in game
+                    continue
+                assert trace and trace == prefix, f"P{slot} diverged before fault"
+                assert processes[slot - 1].returncode == 1, name
+                if conflict:
+                    assert b"Input digest mismatch" in game and b"Lockstep mismatch:" not in game, name
+                    assert game.count(b"Lockstep chat: player 2: conflict") == (slot == 3)
+                    if slot == 1:
+                        assert b"Simulation hashes agree." in game
+                else:
+                    if slot in options.fail_rebuild:
+                        assert game.count(b"Lockstep failed rebuild verification") == 10
+                    assert b"Host verification failed" in game, name
+            print("Chat conflict stopped play with equal simulation hashes." if conflict else
+                  "Host verification failed. All remaining processes stopped without resuming.")
             return 0
         if options.attack:
             return attack_verdict(options.attack, processes, timed_out, logs, log_starts)
@@ -530,6 +577,8 @@ def main():
             if explicit_roster:
                 group_logs.append(last_game)
                 assert not re.search(rf"Lockstep receive: \d+ \d+ P{names.index(name) + 1} ", last_game), "Received own input"
+                received = re.findall(r"Lockstep receive: (\d+) (\d+) P(\d)", last_game)
+                assert len(received) == len(set(received)), f"{name} logged duplicate deliveries"
                 if names.index(name) + 1 in stopped or 1 in stopped:
                     continue
                 if DELAY.findall(last_game) != DELAY.findall(group_logs[0]):
@@ -541,17 +590,26 @@ def main():
                     failed = True
                 compared = re.search(r"ran (\d+) updates, (\d+) state hashes matched", last_game)
                 # A lone host has no one to compare with after the final guest disconnects.
-                alone = len(stopped) == options.players - 1
+                alone = not terminal and len(stopped) == options.players - 1
                 differences = re.search(r"Lockstep differing updates: (\d+)", last_game)
                 unmatched = int(differences[1]) if differences and recovery else 0
+                # Paused ticks still exchange inputs and hashes, but do not consume a simulation update.
+                expected_updates = options.updates
+                if options.mesh_case == "lone-host":
+                    start = int(re.search(r"paused by player 2 at update (\d+)", last_game)[1])
+                    removed = int(re.search(r"Lockstep removed: P2 at (\d+)", last_game)[1])
+                    end = int(re.search(r"Lockstep pause ended at (\d+)", last_game)[1])
+                    assert start < drops[2] < removed and end == removed + 180
+                    expected_updates += end - start
                 if not compared or int(compared[1]) <= 0 or (not alone and int(compared[1]) != int(compared[2]) + unmatched):
                     print(f"{name} did not verify every state hash.")
                     failed = True
                 elif alone and drops and not 0 < int(compared[2]) <= max(drops.values()):
                     print(f"{name} reported invalid comparisons after the last departure.")
                     failed = True
-                elif int(compared[1]) != options.updates and "Lockstep: activity completed." not in last_game:
-                    print(f"{name} stopped after {compared[1]} of {options.updates} updates.")
+                elif int(compared[1]) != expected_updates and ("Lockstep: activity completed." not in last_game or
+                                                              options.mesh_case == "lone-host"):
+                    print(f"{name} stopped after {compared[1]} of {expected_updates} updates.")
                     failed = True
                 games = split_games(last_game)
                 samples = read_game(games[-1])[0] if games else {}
@@ -618,7 +676,32 @@ def main():
         if using_default_seeds:
             assert options.input_seeds == list(range(1, options.players + 1))
         records = [trace.read_text().splitlines() if trace.exists() else [] for trace in traces]
-        if explicit_roster and recovery:
+        if options.mesh_case == "switch":
+            switch = re.search(r"Lockstep route: P3 (direct to host|host to direct) sequence (\d+) piece 1\.", group_logs[1])
+            assert switch, "P2 did not change paths during the fragmented input"
+            tick = int(switch[2])
+            assert group_logs[2].count(f"Lockstep receive: 0 {tick} P2 ") == 1
+            assert tick == options.input_burst + options.delay
+        if options.mesh_case == "partial-drop":
+            tick = drops[2] + 1 + options.delay
+            for slot, log in enumerate(group_logs, 1):
+                if slot == 2:
+                    continue
+                assert log.count("Lockstep chat: player 2: last record") == 1
+                assert f"Lockstep removed: P2 at {tick + 1}." in log
+                assert log.count(f"Lockstep receive: 0 {tick} P2 ") == 1
+            assert f"Lockstep repair: 0 {tick} P2 via P3" in group_logs[0]
+            assert f"Lockstep repair: 0 {tick} P2" not in group_logs[2]
+            print(f"P3 carried P2's final chat at {tick} through removal.")
+        if terminal:
+            assert stopped == {2}
+            for slot, log in enumerate(group_logs, 1):
+                if slot != 2:
+                    assert f"ran {options.updates} updates," in log and "Lockstep removed:" not in log
+            departing = traces[1].read_text().rpartition("\n")[0].splitlines()
+            assert departing and departing == records[0][:len(departing)]
+            del records[1], names[1]
+        elif explicit_roster and recovery:
             if drops and options.force_resync and not (options.drop_during_rebuild or options.fail_rebuild):
                 for slot in stopped:
                     records[slot - 1] = traces[slot - 1].read_text().rpartition("\n")[0].splitlines()
