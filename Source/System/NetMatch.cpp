@@ -305,6 +305,10 @@ void NetMatch::Leave() {
 void NetMatch::Control(const NetLinks::Packet& packet) {
 	const int slot = packet.slot;
 	const std::string_view text = packet.payload;
+	if (m_Frames.Next() == 1 && ((m_Local && text.starts_with("cancel ")) || (!m_Local && text == "failed"))) {
+		m_Error = m_Local ? std::string(text.substr(7, 120)) : std::format("P{} could not load the game.", slot + 1);
+		return;
+	}
 	if (text == "leave") {
 		if (m_Local) {
 			m_Disconnected = true;

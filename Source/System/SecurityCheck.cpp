@@ -494,6 +494,11 @@ static bool CheckRoster() {
 	expect("no-op requests", roster.RequestTech(33, 1, "-All-", brain) && roster.RequestTeam(44, 1, brain) && roster.CanStart(brain));
 	expect("reject malformed scheme", !roster.SetPlayer(3, "Player3", "invalid", true) && roster.GetPlayer(3).scheme == scheme && roster.GetPlayer(3).device == InputDevice::DEVICE_KEYB_ONLY);
 	expect("retry", roster.Join(33, 4) == 2 && roster.Ready(44, rev, true) && roster.revision == rev && roster.ready == 14);
+	NetRoster copied;
+	const auto snapshot = roster.Snapshot();
+	expect("verified snapshot", copied.ReadSnapshot(snapshot) && copied.CanStart(brain) && copied.Snapshot() == snapshot);
+	expect("hidden sessions", copied.GetPlayer(1).session == 0 && copied.GetPlayer(3).session == 0);
+	expect("malformed snapshots", !copied.ReadSnapshot("15" + snapshot.substr(2)) && !copied.ReadSnapshot(snapshot.substr(0, 100)) && copied.Snapshot() == snapshot);
 	const auto previous = roster.GetSetup();
 	setup.ActivityPreset = "Base.rte/Duel";
 	expect("wrong preset", !roster.SetSetup(setup, brain) && roster.GetSetup() == previous);
@@ -511,6 +516,7 @@ static bool CheckRoster() {
 	roster.Leave(2);
 	const uint64_t sparse = roster.revision;
 	expect("sparse", roster.occupied == 9 && roster.TechOwner(1) == 3 && roster.Ready(44, sparse, true) && roster.CanStart(brain));
+	expect("sparse snapshot", copied.ReadSnapshot(roster.Snapshot()) && copied.CanStart(brain) && copied.GetPlayer(1).name.empty());
 	expect("withdraw", roster.Ready(44, sparse, false) && !roster.CanStart(brain) && roster.Ready(44, sparse, true));
 	expect("unchanged", roster.SetPlayer(3, "Player3", scheme, true) && roster.SetSetup(roster.GetSetup(), brain) && roster.revision == sparse && roster.CanStart(brain));
 	controls.SetPreset(InputScheme::PresetWASDKeys);
@@ -753,7 +759,7 @@ static bool CheckLinks() {
 	expect("identity", !links.Bind(0, a, 11) && !links.Bind(3, a, 22) && !links.Bind(4, a, 33) && !links.Bind(3, a, 0));
 
 	// An independent wire fixture. Sequence zero with no pieces is an acknowledgement.
-	auto wire = [](int sender, uint64_t session, uint32_t seq, int index, int count, std::string_view bytes, Channel channel = Channel::Input, uint32_t ack = 0) {
+	auto wire = [](int sender, uint64_t session, uint32_t seq, int index, int count, std::string_view bytes, Channel channel = Channel::Input, uint32_t ack = 0, int target = 0, uint64_t match = 42, uint32_t epoch = 3) {
 		std::string packet = "CCL2";
 		auto put = [&](uint64_t number, int width) {
 			while (width > 0) {
@@ -761,18 +767,28 @@ static bool CheckLinks() {
 			}
 		};
 		put(sender, 1);
-		put(0, 1);
+		put(target, 1);
 		put(static_cast<uint8_t>(channel), 1);
 		put(index, 1);
 		put(count, 1);
 		put(session, 8);
-		put(42, 8);
-		put(3, 4);
+		put(match, 8);
+		put(epoch, 4);
 		put(seq, 4);
 		put(ack, 4);
 		packet += bytes;
 		return packet;
 	};
+	// Confirmations remain in the lobby until a release from the same
+	// endpoint, guest session and expected match is accepted.
+	NetLinks launch(3);
+	expect("launch binding", launch.Bind(0, a, 17));
+	const auto load = wire(0, 17, 1, 0, 1, "load", Channel::Control, 0, 3, 91, 0);
+	expect("no unsolicited match", !launch.AcceptFrom(a, load));
+	launch.ExpectMatch(91);
+	expect("stale launch", !launch.AcceptFrom(other, load) && !launch.AcceptFrom(a, wire(0, 17, 1, 0, 1, "load", Channel::Control, 0, 3, 90, 0)));
+	expect("launch scope", launch.AcceptFrom(a, load) && launch.Take(Channel::Control).value_or(NetLinks::Packet{}).payload == "load" &&
+	       !launch.AcceptFrom(a, load) && !launch.AcceptFrom(a, wire(0, 17, 2, 0, 1, "bye", Channel::Control, 0, 3, 0, 0)));
 	// One identified link answers the wrong request. The other reply must
 	// survive, and only the failing link should owe another answer.
 	NetLinks responders;

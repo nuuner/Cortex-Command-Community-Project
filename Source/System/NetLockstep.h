@@ -158,11 +158,6 @@ namespace RTE {
 		/// @return For each simulation update that is yet to apply some, in the order they will, where each axis ends up in it from -32768 to 32767, or nothing for one it doesn't move.
 		static std::vector<std::pair<std::optional<int>, std::optional<int>>> GetPendingLocalStickMotion(SDL_JoystickID joystick, int axisX, int axisY);
 
-		/// Sets the control schemes supplied by the two lobby players. Without these both use mouse and keyboard.
-		/// @param hostScheme The control scheme of the host's player.
-		/// @param joinerScheme The control scheme of the other player.
-		static void SetPlayerControlSchemeTexts(const std::string& hostScheme, const std::string& joinerScheme);
-
 		/// Gets whether the players' control schemes are the ones set up for a game in lockstep, in which each player's input arrives on a made up device of their own.
 		/// @return Whether they are.
 		static bool HasTakenOverControlSchemes();
@@ -206,12 +201,9 @@ namespace RTE {
 		/// Closes the connection.
 		static void Stop();
 
-		/// Hands over a connection to the other machine that was made in the menus, for playing the game that is about to start over. A keep-alive goes over it from here until the game is loaded.
-		/// @param connectedSocket The UDP socket that is connected to the other machine. This closes it when done with it.
-		/// @param localPlayer Which player this machine is, with the host being the first.
-		/// @param matchID The number that the host picked for the match, which both machines report it by.
+		/// Takes ownership of every link and the frozen lobby configuration.
 		static void StartWhenGameStarts(NetLinks&& links, const NetRoster& roster, int localPlayer, uint64_t matchID);
-		static void StartWhenGameStarts(int connectedSocket, int localPlayer, uint64_t matchID);
+		static bool CancelLoad(std::string_view reason);
 
 		/// Sets whether the connection handed over for the game that is about to start goes through the game server's relay, which the log tells.
 		/// @param relayed Whether it does.

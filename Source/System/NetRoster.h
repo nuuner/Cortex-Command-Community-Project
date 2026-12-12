@@ -27,6 +27,11 @@ namespace RTE {
 		bool Ready(uint64_t session, uint64_t revision, bool value);
 		int TechOwner(int team) const;
 		bool CanStart(const GameActivity& activity) const;
+		void ResetReady() { Changed(); }
+
+		/// A public snapshot contains no other player's session credentials.
+		std::string Snapshot() const;
+		bool ReadSnapshot(const std::string& text);
 
 		const Player& GetPlayer(int slot) const { return m_Players.at(slot); }
 		const NetLobby::Setup& GetSetup() const { return m_Setup; }

@@ -68,6 +68,7 @@
 #include "InstantInput.h"
 #include "InputDelayRule.h"
 #include "NetLobby.h"
+#include "NetRoster.h"
 #include "SecurityCheck.h"
 #include "Fuzzing.h"
 
@@ -369,13 +370,15 @@ void HandleMainArgs(int argCount, char** argValue) {
 /// Polls the SDL event queue and passes events to be handled by the relevant managers.
 /// </summary>
 /// Plays a script of clicks, key presses and screen dumps, for trying the menus and taking pictures of them with no one at the machine.
-/// The script is the file that CCCP_UI_SCRIPT names, with a command on each line: wait <ms>, waitfile <path>, waitopengame (until the list of games has one with room), touch <path>, move <x> <y>, click <x> <y>, key <scancode>, keydown <scancode>, keyup <scancode>, type <text>, typefile <path>, rel <dx> <dy>, button <button> <down>, shot <name>, lanstate <label>, quit. Positions are in game pixels.
+/// The script is the file that CCCP_UI_SCRIPT names, with a command on each line: wait <ms>, waitfile <path>, waitlan <field> <value>, waitopengame (until the list of games has one with room), touch <path>, move <x> <y>, click <x> <y>, key <scancode>, keydown <scancode>, keyup <scancode>, type <text>, typefile <path>, rel <dx> <dy>, button <button> <down>, shot <name>, lanstate <label>, quit. Positions are in game pixels.
 static void RunUIScript() {
 	static std::ifstream script;
 	static bool opened = false;
 	static Uint64 nextCommandTime = 0;
 	static std::string fileWaitedFor;
 	static bool openGameWaitedFor = false;
+	static std::string lobbyField;
+	static long long lobbyValue;
 	static std::deque<std::pair<Uint64, SDL_Event>> events;
 	if (!opened) {
 		opened = true;
@@ -384,9 +387,12 @@ static void RunUIScript() {
 		}
 	}
 	Uint64 now = SDL_GetTicks();
-	while (!events.empty() && events.front().first <= now) {
+	// A slow renderer can miss both mouse transitions if down and up
+	// are delivered to the menu in the same frame.
+	if (!events.empty() && events.front().first <= now) {
 		SDL_PushEvent(&events.front().second);
 		events.pop_front();
+		return;
 	}
 	if (!fileWaitedFor.empty() && std::filesystem::exists(fileWaitedFor)) {
 		fileWaitedFor.clear();
@@ -394,7 +400,29 @@ static void RunUIScript() {
 	if (openGameWaitedFor && std::ranges::any_of(NetLobby::GetGames(), [](const NetLobby::Game& game) { return !game.Full; })) {
 		openGameWaitedFor = false;
 	}
-	while (script.is_open() && events.empty() && fileWaitedFor.empty() && !openGameWaitedFor && now >= nextCommandTime) {
+	if (!lobbyField.empty()) {
+		const auto& roster = NetLobby::GetRoster();
+		const auto& setup = NetLobby::GetSetup();
+		int assigned = 0;
+		for (int slot = 0; slot < 4; ++slot) {
+			if (setup.PlayerTeams[slot] >= 0) {
+				assigned |= 1 << slot;
+			}
+		}
+		if ((lobbyField == "hosting" && NetLobby::IsHosting() == lobbyValue) ||
+		    (lobbyField == "device" && NetLobby::GetOwnDevice() == lobbyValue) ||
+		    (lobbyField == "paused" && NetLockstep::IsActive() &&
+		     (lobbyValue ? NetLockstep::GetOverlayText().starts_with("PAUSED") : NetLockstep::GetOverlayText().empty())) ||
+		    (lobbyField == "occupied" && roster.occupied == lobbyValue && NetLobby::HasPeer()) ||
+		    (lobbyField == "assigned" && assigned == lobbyValue) ||
+		    (lobbyField == "ready" && roster.ready == lobbyValue) ||
+		    (lobbyField == "picking" && setup.Picking == lobbyValue) ||
+		    (lobbyField == "cancelled" && NetLobby::WasCancelled() && !NetLockstep::IsActive() && (NetLobby::IsHosting() || NetLobby::IsJoined())) ||
+		    (lobbyField == "tick" && NetLockstep::IsActive() && NetLockstep::GetSimUpdate() >= lobbyValue)) {
+			lobbyField.clear();
+		}
+	}
+	while (script.is_open() && lobbyField.empty() && events.empty() && fileWaitedFor.empty() && !openGameWaitedFor && now >= nextCommandTime) {
 		std::string command;
 		if (!(script >> command)) {
 			script.close();
@@ -424,6 +452,8 @@ static void RunUIScript() {
 			nextCommandTime = now + milliseconds;
 		} else if (command == "waitfile") {
 			script >> fileWaitedFor;
+		} else if (command == "waitlan") {
+			script >> lobbyField >> lobbyValue;
 		} else if (command == "waitopengame") {
 			openGameWaitedFor = true;
 		} else if (command == "touch") {
@@ -497,6 +527,26 @@ static void RunUIScript() {
 			std::string label;
 			script >> label;
 			const auto& setup = NetLobby::GetSetup();
+			const auto& roster = NetLobby::GetRoster();
+			std::string teams, names, listed;
+			for (int slot = 0; slot < 4; ++slot) {
+				teams += setup.PlayerTeams[slot] < 0 ? "-" : std::to_string(setup.PlayerTeams[slot]);
+				names += (slot ? "," : "") + roster.GetPlayer(slot).name;
+			}
+			if (!NetLobby::GetGames().empty()) {
+				const auto& game = NetLobby::GetGames().front();
+				listed = std::to_string(game.Occupied) + "/" + std::to_string(game.Capacity);
+			}
+			const bool active = NetLockstep::IsActive();
+			const int local = active ? NetLockstep::GetLocalPlayer() : NetLobby::GetLocalPlayer();
+			const auto* game = active ? dynamic_cast<const GameActivity*>(g_ActivityMan.GetActivity()) : nullptr;
+			int cpus = game ? 0 : setup.CPUs;
+			for (int team = 0; game && team < 4; ++team) {
+				if (game->TeamIsCPU(team)) {
+					cpus |= 1 << team;
+				}
+			}
+			const int view = active && g_ActivityMan.GetActivity() ? g_ActivityMan.GetActivity()->ScreenOfPlayer(local) : -1;
 			std::string overlay = NetLockstep::GetOverlayText();
 			std::replace(overlay.begin(), overlay.end(), '\n', ' ');
 			std::string chat;
@@ -508,7 +558,12 @@ static void RunUIScript() {
 			          << '\t' << NetLobby::GetOwnControlsName() << '\t' << NetLockstep::IsActive() << '\t' << overlay << '\t' << NetLockstep::GetLastGameEnding() << '\t'
 			          << g_UInputMan.GetControlScheme(NetLockstep::IsActive() ? NetLockstep::GetLocalPlayer() : 0)->GetKeyMapping(InputElements::INPUT_FIRE) << '\t'
 			          << NetLobby::IsOnline() << '\t' << NetLobby::IsRelayed() << '\t' << NetLobby::GetHostedCode() << '\t' << NetLobby::GetServerStatus() << '\t' << chat << '\t' << setup.Picking
-			          << '\t' << NetLobby::GetHostingText() << '\t' << NetLobby::GetError() << std::endl;
+			          << '\t' << NetLobby::GetHostingText() << '\t' << NetLobby::GetError()
+			          << '\t' << local + 1 << '\t' << int(roster.occupied) << '\t' << names << '\t' << teams << '\t' << cpus
+			          << '\t' << roster.revision << '\t' << int(roster.ready) << '\t' << (NetLobby::IsRelayed() ? "relay" : NetLobby::IsOnline() ? "direct" : "LAN")
+			          << '\t' << (active ? "playing" : NetLobby::WasCancelled() ? "cancelled" : NetLobby::IsStarting() ? "preparing" : "lobby")
+			          << '\t' << listed << '\t' << NetLobby::GetMatchID() << '\t' << (active ? NetLockstep::GetSimUpdate() : 0)
+			          << '\t' << view << '\t' << setup.ActivityPreset << '\t' << NetLobby::GetDisagreement() << std::endl;
 		} else if (command == "shot") {
 			std::string name;
 			script >> name;
@@ -693,9 +748,10 @@ void RunGameLoop() {
 			g_LuaMan.Update();
 
 			InputRecorder::BeginSimUpdate();
+			const bool wasPlaying = NetLockstep::IsActive();
 			NetLockstep::BeginSimUpdate();
 			// A failed wait has no committed frame. Don't run the activity once more on stale input.
-			if (NetLockstep::IsActive() && System::IsSetToQuit()) {
+			if (wasPlaying && (!NetLockstep::IsActive() || System::IsSetToQuit())) {
 				g_PerformanceMan.StopPerformanceMeasurement(PerformanceMan::SimTotal);
 				g_UInputMan.EndFrame();
 				break;

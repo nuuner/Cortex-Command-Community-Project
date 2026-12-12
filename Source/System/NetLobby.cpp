@@ -6,6 +6,10 @@
 #include "UInputMan.h"
 #include "NetLockstep.h"
 #include "NetRules.h"
+#include "NetRoster.h"
+#include "NetLinks.h"
+#include <bit>
+#include <charconv>
 #include "PresetMan.h"
 #include "Scene.h"
 #include "SceneMan.h"
@@ -48,7 +52,6 @@ std::vector<NetLobby::Game> NetLobby::s_Games;
 NetLobby::Setup NetLobby::s_Setup;
 bool NetLobby::s_HasPeer = false;
 std::string NetLobby::s_PeerName;
-bool NetLobby::s_PeerReady = false;
 bool NetLobby::s_Ready = false;
 std::string NetLobby::s_ChangeSinceReady;
 bool NetLobby::s_Starting = false;
@@ -168,13 +171,58 @@ namespace {
 		return lines;
 	}
 
-	constexpr char c_ControlSchemeMark = '\x1e'; //!< What comes before the sender's control scheme at the end of a message, which no text has in it.
-	std::string s_PeerControlScheme; //!< The control scheme that the other machine's player plays with, as text.
+	using Channel = NetLinks::Channel;
+	NetRoster s_Roster;
+	std::optional<NetLinks> s_Links; // Owns s_GameSocket from admission through handoff.
+	int s_LocalPlayer = 0;
+	uint64_t s_JoinNonce = 0;
+	struct Guest {
+		sockaddr_in address{};
+		uint64_t nonce = 0;
+		Clock::time_point admitted{};
+		std::string agreement;
+		std::string sent;
+	};
+	std::array<Guest, 4> s_Guests;
+	std::string s_HostAgreement;
+	std::string s_LastIdentity;
+	Mask s_Confirmed = 0;
+	Clock::time_point s_PreparingSince{};
+	bool s_Cancelled = false;
+	Clock::time_point s_ReturnedAt{};
+	bool s_Returning = false;
 
-	constexpr char c_AgreementMark = '\x1d'; //!< What comes before what the sender's simulation depends on, after everything else in a message.
-	std::string s_PeerAgreement; //!< What the other machine's simulation depends on, as its GetAgreementText gave it.
+	uint64_t NewID() {
+		std::random_device device;
+		return std::uniform_int_distribution<uint64_t>(1)(device);
+	}
 
-	constexpr char c_ExtrasMark = '\x1c'; //!< What comes before the rest of what the lobby screen needs, at the very end of a message: the sender's input device on the first line, and from the machine that joined its request number, its request, and the setup that it is ready for.
+	template <typename T> bool ReadNumber(std::string_view text, T& value) {
+		const auto end = text.data() + text.size();
+		const auto parsed = std::from_chars(text.data(), end, value);
+		return parsed.ec == std::errc{} && parsed.ptr == end;
+	}
+
+	const GameActivity* ActivityFor(const NetLobby::Setup& setup) {
+		return dynamic_cast<const GameActivity*>(g_PresetMan.GetEntityPreset(setup.ActivityClass, setup.ActivityPreset));
+	}
+
+	bool Agrees(const std::string& own, const std::string& other) {
+		return own == other && own.find("checking mod files\tyes\n") == std::string::npos;
+	}
+
+	bool SendLobby(int slot, std::string_view text) {
+		if (!s_Links || !s_Links->Send(slot, text, Channel::Control)) {
+			return false;
+		}
+		static size_t largest = 0;
+		if (text.size() > NetFragments::c_LinkPieceBytes && text.size() > largest) {
+			largest = text.size();
+			g_ConsoleMan.PrintString(std::format("Lobby: a message of {} bytes went out in {} pieces.", largest, (largest + NetFragments::c_LinkPieceBytes - 1) / NetFragments::c_LinkPieceBytes));
+		}
+		return true;
+	}
+
 	NetLobby::Setup s_LobbySetup; //!< How the hosted game was set up when it was started, before its random techs were settled, for opening the lobby again after it.
 	uint64_t s_MatchID = 0; //!< The number that the host picked for the game being started, which the start sends along for both machines to report the match by.
 	bool s_LastGameWasHosted = false; //!< Whether this machine hosted the game that was last started.
@@ -184,17 +232,9 @@ namespace {
 	Clock::time_point s_RejoinUntil; //!< Until when the lobby of the game that just ended is looked for.
 	Clock::time_point s_RestartUntil; //!< Until when the game that just ended is started again by itself once both players are back in its lobby.
 	std::optional<InputScheme> s_LobbyControls;
-	int s_PeerDevice = -1; //!< The input device that the other machine's player plays with.
-	std::string s_ReadySetup; //!< The setup that this machine's player said to be ready for, as text.
-	std::string s_PeerReadySetup; //!< The setup that the machine that joined said to be ready for.
 	std::string GetOwnControlSchemeText() {
 		return (s_LobbyControls ? *s_LobbyControls : *g_UInputMan.GetControlScheme(0)).ToFixedFields();
 	}
-
-	int s_RequestCount = 0; //!< How many requests this machine has made of the host.
-	std::string s_Request; //!< The last of them.
-	int s_PeerRequestCount = 0; //!< The number of the last request that the machine that joined was heard to make.
-	std::string s_PeerRequest; //!< That request, until it is taken.
 
 	/// Says what is different about a setup, for the player who was ready for the one before.
 	std::string DescribeChange(const NetLobby::Setup& from, const NetLobby::Setup& to) {
@@ -223,64 +263,11 @@ namespace {
 		return std::ranges::equal(from.TeamAISkills, to.TeamAISkills) ? "" : "A team's AI Skill changed.";
 	}
 
-	/// Takes what comes after a mark off the end of a message, and returns it.
-	std::string TakePart(std::string& message, char partMark) {
-		size_t mark = message.find(partMark);
-		if (mark == std::string::npos) {
-			return "";
+	// Only small introductions are sent outside NetLinks.
+	void SendOnGameSocket(std::string_view text, const sockaddr_in* to) {
+		if (text.size() <= NetFragments::c_MaxDatagramSize - NetFragments::c_RelayHeaderBytes) {
+			sendto(s_GameSocket, text.data(), static_cast<int>(text.size()), 0, reinterpret_cast<const sockaddr*>(to), sizeof(*to));
 		}
-		std::string controlScheme = message.substr(mark + 1);
-		message.erase(mark);
-		return controlScheme;
-	}
-
-	/// What puts back together the pieces from one machine, and which machine that is. A machine that sends from another address starts over, since its message numbers start over too.
-	struct PieceSource {
-		sockaddr_in From{};
-		NetFragments::Joiner Joiner;
-		bool HasFrom = false;
-	};
-	PieceSource s_PeerPieces; //!< For the machine in the lobby with this one.
-	PieceSource s_StrangerPieces; //!< For anyone else, so that a stranger's pieces can't drop the peer's message.
-
-	/// Sends a lobby message on the game socket, in pieces if it is long. With no address, to whom the socket is connected.
-	void SendOnGameSocket(std::string_view text, const sockaddr_in* to = nullptr) {
-		// A whole message that started like a piece would be taken for one.
-		RTEAssert(!text.starts_with(NetFragments::c_PieceMark), "A lobby message starts like a piece of a split one.");
-		std::vector<std::string> pieces = NetFragments::Split(text, NetFragments::NextMessageID());
-		static bool s_TooLongLogged = false;
-		if (pieces.empty() && !s_TooLongLogged) {
-			s_TooLongLogged = true;
-			g_ConsoleMan.PrintString("Lobby: a message of " + std::to_string(text.size()) + " bytes is too long to send.");
-		}
-		static bool s_SplitLogged = false;
-		if (pieces.size() > 1 && !s_SplitLogged) {
-			s_SplitLogged = true;
-			g_ConsoleMan.PrintString("Lobby: a message of " + std::to_string(text.size()) + " bytes went out in " + std::to_string(pieces.size()) + " pieces.");
-		}
-		for (const std::string& piece: pieces) {
-			if (to) {
-				sendto(s_GameSocket, piece.data(), piece.size(), 0, reinterpret_cast<const sockaddr*>(to), sizeof(*to));
-			} else {
-				send(s_GameSocket, piece.data(), piece.size(), 0);
-			}
-		}
-	}
-
-	/// Takes a datagram that arrived on the game socket and gives the whole message once it is there.
-	std::optional<std::string> TakeFromGameSocket(std::string_view datagram, const sockaddr_in& sender) {
-		// A whole datagram needs no joining, and from a new address it must not take over the slot of the one gathering pieces.
-		if (!datagram.starts_with(NetFragments::c_PieceMark)) {
-			return std::string(datagram);
-		}
-		bool fromPeer = NetLobby::IsJoined() || (NetLobby::HasPeer() && sender.sin_addr.s_addr == s_PeerAddress.sin_addr.s_addr && sender.sin_port == s_PeerAddress.sin_port);
-		PieceSource& source = fromPeer ? s_PeerPieces : s_StrangerPieces;
-		if (!source.HasFrom || source.From.sin_addr.s_addr != sender.sin_addr.s_addr || source.From.sin_port != sender.sin_port) {
-			source.Joiner.Clear();
-			source.From = sender;
-			source.HasFrom = true;
-		}
-		return source.Joiner.Take(datagram);
 	}
 
 	/// Sends an announcement to every network that this machine is on, and to this machine itself, for trying things out with two games on one machine.
@@ -354,7 +341,6 @@ namespace {
 	};
 	std::vector<Introduction> s_Introductions; //!< The ones of the last 30 s.
 	std::string s_PeerToken; //!< The session token of the machine that joined the game hosted online, which it is known by whichever way it comes.
-	std::vector<sockaddr_in> s_PeerAddresses; //!< Where that machine may come from besides the relay: where it was first heard from, and the two addresses that the server gave for it.
 	std::string s_RelayedToken; //!< The session that the server last said it relays for the game hosted online. It relays one pair for an address, so what comes from it is that machine's.
 	Clock::time_point s_LastPunch;
 
@@ -503,7 +489,7 @@ std::string NetLobby::Setup::ToText() const {
 		text << " " << teamAISkill;
 	}
 	text << " " << Picking;
-	// Keep the pair menu's setup and ready echoes byte-for-byte compatible.
+	// Retain the legacy representation for older saved setup fixtures.
 	if (Revision || Occupied != 3 || CPUs || PlayerTeams[2] != -1 || PlayerTeams[3] != -1) {
 		text << " R1 " << static_cast<int>(Occupied) << " " << static_cast<int>(CPUs) << " " << Revision << " " << PlayerTeams[2] << " " << PlayerTeams[3];
 	}
@@ -556,6 +542,11 @@ bool NetLobby::Setup::FromText(const std::string& text) {
 	if (!std::ranges::all_of(setup.PlayerTeams, validTeam) || !validTeam(setup.CPUTeam)) {
 		return false;
 	}
+	for (int slot = 0; slot < Players::MaxPlayerCount; ++slot) {
+		if (!(setup.Occupied & (1 << slot)) && setup.PlayerTeams[slot] != Activity::NoTeam) {
+			return false;
+		}
+	}
 	*this = std::move(setup);
 	return true;
 }
@@ -600,6 +591,7 @@ bool NetLobby::Setup::Check() {
 	expect("mask bounds", rejects(" R1 17 6 1 -1 3") && rejects(" R1 9 256 1 -1 3") && rejects(" R1 8 6 1 -1 3"));
 	expect("revision bounds", rejects(" R1 9 6 -1 -1 3") && rejects(" R1 9 6 18446744073709551616 -1 3"));
 	expect("assignment bounds", rejects(" R1 9 6 1 4 3") && rejects(" R1 9 6 1 -1 -2"));
+	expect("nonempty vacant slots", rejects(" R1 3 0 1 1 -1") && rejects(" R1 3 0 1 -1 0") && rejects(" R1 1 0 1 -1 -1"));
 	expect("field count", rejects(" R1 9 6 1 -1") && rejects(" R1 9 6 1 -1 3 2"));
 	expect("size bound", !read.FromText(sparse.ToText() + std::string(NetFragments::c_MaxPieces * NetFragments::c_PieceBytes, 'x')));
 	expect("legacy resets roster", read.FromText(setup.ToText()) && read == setup);
@@ -676,6 +668,7 @@ bool NetLobby::StartHosting(Reach reach) {
 		s_Error = "Can't host a game on this network.";
 		return false;
 	}
+	s_Links.emplace(0, s_GameSocket);
 	s_GamePort = ntohs(address.sin_port);
 	s_LastAnnouncement = {};
 	s_State = State::Hosting;
@@ -697,10 +690,14 @@ const std::string& NetLobby::GetHostedCode() {
 }
 
 bool NetLobby::IsOnline() {
-	return (s_State == State::Hosting && s_HostedReach != Reach::LAN) || (s_State == State::Joined && !s_JoinCode.empty());
+	return (s_State == State::Hosting && s_HostedReach != Reach::LAN) || (s_State == State::Joined && !s_JoinCode.empty()) ||
+	       (s_State == State::Playing && !s_LastGameCode.empty());
 }
 
 bool NetLobby::IsRelayed() {
+	if (s_State == State::Playing) {
+		return s_LocalPlayer ? s_RelayedTime.has_value() : IsFromServer(s_PeerAddress);
+	}
 	return s_State == State::Hosting ? s_HasPeer && IsFromServer(s_PeerAddress) : s_State == State::Joined && s_RelayedTime.has_value();
 }
 
@@ -716,22 +713,50 @@ std::string NetLobby::GetHostingText() {
 		return GetServerStatus();
 	}
 	std::string text = IsOnline() ? "Hosting an Online game" : "Hosting a LAN game";
+	if (std::popcount(s_Roster.occupied) > 2) {
+		return std::format("{} with {} players.", text, std::popcount(s_Roster.occupied));
+	}
 	if (HasPeer()) {
-		return text + " with " + GetPeerName() + (IsRelayed() ? " (relayed)." : ".");
+		return text + " with " + s_PeerName + (IsRelayed() ? " (relayed)." : ".");
 	}
 	text += ". Waiting for a player.";
 	return GetHostedReach() == Reach::OnlinePrivate && !GetHostedCode().empty() ? text + " Code: " + GetHostedCode() : text;
 }
 
+const NetRoster& NetLobby::GetRoster() { return s_Roster; }
+int NetLobby::GetLocalPlayer() { return s_LocalPlayer; }
+uint64_t NetLobby::GetMatchID() { return s_MatchID; }
+bool NetLobby::WasCancelled() { return s_Cancelled && !s_Returning; }
+
+int NetLobby::GetCapacity() {
+	const auto* activity = ActivityFor(s_Setup);
+	const int capacity = activity ? NetRules::Capacity(*activity) : 0;
+	// The original introduction service reserves only a single guest link.
+	return IsOnline() ? std::min(capacity, 2) : capacity;
+}
+
+bool NetLobby::CanSelect(const GameActivity* activity) {
+	if (IsHosting() && HasPeer() && (!activity || NetRules::Capacity(*activity) < std::popcount(s_Roster.occupied))) {
+		s_Error = "This activity cannot fit the group. Pick another or disband the lobby.";
+		return false;
+	}
+	s_Error.clear();
+	return true;
+}
+
 void NetLobby::SetHostedSetup(const Setup& setup) {
-	if (!s_Starting) {
-		s_Setup = setup;
+	if (IsHosting() && !s_Starting) {
+		if (const auto* activity = ActivityFor(setup); activity && s_Roster.SetSetup(setup, *activity)) {
+			s_Setup = s_Roster.GetSetup();
+		}
 	}
 }
 
 void NetLobby::SetPicking(bool picking) {
-	if (s_State == State::Hosting && !s_Starting) {
-		s_Setup.Picking = picking;
+	if (IsHosting() && !s_Starting && s_Setup.Picking != picking) {
+		auto setup = s_Setup;
+		setup.Picking = picking;
+		SetHostedSetup(setup);
 	}
 }
 
@@ -745,18 +770,24 @@ bool NetLobby::Join(const Game& game) {
 		return isJoining;
 	}
 	Leave();
+	if (game.Version != c_SimVersion) {
+		s_Error = "This host uses a different multiplayer version.";
+		return false;
+	}
 	sockaddr_in address{};
 	address.sin_family = AF_INET;
 	address.sin_port = htons(static_cast<uint16_t>(game.Port));
 	s_GameSocket = NetSocket::OpenUDP();
-	if (s_GameSocket < 0 || inet_pton(AF_INET, game.Address.c_str(), &address.sin_addr) != 1 || connect(s_GameSocket, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
+	if (s_GameSocket < 0 || inet_pton(AF_INET, game.Address.c_str(), &address.sin_addr) != 1) {
 		NetSocket::Close(s_GameSocket);
 		s_Error = "Can't connect to " + game.HostName + ".";
 		return false;
 	}
+	s_PeerAddress = address;
 	s_PeerName = game.HostName;
 	s_PeerLastHeardFrom = Clock::now();
 	s_LastSend = {};
+	s_JoinNonce = NewID();
 	s_State = State::Joined;
 	return true;
 }
@@ -784,6 +815,7 @@ bool NetLobby::JoinByCode(const std::string& typedCode) {
 	s_PeerName = code;
 	s_JoinTime = Clock::now();
 	s_LastSend = {};
+	s_JoinNonce = NewID();
 	s_State = State::Joined;
 	StartServerLookup();
 	return true;
@@ -791,9 +823,25 @@ bool NetLobby::JoinByCode(const std::string& typedCode) {
 
 void NetLobby::Leave() {
 	UnhostOnline();
-	if (s_GameSocket >= 0 && (s_State == State::Joined || s_HasPeer)) {
-		SendOnGameSocket("L leave", s_State == State::Joined ? nullptr : &s_PeerAddress);
+	if (s_Links) {
+		for (int slot = 0; slot < 4; ++slot) {
+			if (slot != s_LocalPlayer && (s_Roster.occupied & (1 << slot))) {
+				SendLobby(slot, "bye");
+			}
+		}
+		s_Links->Flush();
+		s_Links.reset();
+		s_GameSocket = -1;
 	}
+	s_Roster = {};
+	s_Guests = {};
+	s_HostAgreement.clear();
+	s_LastIdentity.clear();
+	s_LocalPlayer = 0;
+	s_JoinNonce = 0;
+	s_Cancelled = s_Returning = false;
+	s_ReturnedAt = {};
+	s_PeerName.clear();
 	NetSocket::Close(s_AnnounceSocket);
 	NetSocket::Close(s_GameSocket);
 	NetSocket::Close(s_ListSocket);
@@ -810,50 +858,36 @@ void NetLobby::Leave() {
 	s_JoinCode.clear();
 	s_Session.reset();
 	s_RelayedTime.reset();
-	s_PeerPieces = {};
-	s_StrangerPieces = {};
 	s_State = State::Idle;
 	s_Games.clear();
 	s_GamesLastHeardFrom.clear();
 	s_HasPeer = false;
-	s_PeerReady = false;
 	s_Ready = false;
 	s_Starting = false;
 	s_GameIsToStart = false;
 	s_ChangeSinceReady.clear();
-	s_PeerRequest.clear();
 	s_RejoinUntil = {};
 	s_Error.clear();
 }
 
 void NetLobby::SetReady(bool ready) {
-	s_Ready = ready;
-	if (ready) {
-		s_ReadySetup = s_Setup.ToText();
+	if (IsJoined() && !s_Starting && (!ready || (s_Setup.HasPlayersOnTeams() && GetDisagreement().empty())) &&
+	    SendLobby(0, std::format("ready {} {}", s_Roster.revision, ready ? 1 : 0))) {
+		s_Ready = ready;
 		s_ChangeSinceReady.clear();
 	}
 }
 
-bool NetLobby::IsPeerReady() {
-	// The setup is the one of the game that is starting by then, which has the random techs settled.
-	return s_HasPeer && s_PeerReady && (s_Starting || s_PeerReadySetup == s_Setup.ToText());
-}
-
 void NetLobby::SendRequest(const std::string& request) {
-	++s_RequestCount;
-	s_Request = request;
-	s_LastSend = {};
-}
-
-std::string NetLobby::TakeRequest() {
-	return std::exchange(s_PeerRequest, "");
-}
-
-int NetLobby::GetPeerDevice() {
-	return s_HasPeer ? s_PeerDevice : -1;
+	if (IsJoined() && !s_Starting && !s_Setup.Picking) {
+		SendLobby(0, request);
+	}
 }
 
 void NetLobby::GameEnded(bool restart) {
+	if (s_State == State::Playing) {
+		Leave();
+	}
 	// Long enough for the host to open the lobby again and the joiner to find it, and short enough that a lobby joined later doesn't start by itself.
 	s_RestartUntil = restart ? Clock::now() + std::chrono::seconds(60) : Clock::time_point{};
 	if (s_LastGameWasHosted) {
@@ -861,7 +895,9 @@ void NetLobby::GameEnded(bool restart) {
 	} else {
 		s_JoinerReturnIsPending = true;
 		// The host has to get back to its menus and open the lobby again first, which takes it about as long as it takes this machine.
-		s_RejoinUntil = Clock::now() + std::chrono::seconds(30);
+		if (!s_Cancelled) {
+			s_RejoinUntil = Clock::now() + std::chrono::seconds(30);
+		}
 	}
 }
 
@@ -897,16 +933,85 @@ void NetLobby::LeaveBecause(const std::string& error) {
 	s_Error = error;
 }
 
-void NetLobby::StartGame(const Setup& setup) {
-	if (s_State == State::Hosting && setup.HasPlayersOnTeams() && IsPeerReady() && GetDisagreement().empty()) {
-		s_LobbySetup = s_Setup;
-		s_Setup = setup;
-		s_Starting = true;
-		s_LastSend = {};
-		// Not from the simulation's random numbers, which both machines have to keep the same.
-		std::random_device device;
-		s_MatchID = std::uniform_int_distribution<uint64_t>()(device);
+namespace {
+	// Ready applies to the exact snapshot, allowing only the host's random tech choices.
+	bool MatchesReadySetup(const NetLobby::Setup& ready, NetLobby::Setup chosen) {
+		for (int team = 0; team < 4; ++team) {
+			if (ready.TeamTechs[team] == "-Random-") {
+				const int id = g_PresetMan.GetModuleID(chosen.TeamTechs[team]);
+				if (id < 0 || !g_PresetMan.GetDataModule(id)->IsFaction()) {
+					return false;
+				}
+				chosen.TeamTechs[team] = "-Random-";
+			}
+		}
+		return chosen == ready;
 	}
+}
+
+void NetLobby::StartGame(const Setup& setup) {
+	const auto* activity = ActivityFor(setup);
+	if (!IsHosting() || s_Starting || !activity || !s_Roster.CanStart(*activity) ||
+	    !MatchesReadySetup(s_Roster.GetSetup(), setup) || !GetDisagreement().empty()) {
+		return;
+	}
+	s_LobbySetup = s_Setup;
+	s_Setup = setup;
+	s_Cancelled = false;
+	s_Error.clear();
+	s_Starting = true;
+	s_Confirmed = 1;
+	s_PreparingSince = Clock::now();
+	s_MatchID = NewID();
+	for (int slot = 1; slot < 4; ++slot) {
+		if ((s_Roster.occupied & (1 << slot)) && !SendLobby(slot, std::format("prepare {}\n{}", s_MatchID, setup.ToText()))) {
+			CancelStart("Couldn't send the setup.");
+			return;
+		}
+	}
+}
+
+void NetLobby::CancelStart(std::string_view reason) {
+	if (IsJoined() && s_GameIsToStart) {
+		SendLobby(0, "failed");
+	}
+	s_Starting = s_GameIsToStart = s_Ready = false;
+	s_Cancelled = true;
+	s_Error = reason;
+	s_RestartUntil = {};
+	if (IsHosting()) {
+		s_Roster.ResetReady();
+		for (int slot = 1; slot < 4; ++slot) {
+			if (s_Roster.occupied & (1 << slot)) {
+				SendLobby(slot, "cancel " + s_Error);
+			}
+		}
+	} else if (s_Links) {
+		s_Links->ExpectMatch(0);
+		// An identity change in flight at prepare time may itself have cancelled the launch.
+		s_LastIdentity.clear();
+		s_Roster.ready = 0;
+	}
+	s_Setup = s_Roster.GetSetup();
+	s_LobbySetup = s_Setup;
+}
+
+void NetLobby::ReturnFromStart(NetLinks&& links, std::string_view reason) {
+	// Keep the same sessions and ordered queues: a guest still in its loader
+	// will receive the cancellation before the next unready snapshot.
+	s_Links.emplace(std::move(links));
+	s_GameSocket = s_Links->Socket();
+	s_State = s_LocalPlayer ? State::Joined : State::Hosting;
+	s_ReturnedAt = Clock::now();
+	s_Returning = true;
+	s_HasPeer = true;
+	s_LastHostRequest.clear();
+	s_LastAnnouncement = {};
+	CancelStart(reason);
+	if (s_LocalPlayer) {
+		SendLobby(0, "failed");
+	}
+	s_Links->Flush();
 }
 
 void NetLobby::HandleAnnouncement(const std::string& text, const sockaddr_in& sender) {
@@ -916,7 +1021,17 @@ void NetLobby::HandleAnnouncement(const std::string& text, const sockaddr_in& se
 	}
 	char address[INET_ADDRSTRLEN] = {};
 	inet_ntop(AF_INET, &sender.sin_addr, address, sizeof(address));
-	Game game{address, std::atoi(lines[1].c_str()), lines[3].substr(0, 32), lines[4].substr(0, 64), lines[5].substr(0, 64), lines[2] == "1"};
+	Game game{address, 0, lines[3].substr(0, 32), lines[4].substr(0, 64), lines[5].substr(0, 64), lines[2] == "1"};
+	if (!ReadNumber(lines[1], game.Port) || game.Port <= 0 || game.Port > 65535) {
+		return;
+	}
+	if (lines.size() >= 9) {
+		if (!ReadNumber(lines[6], game.Version) || !ReadNumber(lines[7], game.Occupied) || !ReadNumber(lines[8], game.Capacity) ||
+		    game.Occupied < 1 || game.Capacity < 2 || game.Occupied > game.Capacity || game.Capacity > 4) {
+			return;
+		}
+		game.Full = game.Occupied == game.Capacity;
+	}
 	// The games on the network come before the online ones.
 	size_t networkGames = static_cast<size_t>(std::find_if(s_Games.begin(), s_Games.end(), [](const Game& listed) { return listed.Online; }) - s_Games.begin());
 	// A host on this same machine is heard both directly and over the network, and only has to be listed once.
@@ -940,110 +1055,227 @@ void NetLobby::HandleAnnouncement(const std::string& text, const sockaddr_in& se
 }
 
 void NetLobby::HandleHostSide(const std::string& received, const sockaddr_in& sender) {
-	std::string message = received;
-	std::string extras = TakePart(message, c_ExtrasMark);
-	std::string agreement = TakePart(message, c_AgreementMark);
-	std::string controlScheme = TakePart(message, c_ControlSchemeMark);
-	std::vector<std::string> lines = SplitLines(message);
-	bool isOnline = s_HostedReach != Reach::LAN;
-	if (isOnline && s_ForceRelay && !IsFromServer(sender)) {
+	if (!IsHosting() || received.size() > NetFragments::c_MaxDatagramSize || !received.starts_with("L hello\n")) {
 		return;
 	}
-	// Online, only a machine that the server introduced in the last 30 s is let in, by the session token that came with the introduction. The one that joined is known by it whichever way it comes, as it comes another way once it is relayed.
-	// What comes through the relay is from the machine that the server last said it relays, whatever token it has in it.
-	bool isRelayed = isOnline && IsFromServer(sender);
-	std::string token = isRelayed ? s_RelayedToken : lines.size() > 3 ? lines[3] : "";
-	bool fromPeer = s_HasPeer && IsSameAddress(sender, s_PeerAddress) && (!isRelayed || token == s_PeerToken);
-	auto introduction = std::find_if(s_Introductions.begin(), s_Introductions.end(), [&token](const Introduction& introduced) { return introduced.Peer.Token == token; });
-	bool isIntroduced = introduction != s_Introductions.end();
-	bool isPeer = isOnline ? s_HasPeer && token == s_PeerToken && (isRelayed || std::any_of(s_PeerAddresses.begin(), s_PeerAddresses.end(), [&sender](const sockaddr_in& address) { return IsSameAddress(sender, address); })) : fromPeer;
-	bool mayJoin = !s_HasPeer && (!isOnline || isIntroduced);
-	if (lines.empty()) {
+	const auto lines = SplitLines(received);
+	uint64_t nonce;
+	int version;
+	if (lines.size() != 4 || !ReadNumber(lines[1], version) || !ReadNumber(lines[2], nonce) || !nonce) {
 		return;
-	} else if (lines[0] == "L join" && lines.size() >= 3 && (isPeer || mayJoin)) {
-		// The device, the request number and the request are a line each, and the setup that the player is ready for is the rest.
-		std::vector<std::string> extraLines = SplitLines(extras);
-		extraLines.resize(std::max<size_t>(extraLines.size(), 3));
-		size_t readySetupStart = 0;
-		for (int line = 0; line < 3 && readySetupStart != std::string::npos; ++line) {
-			readySetupStart = extras.find('\n', readySetupStart);
-			readySetupStart += readySetupStart == std::string::npos ? 0 : 1;
+	}
+	if (IsOnline()) {
+		const bool relayed = IsFromServer(sender);
+		if ((s_ForceRelay && !relayed) || (relayed && lines[3] != s_RelayedToken) ||
+		    std::ranges::none_of(s_Introductions, [&](const Introduction& intro) {
+			    return intro.Peer.Token == lines[3] && (relayed || IsSameAddress(sender, intro.Peer.Public) || IsSameAddress(sender, intro.Peer.LAN));
+		    })) {
+			return;
 		}
-		s_PeerDevice = std::atoi(extraLines[0].c_str());
-		s_PeerReadySetup = readySetupStart == std::string::npos ? "" : extras.substr(readySetupStart);
-		int requestCount = std::atoi(extraLines[1].c_str());
-		if (s_HasPeer && requestCount != s_PeerRequestCount) {
-			s_PeerRequest = extraLines[2].substr(0, 80);
-		}
-		s_PeerRequestCount = requestCount;
-		// A player who stops being ready while the game is being started calls the start off.
-		if (lines[1] != "1") {
-			s_Starting = false;
-		}
-		// A new machine's pieces start over, as its message numbers do.
-		if (!s_HasPeer) {
-			s_PeerPieces = {};
-			if (isIntroduced) {
-				s_PeerAddresses = {sender, introduction->Peer.Public, introduction->Peer.LAN};
+	}
+	auto answer = [&](const std::string& message) {
+		SendOnGameSocket(std::format("L reply\n{}\n{}", nonce, message), &sender);
+	};
+	if (version != c_SimVersion) {
+		answer("version");
+		return;
+	}
+	int slot = 1;
+	for (; slot < 4; ++slot) {
+		if (IsSameAddress(sender, s_Guests[slot].address)) {
+			if (nonce != s_Guests[slot].nonce) {
+				return;
 			}
+			break;
 		}
-		s_HasPeer = true;
+	}
+	if (slot == 4) {
+		if (s_Starting || (slot = s_Roster.Join(NewID(), GetCapacity())) < 0) {
+			answer("full");
+			return;
+		}
+		s_Guests[slot].address = sender;
+		s_Guests[slot].nonce = nonce;
+		s_Guests[slot].admitted = Clock::now();
+		s_Links->Bind(slot, sender, s_Roster.GetPlayer(slot).session);
 		s_PeerAddress = sender;
-		s_PeerToken = token;
-		s_PeerLastHeardFrom = Clock::now();
-		s_PeerReady = lines[1] == "1";
-		s_PeerName = SettingsMan::PlayerNameSafe(lines[2]);
-		s_PeerControlScheme = controlScheme;
-		s_PeerAgreement = agreement;
-	} else if (lines[0] == "L join" && (!isOnline || (isIntroduced && token != s_PeerToken))) {
-		SendOnGameSocket("L full", &sender);
-	} else if (fromPeer && lines[0] == "L leave") {
-		s_HasPeer = false;
-		s_Starting = false;
-		s_PeerRequest.clear();
-		s_PeerPieces = {};
-	} else if (fromPeer && lines[0] == "L started" && s_Starting) {
-		s_GameIsToStart = true;
+		s_PeerToken = lines[3];
+		s_LastAnnouncement = {};
+	}
+	answer(std::format("{}\n{}", slot, s_Roster.GetPlayer(slot).session));
+}
+
+void NetLobby::RemoveGuest(int slot) {
+	s_Links->Unbind(slot);
+	s_Guests[slot] = {};
+	s_Roster.Leave(slot);
+	s_LastAnnouncement = {};
+	if (s_Starting) {
+		CancelStart("A player left before the match started.");
 	}
 }
 
-void NetLobby::HandleJoinerSide(const std::string& received) {
-	std::string text = received;
-	std::string extras = TakePart(text, c_ExtrasMark);
-	std::string agreement = TakePart(text, c_AgreementMark);
-	std::string controlScheme = TakePart(text, c_ControlSchemeMark);
-	size_t nameStart = text.find('\n');
-	size_t setupStart = nameStart == std::string::npos ? nameStart : text.find('\n', nameStart + 1);
-	bool isStart = text.starts_with("L start\n");
-	if (text == "L full" || text == "L leave") {
-		s_Error = text == "L full" ? s_PeerName + "'s game is full." : s_PeerName + " closed the game.";
-		std::string error = s_Error;
-		Leave();
-		s_Error = error;
-	} else if ((isStart || text.starts_with("L lobby\n")) && setupStart != std::string::npos && !s_GameIsToStart) {
-		Setup setup;
-		if (setup.FromText(text.substr(setupStart + 1)) && setup.Occupied == 3 && !setup.CPUs && !setup.Revision) {
-			s_HasPeer = true;
-			s_PeerLastHeardFrom = Clock::now();
-			s_PeerName = SettingsMan::PlayerNameSafe(text.substr(nameStart + 1, setupStart - nameStart - 1));
-			// Being ready was for the game as it was set up then. The game that starts is that one with its random techs settled, so it differing is as it should be.
-			if (!isStart && s_Ready && setup.ToText() != s_ReadySetup) {
-				Setup readySetup;
-				readySetup.FromText(s_ReadySetup);
-				s_ChangeSinceReady = DescribeChange(readySetup, setup);
-				s_Ready = false;
+void NetLobby::HandleRequest(int slot, const std::string& message) {
+	const auto& player = s_Roster.GetPlayer(slot);
+	const auto session = player.session;
+	const auto* activity = ActivityFor(s_Setup);
+	if (message == "bye" || message == "leave") {
+		RemoveGuest(slot);
+	} else if (s_Starting) {
+		if (message == std::format("confirm {} {}", s_MatchID, s_Roster.revision)) {
+			s_Confirmed |= 1 << slot;
+		} else {
+			CancelStart("A player changed their setup.");
+		}
+	} else if (message.starts_with("identity\n")) {
+		const auto nameEnd = message.find('\n', 9);
+		const auto schemeEnd = nameEnd == std::string::npos ? nameEnd : message.find('\n', nameEnd + 1);
+		if (schemeEnd == std::string::npos || schemeEnd - nameEnd > 2048) {
+			return;
+		}
+		const auto agreement = message.substr(schemeEnd + 1);
+		if (s_Roster.SetPlayer(slot, message.substr(9, nameEnd - 9), message.substr(nameEnd + 1, schemeEnd - nameEnd - 1), Agrees(GetAgreementText(), agreement))) {
+			s_Guests[slot].agreement = agreement;
+		}
+	} else if (activity && !s_Setup.Picking) {
+		if (message == std::format("ready {} 0", s_Roster.revision)) {
+			s_Roster.Ready(session, s_Roster.revision, false);
+		} else if (message == std::format("ready {} 1", s_Roster.revision) && player.compatible && s_Roster.GetSetup().HasPlayersOnTeams()) {
+			s_Roster.Ready(session, s_Roster.revision, true);
+		} else if (message.starts_with("team ")) {
+			int team;
+			if (ReadNumber(std::string_view(message).substr(5), team) && team >= -1 && team < 4) {
+				s_Roster.RequestTeam(session, team, *activity);
 			}
-			s_Setup = setup;
-			s_PeerDevice = std::atoi(extras.c_str());
-			// The start has the match's number on the line after the device. One from a host that sent none is 0.
-			size_t matchIDStart = extras.find('\n');
-			s_MatchID = isStart && matchIDStart != std::string::npos ? std::strtoull(extras.c_str() + matchIDStart + 1, nullptr, 10) : 0;
-			s_PeerControlScheme = controlScheme;
-			s_PeerAgreement = agreement;
-			// The host only starts a game that this machine said it was ready for, but it may have changed its mind and that not have got there yet.
-			s_GameIsToStart = isStart && s_Ready && setup.HasPlayersOnTeams() && HasContentFor(setup) && GetDisagreement().empty();
+		} else if (message.starts_with("tech ")) {
+			s_Roster.RequestTech(session, s_Roster.GetSetup().PlayerTeams[slot], message.substr(5), *activity);
 		}
 	}
+}
+
+void NetLobby::HandleJoinerSide(const std::string& message) {
+	if (!IsJoined() || !s_Links) {
+		return;
+	}
+	if (message == "too long") {
+		LeaveBecause("The host's setup or mod list is too long to send.");
+	} else if (message == "bye") {
+		LeaveBecause(s_PeerName + " closed the game.");
+	} else if (message.starts_with("cancel ")) {
+		CancelStart(message.substr(7, 120));
+	} else if (message == "load" && s_Starting) {
+		s_GameIsToStart = true;
+	} else if (message.starts_with("prepare ")) {
+		const auto end = message.find('\n', 8);
+		Setup chosen;
+		uint64_t match;
+		if (end == std::string::npos || !ReadNumber(std::string_view(message).substr(8, end - 8), match) || !match ||
+		    !s_Ready || !chosen.FromText(message.substr(end + 1)) || !MatchesReadySetup(s_Setup, chosen) ||
+		    !HasContentFor(chosen) || !chosen.HasPlayersOnTeams() || !GetDisagreement().empty() ||
+		    !SendLobby(0, std::format("confirm {} {}", match, s_Roster.revision))) {
+			SendLobby(0, "failed");
+			return;
+		}
+		s_Setup = chosen;
+		s_MatchID = match;
+		s_Cancelled = false;
+		s_Error.clear();
+		s_Starting = true;
+		s_PreparingSince = Clock::now();
+		s_Links->ExpectMatch(match);
+	} else if (message.starts_with("snapshot\n") && !s_Starting) {
+		const auto end = message.find('\x1d', 9);
+		NetRoster roster;
+		if (end == std::string::npos || !roster.ReadSnapshot(message.substr(9, end - 9)) ||
+		    !(roster.occupied & (1 << s_LocalPlayer)) || roster.revision < s_Roster.revision) {
+			return;
+		}
+		if (s_Ready && (s_Roster.revision != roster.revision || s_Roster.GetSetup() != roster.GetSetup())) {
+			s_ChangeSinceReady = DescribeChange(s_Setup, roster.GetSetup());
+			s_Ready = false;
+		}
+		s_Roster = std::move(roster);
+		s_Setup = s_Roster.GetSetup();
+		s_HostAgreement = message.substr(end + 1);
+		s_PeerName = s_Roster.GetPlayer(0).name;
+		s_HasPeer = true;
+	}
+}
+
+void NetLobby::UpdateRoster() {
+	if (!s_Links) {
+		return;
+	}
+	while (auto packet = s_Links->Take(Channel::Control)) {
+		if (IsHosting()) {
+			HandleRequest(packet->slot, packet->payload);
+		} else {
+			Fuzzing::SaveSeed("lobby-joiner", packet->payload);
+			HandleJoinerSide(packet->payload);
+			if (!s_Links || s_GameIsToStart) {
+				return;
+			}
+		}
+	}
+	const auto now = Clock::now();
+	const auto agreement = GetAgreementText();
+	// Menu transitions can briefly outlast the normal three-second timeout.
+	const auto timeout = now - s_ReturnedAt < std::chrono::seconds(10) ? std::chrono::seconds(10) : c_Timeout;
+	s_Returning = false;
+	if (IsHosting()) {
+		s_Roster.SetPlayer(0, GetPlayerName(), GetOwnControlSchemeText(), Agrees(agreement, agreement));
+		bool complete = true;
+		s_HasPeer = false;
+		for (int slot = 1; slot < 4; ++slot) {
+			if (!(s_Roster.occupied & (1 << slot))) {
+				continue;
+			}
+			const auto& player = s_Roster.GetPlayer(slot);
+			if (now - s_Links->LastHeard(slot) > timeout || (player.name.empty() && now - s_Guests[slot].admitted > timeout)) {
+				RemoveGuest(slot);
+			} else if (player.name.empty()) {
+				complete = false;
+			} else {
+				s_Roster.SetPlayer(slot, player.name, player.scheme, Agrees(agreement, s_Guests[slot].agreement));
+				if (!s_HasPeer) {
+					s_PeerName = player.name;
+				}
+				s_HasPeer = true;
+			}
+		}
+		if (s_Starting && (now - s_PreparingSince > c_StartTimeout || s_Roster.revision != s_Setup.Revision)) {
+			CancelStart("The group didn't confirm the setup.");
+		}
+		if (s_Starting) {
+			s_GameIsToStart = s_Confirmed == s_Roster.occupied;
+		} else {
+			s_Setup = s_Roster.GetSetup();
+			if (complete && s_HasPeer) {
+				const std::string snapshot = "snapshot\n" + s_Roster.Snapshot() + '\x1d' + agreement;
+				const bool tooLong = snapshot.size() > NetFragments::c_MaxPieces * NetFragments::c_LinkPieceBytes;
+				for (int slot = 1; slot < 4; ++slot) {
+					auto& sent = s_Guests[slot].sent;
+					if ((s_Roster.occupied & (1 << slot)) && sent != snapshot && SendLobby(slot, tooLong ? "too long" : snapshot)) {
+						sent = snapshot;
+					}
+				}
+			}
+		}
+	} else {
+		if (now - s_Links->LastHeard(0) > timeout || (s_Starting && now - s_PreparingSince > c_StartTimeout)) {
+			LeaveBecause("Lost the connection to " + s_PeerName + ".");
+			return;
+		}
+		const auto identity = "identity\n" + GetPlayerName() + "\n" + GetOwnControlSchemeText() + "\n" + agreement;
+		if (identity.size() > NetFragments::c_MaxPieces * NetFragments::c_LinkPieceBytes) {
+			LeaveBecause("Your mod list is too long to send.");
+			return;
+		}
+		if (!s_Starting && identity != s_LastIdentity && SendLobby(0, identity)) {
+			s_LastIdentity = identity;
+		}
+	}
+	s_Links->Flush();
 }
 
 void NetLobby::HandleServerMessage(std::string_view datagram, const sockaddr_in& sender) {
@@ -1062,7 +1294,7 @@ void NetLobby::HandleServerMessage(std::string_view datagram, const sockaddr_in&
 	// Anything else that the server sends is not what this machine is waiting for, and is dropped.
 	if (s_State == State::Browsing && reply.What == Kind::Games && reply.Page == s_ListingPage) {
 		for (const NetLobbyServer::ListedGame& listed: reply.Games) {
-			s_Listing.push_back({"", 0, listed.Name, listed.Activity, listed.Scene, listed.Full, true, listed.Code});
+			s_Listing.push_back({"", 0, listed.Name, listed.Activity, listed.Scene, listed.Full, true, listed.Full ? 2 : 1, 2, c_SimVersion, listed.Code});
 		}
 		if (reply.More && s_ListingPage + 1 < c_ListPages) {
 			SendToServer(s_ListSocket, NetLobbyServer::List(std::to_string(c_SimVersion), ++s_ListingPage), true);
@@ -1092,8 +1324,6 @@ void NetLobby::HandleServerMessage(std::string_view datagram, const sockaddr_in&
 				s_Introductions.erase(s_Introductions.begin());
 			}
 			s_Introductions.push_back({reply, now});
-			// What a relayed machine sends comes from the server's address too, so the pieces of the one before are forgotten.
-			s_StrangerPieces = {};
 			g_ConsoleMan.PrintString("Lobby: the game server introduced a player.");
 		} else if (reply.What == Kind::RelayAsked && introduction != s_Introductions.end()) {
 			introduction->RelayIsAsked = true;
@@ -1101,6 +1331,7 @@ void NetLobby::HandleServerMessage(std::string_view datagram, const sockaddr_in&
 			s_RelayedToken = reply.Token;
 			if (s_HasPeer && s_PeerToken == reply.Token) {
 				s_PeerAddress = sender;
+				s_Links->Bind(1, sender, s_Roster.GetPlayer(1).session);
 			}
 			if (!introduction->Relayed) {
 				introduction->Relayed = true;
@@ -1122,10 +1353,7 @@ void NetLobby::HandleServerMessage(std::string_view datagram, const sockaddr_in&
 		} else if (reply.What == Kind::Full && answersJoin) {
 			FailJoin(s_PeerName + "'s game is full.");
 		} else if (reply.What == Kind::Relayed && s_Session && reply.Token == s_Session->Token && !s_RelayedTime) {
-			if (connect(s_GameSocket, reinterpret_cast<const sockaddr*>(&sender), sizeof(sender)) != 0) {
-				FailJoin("Can't connect to " + s_PeerName + ".");
-				return;
-			}
+			s_PeerAddress = sender;
 			s_RelayedTime = now;
 			s_LastSend = {};
 			g_ConsoleMan.PrintString("Lobby: the game server relays what the two machines send each other.");
@@ -1182,28 +1410,21 @@ void NetLobby::Update() {
 				HandleServerMessage(datagram, sender);
 				continue;
 			}
-			std::optional<std::string> message = TakeFromGameSocket(datagram, sender);
-			if (!message) {
-				continue;
+			if (datagram.starts_with("L hello\n")) {
+				Fuzzing::SaveSeed("lobby-host", std::string(datagram));
+				HandleHostSide(std::string(datagram), sender);
+			} else {
+				s_Links->AcceptFrom(sender, datagram);
 			}
-			Fuzzing::SaveSeed("lobby-host", *message);
-			HandleHostSide(*message, sender);
 		}
-		// Once the game is starting, the machine that joined only answers again when it has loaded the game, if its one "L started" got lost.
-		if (s_HasPeer && now - s_PeerLastHeardFrom > (s_Starting ? c_StartTimeout : c_Timeout) && !s_GameIsToStart) {
-			s_HasPeer = false;
-			s_Starting = false;
-			s_PeerPieces = {};
-		}
-		if (s_HasPeer && now - s_LastSend > c_SendInterval) {
-			s_LastSend = now;
-			std::string text = (s_Starting ? "L start\n" : "L lobby\n") + GetPlayerName() + "\n" + s_Setup.ToText() + c_ControlSchemeMark + GetOwnControlSchemeText() + c_AgreementMark + GetAgreementText() + c_ExtrasMark + std::to_string(GetOwnDevice()) + (s_Starting ? "\n" + std::to_string(s_MatchID) : "");
-			SendOnGameSocket(text, &s_PeerAddress);
-		}
-		if (s_HostedReach == Reach::LAN && now - s_LastAnnouncement > c_AnnounceInterval) {
+		UpdateRoster();
+		if (s_HostedReach == Reach::LAN && !s_Starting && now - s_LastAnnouncement > c_AnnounceInterval && !s_Setup.ActivityPreset.empty()) {
 			s_LastAnnouncement = now;
-			// The names are cut to what listeners keep of them, which keeps an announcement far under the datagram limit.
-			Announce(std::string(c_AnnounceMark) + "\n" + std::to_string(s_GamePort) + "\n" + (s_HasPeer ? "1" : "0") + "\n" + GetPlayerName().substr(0, 32) + "\n" + ShortPresetName(s_Setup.ActivityPreset).substr(0, 64) + "\n" + ShortPresetName(s_Setup.ScenePreset).substr(0, 64));
+			const int occupied = std::popcount(s_Roster.occupied);
+			const int capacity = GetCapacity();
+			Announce(std::format("{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}", c_AnnounceMark, s_GamePort, occupied >= capacity ? 1 : 0,
+			                     GetPlayerName().substr(0, 32), ShortPresetName(s_Setup.ActivityPreset).substr(0, 64),
+			                     ShortPresetName(s_Setup.ScenePreset).substr(0, 64), c_SimVersion, occupied, capacity));
 		} else if (s_HostedReach != Reach::LAN) {
 			// The game goes on the server again every 2 s to stay listed, and at once when what the list shows of it changes, once it is set up.
 			// Without a secret only every 5 s, as each such request makes a new game, and the first answer has to be back before another goes. A round trip over 5 s can still register twice.
@@ -1243,25 +1464,42 @@ void NetLobby::Update() {
 				}
 				continue;
 			}
-			std::optional<std::string> text = TakeFromGameSocket(datagram, sockaddr_in{});
-			if (!text) {
+			if (s_Links) {
+				s_Links->AcceptFrom(sender, datagram);
 				continue;
 			}
-			Fuzzing::SaveSeed("lobby-joiner", *text);
-			bool hadPeer = s_HasPeer;
-			HandleJoinerSide(*text);
-			if (s_State != State::Joined) {
+			if (!datagram.starts_with("L reply\n") || datagram.size() > NetFragments::c_MaxDatagramSize) {
+				continue;
+			}
+			if (s_JoinCode.empty() || s_RelayedTime) {
+				if (!IsSameAddress(sender, s_PeerAddress)) {
+					continue;
+				}
+			} else if (!s_Session || (!IsSameAddress(sender, s_Session->Public) && !IsSameAddress(sender, s_Session->LAN))) {
+				continue;
+			}
+			const auto lines = SplitLines(std::string(datagram));
+			if (lines.size() < 3 || lines[1] != std::to_string(s_JoinNonce)) {
+				continue;
+			}
+			if (lines[2] == "full" || lines[2] == "version") {
+				FailJoin(lines[2] == "full" ? s_PeerName + "'s game is full." : "This host uses a different multiplayer version.");
 				return;
 			}
-			// Online, the first answer from the host decides which way it is reached: at one of its addresses, or through the relay.
-			if (!hadPeer && s_HasPeer && !s_JoinCode.empty() && connect(s_GameSocket, reinterpret_cast<sockaddr*>(&sender), sizeof(sender)) != 0) {
-				FailJoin("Can't connect to " + s_PeerName + ".");
-				return;
+			int slot;
+			uint64_t session;
+			if (lines.size() == 4 && ReadNumber(lines[2], slot) && slot >= 1 && slot < 4 && ReadNumber(lines[3], session) && session) {
+				s_LocalPlayer = slot;
+				s_Links.emplace(slot, s_GameSocket);
+				s_Links->Bind(0, sender, session);
 			}
 		}
+		if (s_Links) {
+			UpdateRoster();
+			return;
+		}
 		auto joinText = [] {
-			std::string text = "L join\n" + std::string(s_Ready ? "1" : "0") + "\n" + GetPlayerName() + "\n" + (s_Session ? s_Session->Token : "") + c_ControlSchemeMark + GetOwnControlSchemeText() + c_AgreementMark + GetAgreementText();
-			return text + c_ExtrasMark + std::to_string(GetOwnDevice()) + "\n" + std::to_string(s_RequestCount) + "\n" + s_Request + "\n" + (s_Ready ? s_ReadySetup : "");
+			return std::format("L hello\n{}\n{}\n{}", c_SimVersion, s_JoinNonce, s_Session ? s_Session->Token : "-");
 		};
 		if (!s_JoinCode.empty() && !s_HasPeer && !s_Session) {
 			if (s_ServerLookupFailed || now - s_JoinTime > c_ServerAnswerTimeout) {
@@ -1299,7 +1537,7 @@ void NetLobby::Update() {
 		}
 		if (now - s_LastSend > c_SendInterval) {
 			s_LastSend = now;
-			SendOnGameSocket(joinText());
+			SendOnGameSocket(joinText(), &s_PeerAddress);
 		}
 	}
 }
@@ -1308,8 +1546,8 @@ std::string NetLobby::GetAgreementText() {
 	std::ostringstream text;
 	text << "game version\t" << c_VersionString << "\n";
 	text << "multiplayer version\t" << c_SimVersion << "\n";
-	// shortcut: MSVC builds use Windows' own sine, cosine and the like rather than PortableMath's, so they only play each other. Get PortableMath into them to let Windows play the rest.
-#ifdef _MSC_VER
+	// Windows builds use a different math runtime.
+#ifdef _WIN32
 	// The 32-bit and 64-bit runtimes have math functions of their own, too.
 	text << "system\tWindows " << sizeof(void*) * 8 << "-bit\n";
 #else
@@ -1395,6 +1633,10 @@ bool NetLobby::CheckModFilesAgreement() {
 	std::filesystem::remove_all(folder);
 
 	std::string ownText = "mod Mappack.rte\tversion 1, copy 00a1b2\n";
+	expect("platform mismatch", DescribeDisagreement("system\tmacOS or Linux\n", "system\tWindows 64-bit\n", "Renkar").find("different system") != std::string::npos);
+	expect("resolution mismatch", DescribeDisagreement("game resolution\t960 x 540\n", "game resolution\t640 x 360\n", "Renkar").find("different game resolution") != std::string::npos);
+	expect("simulation version", DescribeDisagreement("multiplayer version\t21\n", "multiplayer version\t20\n", "Renkar").find("different multiplayer version") != std::string::npos);
+	expect("unfinished agreement", !Agrees("checking mod files\tyes\n", "checking mod files\tyes\n"));
 	expect("names the mod", DescribeDisagreement(ownText, "mod Mappack.rte\tversion 1, copy 00c3d4\n", "Renkar") == "You and Renkar have a different mod Mappack.rte: yours is version 1, copy 00a1b2, theirs is version 1, copy 00c3d4.");
 	expect("waits for the other's hashes", DescribeDisagreement(ownText, c_CheckingModFilesLine + "\tyes\nmod Mappack.rte\tversion 1\n", "Renkar") == "Renkar is still checking their mods' files.");
 	return allPassed;
@@ -1449,14 +1691,36 @@ std::string NetLobby::DescribeDisagreement(const std::string& ownText, const std
 }
 
 std::string NetLobby::GetDisagreement() {
-	if (!s_HasPeer) {
+	if (!s_HasPeer || (!IsHosting() && !IsJoined())) {
 		return "";
 	}
-	std::string disagreement = DescribeDisagreement(GetAgreementText(), s_PeerAgreement, s_PeerName);
-	if (disagreement.empty() && !s_PeerControlScheme.empty() && !InputScheme().FromFixedFields(s_PeerControlScheme)) {
-		disagreement = s_PeerName + "'s controls can't be read.";
+	if (s_Setup.Difficulty < Activity::MinDifficulty || s_Setup.Difficulty > Activity::MaxDifficulty ||
+	    s_Setup.StartingGold < 0 || s_Setup.StartingGold > 1000000000 ||
+	    std::ranges::any_of(s_Setup.TeamAISkills, [](int skill) { return skill < Activity::MinSkill || skill > Activity::UnfairSkill; })) {
+		return "The host sent invalid game settings.";
 	}
-	return disagreement;
+	const auto own = GetAgreementText();
+	const auto& local = s_Roster.GetPlayer(s_LocalPlayer);
+	if (local.scheme != GetOwnControlSchemeText() || local.name != GetPlayerName()) {
+		return "Waiting for your controls.";
+	}
+	for (int slot = 0; slot < 4; ++slot) {
+		if (!(s_Roster.occupied & (1 << slot)) || slot == s_LocalPlayer) {
+			continue;
+		}
+		const auto& player = s_Roster.GetPlayer(slot);
+		if (IsHosting() || !slot) {
+			const auto& peer = slot ? s_Guests[slot].agreement : s_HostAgreement;
+			if (!Agrees(own, peer)) {
+				const auto difference = DescribeDisagreement(own, peer, player.name);
+				return difference.empty() ? "Checking game compatibility." : difference;
+			}
+		}
+		if (!player.compatible) {
+			return player.name + " doesn't match the host's game.";
+		}
+	}
+	return local.compatible ? "" : "Waiting for compatibility checks.";
 }
 
 int NetLobby::GetOwnDevice() {
@@ -1536,11 +1800,12 @@ bool NetLobby::HasContentFor(const Setup& setup) {
 bool NetLobby::LaunchGame() {
 	const GameActivity* activityPreset = dynamic_cast<const GameActivity*>(g_PresetMan.GetEntityPreset(s_Setup.ActivityClass, s_Setup.ActivityPreset));
 	const Scene* scene = dynamic_cast<const Scene*>(g_PresetMan.GetEntityPreset("Scene", s_Setup.ScenePreset));
-	if (!s_GameIsToStart || !activityPreset || !scene || !s_Setup.TeamError(*activityPreset).empty()) {
+	if (!s_GameIsToStart || !activityPreset || !scene || !s_Roster.CanStart(*activityPreset) ||
+	    !MatchesReadySetup(s_Roster.GetSetup(), s_Setup) || !GetDisagreement().empty()) {
 		return false;
 	}
 
-	// Both machines make the game from the setup alone, so that it comes out the same on both.
+	// Every machine builds the activity in identical slot and team order.
 	GameActivity* gameActivity = dynamic_cast<GameActivity*>(activityPreset->Clone());
 	gameActivity->SetDifficulty(s_Setup.Difficulty);
 	gameActivity->SetStartingGold(s_Setup.StartingGold);
@@ -1548,30 +1813,34 @@ bool NetLobby::LaunchGame() {
 	gameActivity->SetFogOfWarEnabled(s_Setup.FogOfWar);
 	g_SceneMan.SetSceneToLoad(scene, true, s_Setup.DeployUnits);
 	gameActivity->ClearPlayers(false);
-	for (int player = Players::PlayerOne; player <= Players::PlayerTwo; ++player) {
-		gameActivity->AddPlayer(player, true, s_Setup.PlayerTeams[player], 0);
-	}
-	if (s_Setup.CPUTeam != Activity::Teams::NoTeam) {
-		gameActivity->SetCPUTeam(s_Setup.CPUTeam);
+	for (int player = Players::PlayerOne; player < Players::MaxPlayerCount; ++player) {
+		if (s_Setup.Occupied & (1 << player)) {
+			gameActivity->AddPlayer(player, true, s_Setup.PlayerTeams[player], 0);
+		}
 	}
 	for (int team = Activity::Teams::TeamOne; team < Activity::Teams::MaxTeamCount; ++team) {
+		if (s_Setup.CPUs & (1 << team)) {
+			gameActivity->SetCPUTeam(team);
+		}
 		gameActivity->SetTeamTech(team, s_Setup.TeamTechs[team]);
 		gameActivity->SetTeamAISkill(team, s_Setup.TeamAISkills[team]);
 	}
 	g_ActivityMan.SetStartActivity(gameActivity);
 
-	// A game being played isn't listed, and its lobby gets the same code when it opens again after it. This goes before the socket is connected to the other machine, after which it can't send elsewhere.
 	UnhostOnline();
-	if (s_State == State::Hosting) {
-		connect(s_GameSocket, reinterpret_cast<sockaddr*>(&s_PeerAddress), sizeof(s_PeerAddress));
-	} else {
-		// The host keeps saying to start until it hears that this machine is, and NetLockstep answers it from here on.
-		SendOnGameSocket("L started");
+	if (IsHosting()) {
+		// First command in the new scope. NetMatch retains it until each
+		// guest acknowledges it, even while the host is loading.
+		s_Links->SetScope(s_MatchID, 0);
+		for (int slot = 1; slot < 4; ++slot) {
+			if (s_Roster.occupied & (1 << slot)) {
+				SendLobby(slot, "load");
+			}
+		}
+		s_Links->Flush();
 	}
-	// Each player plays with the controls that their own machine has for its first player.
-	std::string ownControlScheme = GetOwnControlSchemeText();
-	NetLockstep::SetPlayerControlSchemeTexts(s_State == State::Hosting ? ownControlScheme : s_PeerControlScheme, s_State == State::Hosting ? s_PeerControlScheme : ownControlScheme);
-	NetLockstep::StartWhenGameStarts(s_GameSocket, s_State == State::Hosting ? 0 : 1, s_MatchID);
+	NetLockstep::StartWhenGameStarts(std::move(*s_Links), s_Roster, s_LocalPlayer, s_MatchID);
+	s_Links.reset();
 	NetLockstep::SetRelayed(IsRelayed());
 	NetLockstep::SetPeerName(s_PeerName);
 	s_LastGameWasHosted = s_State == State::Hosting;
@@ -1581,9 +1850,8 @@ bool NetLobby::LaunchGame() {
 	s_HostReturnIsPending = false;
 	s_JoinerReturnIsPending = false;
 	s_RestartUntil = {};
-	// The connection is NetLockstep's now, and isn't to be closed or said goodbye over.
 	s_GameSocket = -1;
-	s_HasPeer = false;
-	Leave();
+	s_HasPeer = s_Ready = s_GameIsToStart = s_Starting = false;
+	s_State = State::Playing;
 	return true;
 }

@@ -459,7 +459,7 @@ ScenarioGUI::ScenarioMenuUpdateResult ScenarioGUI::Update() {
 		}
 		m_DisbandLobbyButton->SetVisible(NetLobby::IsHosting());
 		m_HostedGameLabel->SetVisible(NetLobby::IsHosting());
-		m_HostedGameLabel->SetText(NetLobby::GetHostingText());
+		m_HostedGameLabel->SetText(NetLobby::GetError().empty() ? NetLobby::GetHostingText() : NetLobby::GetError());
 		UpdateHoveredSitePointLabel(mousePosX, mousePosY);
 		HandleInputEvents(mousePosX, mousePosY);
 
@@ -539,7 +539,9 @@ void ScenarioGUI::HandleInputEvents(int mouseX, int mouseY) {
 				SetSelectedScene(nullptr);
 			} else if (guiEvent.GetControl() == m_StartActivityConfigButton) {
 				g_GUISound.ButtonPressSound()->Play();
-				m_ActivityConfigBox->SetEnabled(true, m_SelectedActivity, m_SelectedScene, *m_ActivityScenes);
+				if (NetLobby::CanSelect(dynamic_cast<const GameActivity*>(m_SelectedActivity))) {
+					m_ActivityConfigBox->SetEnabled(true, m_SelectedActivity, m_SelectedScene, *m_ActivityScenes);
+				}
 			}
 		} else if (guiEvent.GetType() == GUIEvent::Notification) {
 			if (guiEvent.GetMsg() == GUIButton::Focused && dynamic_cast<const GUIButton*>(guiEvent.GetControl())) {
@@ -548,7 +550,20 @@ void ScenarioGUI::HandleInputEvents(int mouseX, int mouseY) {
 
 			if (guiEvent.GetMsg() == GUIComboBox::Closed && guiEvent.GetControl() == m_ActivitySelectComboBox) {
 				g_GUISound.ItemChangeSound()->Play();
-				SetSelectedActivity((m_ActivitySelectComboBox->GetSelectedItem()) ? dynamic_cast<const Activity*>(m_ActivitySelectComboBox->GetSelectedItem()->m_pEntity) : nullptr);
+				const auto* item = m_ActivitySelectComboBox->GetSelectedItem();
+				const auto* activity = item ? dynamic_cast<const GameActivity*>(item->m_pEntity) : nullptr;
+				if (NetLobby::CanSelect(activity)) {
+					SetSelectedActivity(activity);
+				} else {
+					int index = 0;
+					for (const auto* choice: *m_ActivitySelectComboBox->GetListPanel()->GetItemList()) {
+						if (choice->m_pEntity == m_SelectedActivity) {
+							m_ActivitySelectComboBox->SetSelectedIndex(index);
+							break;
+						}
+						++index;
+					}
+				}
 			}
 		}
 	}

@@ -1,4 +1,5 @@
 #include "LANGamesGUI.h"
+#include <format>
 
 #include "GameActivity.h"
 #include "NetLobby.h"
@@ -72,14 +73,14 @@ void LANGamesGUI::UpdateGamesList() {
 	const std::vector<NetLobby::Game>& games = NetLobby::GetGames();
 	std::string listedGames;
 	for (const NetLobby::Game& game: games) {
-		listedGames += GetGameKey(game) + game.HostName + game.Activity + game.Scene + (game.Online ? "1" : "0") + (game.Full ? "1" : "0") + "\n";
+		listedGames += GetGameKey(game) + game.HostName + game.Activity + game.Scene + (game.Online ? "1" : "0") + std::format("{}/{} v{}\n", game.Occupied, game.Capacity, game.Version);
 	}
 	if (listedGames != m_ListedGames) {
 		m_ListedGames = listedGames;
 		int selectedIndex = m_GamesListBox->GetSelectedIndex();
 		m_GamesListBox->ClearList();
 		for (size_t i = 0; i < games.size(); ++i) {
-			m_GamesListBox->AddItem((games[i].Online ? "Online  " : "LAN     ") + games[i].HostName + "  -  " + games[i].Activity + " on " + games[i].Scene, games[i].Full ? "Full" : "Open", nullptr, nullptr, static_cast<int>(i));
+			m_GamesListBox->AddItem((games[i].Online ? "Online  " : "LAN     ") + games[i].HostName + "  -  " + games[i].Activity + " on " + games[i].Scene, games[i].Version != NetLobby::c_SimVersion ? "Different version" : std::format("{}/{}{}", games[i].Occupied, games[i].Capacity, games[i].Full ? " Full" : ""), nullptr, nullptr, static_cast<int>(i));
 			if (GetGameKey(games[i]) == m_SelectedGame) {
 				selectedIndex = static_cast<int>(i);
 			}
@@ -103,7 +104,7 @@ void LANGamesGUI::UpdateGamesList() {
 	// The network's games come first, so there are none when the list is empty or starts with an online one.
 	bool noLANGames = games.empty() || games.front().Online;
 	if (NetLobby::IsJoined()) {
-		m_GamesStatusLabel->SetText("Connecting to " + NetLobby::GetPeerName() + "...");
+		m_GamesStatusLabel->SetText("Connecting to " + NetLobby::GetHostName() + "...");
 	} else if (m_AskingForName && !NetLobby::HasPlayerName()) {
 		m_GamesStatusLabel->SetText("Set your name first.");
 	} else if (!NetLobby::GetError().empty()) {
@@ -131,7 +132,7 @@ LANGamesGUI::UpdateResult LANGamesGUI::Update() {
 	const NetLobby::Setup& setup = NetLobby::GetSetup();
 	bool inLobby = NetLobby::IsJoined() && NetLobby::HasPeer();
 	if (inLobby && !NetLobby::HasContentFor(setup)) {
-		NetLobby::LeaveBecause("You don't have the Activity or Scene of " + NetLobby::GetPeerName() + "'s game.");
+		NetLobby::LeaveBecause("You don't have the Activity or Scene of " + NetLobby::GetHostName() + "'s game.");
 		inLobby = false;
 	}
 	if (inLobby) {
@@ -151,7 +152,7 @@ LANGamesGUI::UpdateResult LANGamesGUI::Update() {
 				g_GUISound.ExitMenuSound()->Play();
 				return UpdateResult::GameStarted;
 			}
-			NetLobby::Leave();
+			NetLobby::CancelStart("Could not start this setup.");
 		}
 		return UpdateResult::NoEvent;
 	}

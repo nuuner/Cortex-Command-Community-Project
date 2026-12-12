@@ -88,12 +88,13 @@ namespace RTE {
 		bool m_LANHadPeer {}; //!< Whether the other machine was there on the last update, when hosting.
 		bool m_LANCouldStart {}; //!< Whether the game could be started on the last update, when hosting.
 		bool m_LANWasReady {}; //!< Whether this machine's player was ready on the last update, when joined.
-		bool m_LANPeerWasReady {}; //!< Whether the player who joined was ready on the last update, when hosting.
+		bool m_LANGuestsWereReady {}; //!< Whether all guests were ready on the last update, when hosting.
 		bool m_LANPeerLeft {}; //!< Whether the player who joined has left since.
-		std::string m_LANPeerName; //!< What the player who last joined is called.
+		std::string m_LANPeerName; //!< The guest name to display when the last guest leaves.
 		int m_ReturnJoinerTeam { Activity::Teams::NoTeam }; //!< The team of the player who joined the game that the lobby was opened again after, to put them back on if it restarts.
 		Timer m_LANPeerLeftTimer; //!< How long ago they left.
-		std::array<int, 2> m_LANShownDevices { -1, -1 }; //!< The input devices that the icons of the two players are showing.
+		std::array<GUILabel*, 4> m_RosterLabels{};
+		std::array<int, 4> m_LANShownDevices{-1, -1, -1, -1};
 		NetLobby::Setup m_AppliedSetup; //!< The host's setup that the screen was last filled in with, when joined.
 		bool m_SetupApplied {}; //!< Whether it was filled in with one at all.
 		std::string m_RequestedTech; //!< The tech that the host was last asked for, until it shows in its setup.
@@ -163,7 +164,7 @@ namespace RTE {
 		/// @return Whether that worked.
 		bool StartHostingGame(NetLobby::Reach reach);
 
-		/// Sets the player columns up for the game that is hosted: player two is whoever joined, and players three and four have no part in it.
+		/// Sets the player columns up for the game that is hosted: each guest starts on no team.
 		void PlaceHostedPlayers();
 
 		/// Gets who can join, as picked from the Multiplayer list.
@@ -200,7 +201,7 @@ namespace RTE {
 		/// @param row The row, or -1 to leave the whole column empty.
 		void PlaceInColumn(int player, int row);
 
-		/// Shows the two players of a LAN game with the devices that they play with now.
+		/// Shows all players of a network game with the devices that they play with now.
 		void RefreshLANIcons();
 
 		/// Gets whether the rules of the Activity let a player or the CPU be on a row.

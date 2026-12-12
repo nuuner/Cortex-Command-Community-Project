@@ -6,8 +6,9 @@ Pass --output PATH to keep isolated settings, console logs and screenshots.
 Pass --online list|code|relay to play through a local lobby server instead of the LAN.
 Pass --server-delay-ms 50 with --online to have the lobby server 50 ms further away each way, through a proxy.
 Pass --chat to have the players send chat lines in the first match, one while it runs with a key held and one while it is paused.
+Pass --group to launch four people through the LAN menu, including a cancelled launch and retry.
 Pass --change-setup to have the host go back to the planet with the joiner in its lobby, and pick another Duel site there before the first match.
-Pass --disband button|main|solo to have the host go back to the planet with the joiner in its lobby, and end the game there: with Disband Lobby, by going to the main menu, or by starting a single player activity.
+Pass --disband button|main|solo to have the host go back to the planet with the joiner in its lobby, and end the game there: with Disband Lobby, by going to the main menu, or by checking that a single-player activity is blocked before disbanding.
 Pass --force-resync 600 to have the host rebuild both games in the first match, through the relay with --online relay.
 Pass --fog --force-desync 300 to give both teams fog, and have the joiner change a box of its own alone, for the two to find and correct in the first match.
 Pass --stats to have both games report match stats to a local lobby server, and check the lines it stores. --stats ADDRESS sends them to ADDRESS instead, such as - or a name that doesn't resolve, and only checks that the matches play.
@@ -63,17 +64,23 @@ waitfile READY
 wait 600
 click 483 426
 wait 8500
+waitlan tick 120
 shot game
 key 41
 wait 900
+waitlan paused 1
 touch PAUSED
 waitfile RESUME
 wait 4000
+waitlan paused 0
 shot play
+touch PLAY
 waitfile PAUSED2
 key 41
 wait 4300
+waitlan paused 0
 key 41
+waitlan paused 1
 wait 600
 key 67
 wait 500
@@ -84,6 +91,7 @@ shot canceled
 key 67
 key 40
 wait 7000
+waitlan hosting 1
 shot returned
 touch Data/Base.rte/win-next
 touch RETURNED
@@ -91,6 +99,7 @@ waitfile READY2
 wait 800
 click 483 426
 wait 5000
+waitlan tick 120
 shot rematch
 touch REMATCH
 waitfile WIN
@@ -104,8 +113,10 @@ waitfile READY3
 wait 700
 click 483 426
 wait 5000
+waitlan tick 120
 key 41
 wait 600
+waitlan paused 1
 key 66
 wait 400
 lanstate restartprompt
@@ -113,6 +124,7 @@ key 40
 wait 800
 shot ending
 wait 19000
+waitlan tick 120
 lanstate restarted
 touch LAST
 waitfile FROZEN
@@ -121,7 +133,10 @@ key 41
 shot leaveprompt
 key 41
 shot waiting
-wait 14000
+wait 16000
+shot alone
+key 44
+waitlan hosting 1
 shot disconnected
 touch FINISHED
 quit"""
@@ -140,8 +155,10 @@ shot back
 @rejoin
 wait 1200
 click 280 426
+waitlan device 0
 lanstate keyboard
 click 280 426
+waitlan device 1
 lanstate restored
 click 377 287
 wait 900
@@ -160,15 +177,20 @@ click 483 426
 wait 500
 touch READY
 waitfile PAUSED
+waitlan paused 1
 shot paused
 key 41
 touch RESUME
 wait 4700
+waitfile PLAY
+waitlan paused 0
 key 41
 wait 600
+waitlan paused 1
 shot paused2
 touch PAUSED2
 waitfile RETURNED
+waitlan occupied 3
 wait 1600
 shot returned
 touch Data/Base.rte/win-next
@@ -182,6 +204,7 @@ wait 400
 shot rematch
 touch WIN
 waitfile WON
+waitlan occupied 3
 wait 1200
 shot won
 touch Data/Base.rte/win-done
@@ -259,7 +282,9 @@ NAME = "type Test {}\nkey 40"
 JOIN = "click 480 356"
 JOIN_CODE = "click 553 381\ntypefile ../CODE.flag\nclick 643 381"
 LAN_CHECK_FIELDS = ("hosting", "joined", "peer", "scene", "team1", "team2", "ready", "controls",
-                    "active", "overlay", "ending", "fire", "online", "relayed", "code", "server", "chat", "picking", "hosting_text", "error")
+                    "active", "overlay", "ending", "fire", "online", "relayed", "code", "server", "chat", "picking", "hosting_text", "error",
+                    "slot", "occupied", "names", "teams", "cpus", "revision", "ready_mask", "route", "phase",
+                    "listed", "match", "tick", "view", "activity", "agreement")
 
 # The host goes back to the planet with the joiner in its lobby, stays there for longer than the lobby's timeout, picks another Duel site,
 # and puts itself on its team again. The joiner looks while the host is picking and once it has picked, and puts itself on its team again.
@@ -269,8 +294,8 @@ HOST_PICK = ("key 41\nwait 700\nshot picking\ntouch PICKING\nwait 20000\nclick 6
 JOINER_PICK = "waitfile PICKING\nwait 800\nlanstate host_picking\nclick 377 287\nwaitfile REPICKED\nwait 800\nlanstate after_pick\nclick 377 312\nwait 900\n"
 
 # The host goes back to the planet with the joiner in its lobby, and ends the game from there; the joiner looks once the host has.
-# Disband Lobby; Escape to the main menu; or Keepie Uppie (one player) from the activity list, its Isoun Sand Caves site, and Start Here.
-DISBAND = {"button": "click 64 508", "main": "key 41", "solo": "click 110 49\nclick 100 248\nwait 500\nclick 316 217\nwait 500\nclick 848 200"}
+# Disband Lobby; Escape to the main menu; or try Keepie Uppie (one player) before explicitly disbanding.
+DISBAND = {"button": "click 64 508", "main": "key 41", "solo": "click 110 49\nclick 100 248\nshot blocked\nclick 64 508"}
 HOST_DISBAND = "key 41\nwait 700\nshot planet\n{}\nwait 700\nshot disbanded\ntouch DISBANDED\nquit"
 JOINER_DISBAND = "waitfile DISBANDED\nwait 1500\nlanstate host_gone\nquit"
 
@@ -451,7 +476,9 @@ def verify(run, role, long_agreement=False, online=None, force_resync=None, chat
         # The joiner came back, was put on its team and got ready, and the game started, all without a click.
         check("restarted", active="1", hosting="0")
         assert "Waiting for Testjoin" in checks["waiting"]["overlay"]
-        check("disconnected", hosting="1", peer="0", ending="Lost the connection to Testjoin.")
+        check("alone", active="1")
+        assert "Lockstep removed: P2" in log and "Testjoin timed out." in log, log[-2500:]
+        check("disconnected", hosting="1", peer="0", ending="Team 1 won the last game.")
     else:
         check("joined", joined="1", peer="1")
         check("back", joined="0", active="0")
@@ -465,7 +492,7 @@ def verify(run, role, long_agreement=False, online=None, force_resync=None, chat
         check("rematch", active="1", fire="17")
         # Online the joiner keeps asking the server for the host's lobby after the game, as it might open again.
         check("disconnected", active="0", peer="0", **({} if online else {"joined": "0"}))
-        assert checks["disconnected"]["ending"] in ("Lost the connection to Testhost.", "Testhost left the game.")
+        assert checks["disconnected"]["ending"] in ("Lost the connection to Testhost.", "Testhost left the game.", "The host removed you from the game.")
     # In the lobby before and after each match: online and relayed as the mode says, and the server answering.
     lobby = ("changed", "returned", "won") if role == "host" else ("joined", "changed", "returned")
     for label in lobby:
@@ -495,8 +522,8 @@ def check_stats(stats_dir):
     finals = [report for report in reports if report["final"] == "1"]
     matches = list(dict.fromkeys(report["match"] for report in finals))
     assert len(matches) == MATCHES, ("final reports", finals)
-    # The host ends the first match for both, the second is won, the third restarted, and in the fourth the host loses the joiner it froze, which finds the host gone or silent once it wakes.
-    ends = (("left", "left"), ("finished", "finished"), ("left", "left"), ("lost", "lost left"))
+    # The host ends the first match for both, the second is won, the third restarted, and in the fourth the host wins when the frozen joiner times out.
+    ends = (("left", "left"), ("finished", "finished"), ("left", "left"), ("finished", "lost left"))
     for match, match_ends in zip(matches, ends):
         lines = [report for report in finals if report["match"] == match]
         assert sorted(report["player"] for report in lines) == ["1", "2"], ("final reports of a match", lines)
@@ -703,6 +730,9 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None, serv
                     raise RuntimeError("Game exited with an error")
             check_roles(output, {"host": {"planet": dict(hosting="1", peer="1", hosting_text="Hosting a LAN game with Testjoin."), "disbanded": dict(hosting="0", hosting_text="")},
                                  "join": {"host_gone": dict(joined="0", error="Testhost closed the game.")}})
+            if disband == "solo":
+                blocked = lan_checks(output / "host")["blocked"]
+                assert blocked["hosting"] == "1" and "cannot fit" in blocked["error"], blocked
             print(f"the host disbanded its lobby ({disband}) and the joiner heard of it")
             return
         # A silent peer exercises the timeout path independently of a clean UDP goodbye.
@@ -748,10 +778,173 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None, serv
             proxy.join()
 
 
+GROUP_NAMES = ("Test1", "Test2", "Test3", "W" * 32)
+
+
+def group_script(slot, count):
+    # Only one browser at once. All processes share the discovery port.
+    occupied = (1 << count) - 1
+    ready = occupied - 1
+    guests = range(2, count + 1)
+    if slot == 1:
+        steps = HOST[:HOST.index("shot hosting")].replace("100 263", "100 83").replace("@pick", PICK[None]) + f"""
+shot hosting
+touch JOIN2
+waitlan occupied {occupied}
+key 41
+waitlan picking 1
+click 110 49
+click 100 263
+shot incompatible
+click 604 160
+click 848 190
+click 342 287
+click 481 337
+click 481 362
+waitlan picking 0
+touch PLACEMENT
+"""
+    else:
+        steps = f"""wait 5500
+waitfile JOIN{slot}
+click 480 178
+waitopengame
+shot games
+{JOIN}
+waitlan occupied {(1 << slot) - 1}
+shot joined
+touch JOIN{slot + 1}
+waitfile PLACEMENT
+waitlan picking 0
+click {342 + 35 * (slot - 1)} {287 if slot == 2 else 312}
+"""
+    steps += f"waitlan assigned {occupied}\n"
+    if slot > 1:
+        steps += "click 483 426\n"
+    steps += f"""waitlan ready {ready}
+shot roster
+touch SEEN{slot}
+"""
+    if slot == 1:
+        steps += "".join(f"waitfile SEEN{guest}\n" for guest in guests) + "click 602 426\n"
+    steps += f"""waitlan ready 0
+shot changed
+touch CHANGED{slot}
+"""
+    if slot == 1:
+        steps += "".join(f"waitfile CHANGED{guest}\n" for guest in guests) + "touch AGAIN\n"
+    else:
+        steps += "waitfile AGAIN\nclick 483 426\n"
+    steps += f"waitlan ready {ready}\n"
+    if slot == 1:
+        steps += "click 483 426\n"
+    # The last guest delays its first load only. Nobody may simulate or lose their slot.
+    steps += f"""waitlan cancelled 1
+shot returned
+waitlan occupied {occupied}
+waitlan assigned {occupied}
+shot cancelled
+touch CANCEL{slot}
+waitfile RETRY
+"""
+    if slot > 1:
+        steps += "click 483 426\n"
+    else:
+        steps += f"waitlan ready {ready}\nclick 483 426\n"
+    return steps + f"""
+waitlan tick 120
+shot playing
+touch PLAYING{slot}
+waitfile DONE
+quit"""
+
+
+def check_group(exe, output, count=4):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as discovery:
+        discovery.bind(("127.0.0.1", 0))
+        port = str(discovery.getsockname()[1])
+    processes = []
+    slots = range(1, count + 1)
+    names = ",".join(GROUP_NAMES[:count]) + "," * (4 - count)
+    teams = "0011"[:count].ljust(4, "-")
+    try:
+        for slot in slots:
+            # Give the host the display while it navigates into the scenario.
+            if slot == 2:
+                deadline = time.monotonic() + 50
+                while not (output / "JOIN2.flag").exists():
+                    if time.monotonic() > deadline or processes[0].poll() is not None:
+                        raise RuntimeError(f"Host did not open the lobby in {output}")
+                    time.sleep(0.05)
+            run = output / f"P{slot}"
+            run.mkdir()
+            stage(Path.cwd(), run, group_script(slot, count))
+            settings = run / "Userdata/Settings.ini"
+            settings.write_text(settings.read_text().replace("KeyMap = 17", f"KeyMap = {16 + slot}"))
+            env = dict(os.environ, CCCP_UI_SCRIPT=str(run / "steps"), CCCP_NET_NAME=GROUP_NAMES[slot - 1],
+                       CCCP_LAN_TEST_PORT=port, CCCP_LOBBY_SERVER="-", CCCP_SETTINGSPATH=str(settings),
+                       SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT="0xFFFF/0xFFFF")
+            env.setdefault("LP_NUM_THREADS", "1")
+            if slot == 1:
+                env["CCCP_NET_TEST_START_TIMEOUT_S"] = "4"
+            if slot == count:
+                env["CCCP_NET_TEST_LOAD_DELAY_S"] = "7"
+            with (run / "process.log").open("w") as log:
+                processes.append(subprocess.Popen([exe, *MACOS_ARGS, "-net-no-stats"], cwd=run, env=env, stdout=log, stderr=subprocess.STDOUT))
+
+        def barrier(flag):
+            deadline = time.monotonic() + 100
+            while not all((output / f"{flag}{slot}.flag").exists() for slot in slots):
+                if time.monotonic() >= deadline or any(proc.poll() is not None for proc in processes):
+                    raise RuntimeError(f"Game stopped or timed out before {flag} in {output}")
+                time.sleep(0.05)
+            return [lan_checks(output / f"P{slot}") for slot in slots]
+
+        group = barrier("CANCEL")
+        host = group[0]
+        assert group[-1]["games"]["listed"] == f"{count - 1}/4", group[-1]["games"]
+        assert host["incompatible"]["activity"] == host["hosting"]["activity"] == "Base.rte/Skirmish Defense"
+        assert "cannot fit" in host["incompatible"]["error"], host["incompatible"]
+        for slot, checks in enumerate(group, 1):
+            roster = checks["roster"]
+            for field in ("occupied", "names", "teams", "cpus", "revision", "ready_mask", "scene", "activity"):
+                assert roster[field] == host["roster"][field], (field, checks)
+            assert roster["names"] == names and roster["slot"] == str(slot), roster
+            assert roster["teams"] == teams and roster["cpus"] == "12" and roster["agreement"] == "", roster
+            assert checks["changed"]["ready_mask"] == "0" and checks["changed"]["scene"] != roster["scene"], checks
+            cancelled = checks["cancelled"]
+            assert cancelled["names"] == roster["names"] and cancelled["cpus"] == roster["cpus"], cancelled
+            assert "Timed out" in cancelled["ending"] and cancelled["match"] == host["cancelled"]["match"], cancelled
+            assert cancelled["phase"] == "cancelled" and cancelled["ready_mask"] == "0" and cancelled["tick"] == "0", cancelled
+            assert cancelled["slot"] == str(slot) and cancelled["teams"] == teams, cancelled
+        (output / "RETRY.flag").touch()
+        launched = [checks["playing"] for checks in barrier("PLAYING")]
+        assert len({p["match"] for p in launched}) == 1 and len(launched) == count
+        for slot, state in enumerate(launched, 1):
+            assert state["match"] not in ("0", host["cancelled"]["match"]) and int(state["tick"]) >= 120, state
+            assert state["route"] == "LAN" and state["slot"] == str(slot) and state["view"] == str(slot - 1), state
+            assert state["names"] == host["roster"]["names"] and state["teams"] == teams and state["cpus"] == "12", state
+            assert state["fire"] == str(16 + slot), state
+        (output / "DONE.flag").touch()
+        for proc in processes:
+            assert proc.wait(timeout=20) == 0
+        for slot in slots:
+            log = (output / f"P{slot}/process.log").read_text(errors="replace")
+            assert "DESYNC" not in log and log.count("launch cancelled before the first update") == 1 and log.count("first update released") == 1, log[-2500:]
+        print(f"LAN {count - 1}/4 listing, {count} slots, two CPUs, rejected switch, readiness reset, load timeout and retry passed")
+        print("Match", launched[0]["match"], "updates", [p["tick"] for p in launched])
+    finally:
+        for proc in processes:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, default=Path("build/CortexCommand"))
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--group", nargs="?", const=4, type=int, choices=(3, 4), help="three or four LAN players, load timeout and retry")
     parser.add_argument("--long-agreement", action="store_true", help="pad the agreement text so lobby messages need splitting")
     parser.add_argument("--online", choices=("list", "code", "relay"),
                         help="play through a local lobby server: join from its list, by the code, or with the relay forced")
@@ -775,4 +968,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as scratch:
         output = (args.output or Path(scratch)).resolve()
         output.mkdir(parents=True, exist_ok=True)
-        test(args.exe.resolve(), output, args.long_agreement, args.online, args.force_resync, args.server_delay_ms, args.chat, args.force_desync, args.fog, args.stats, args.change_setup, args.disband)
+        if args.group:
+            check_group(args.exe.resolve(), output, args.group)
+        else:
+            test(args.exe.resolve(), output, args.long_agreement, args.online, args.force_resync, args.server_delay_ms, args.chat, args.force_desync, args.fog, args.stats, args.change_setup, args.disband)

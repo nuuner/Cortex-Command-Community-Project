@@ -12,13 +12,14 @@ namespace RTE {
 
 	class GameActivity;
 
-	/// Gets two machines together for a game of NetLockstep, from the menus.
-	/// On a LAN the machine that hosts keeps announcing its game to the network, and the other one picks it from the games that it hears of. Online the lobby server lists the game or knows it by code, introduces the two machines so that they can reach each other through their routers, and passes their traffic on when they still can't. The host then shows the other machine how the game is set up, and starts it once the other player is ready.
-	/// shortcut: two players.
+	class NetLinks;
+	class NetRoster;
+
+	/// Discovery, admission, setup and launch for a host and up to three guests.
 	class NetLobby {
 
 	public:
-		static constexpr int c_SimVersion = 20; //!< Goes up with every change to the game that makes its simulation play out differently, or that an older build couldn't start a game with, since builds of the same game version can't be told apart otherwise.
+		static constexpr int c_SimVersion = 21; //!< Goes up with every change to the game that makes its simulation play out differently, or that an older build couldn't start a game with, since builds of the same game version can't be told apart otherwise.
 
 		/// Who can join a hosted game: machines on the network, anyone through the lobby server's list, or only those who have its code.
 		enum class Reach { LAN, Online, OnlinePrivate };
@@ -30,8 +31,11 @@ namespace RTE {
 			std::string HostName; //!< What the host calls itself.
 			std::string Activity; //!< The name of the Activity that is set up.
 			std::string Scene; //!< The name of the Scene that is set up.
-			bool Full = false; //!< Whether someone has already joined it.
+			bool Full = false; //!< Whether all available slots are taken.
 			bool Online = false; //!< Whether the lobby server listed it, rather than the host announcing it on the network. Online games have no address or port, only a code.
+			int Occupied = 0;
+			int Capacity = 0;
+			int Version = 0;
 			std::string Code; //!< The code that the lobby server knows an online game by.
 		};
 
@@ -128,13 +132,14 @@ namespace RTE {
 		/// Asking again before the host heard of it replaces what was asked for.
 		static void SendRequest(const std::string& request);
 
-		/// Takes what the machine that joined last asked for, when hosting.
-		/// @return What it asked for, see SendRequest, or nothing if there is nothing new.
-		static std::string TakeRequest();
-
-		/// Gets which input device the other machine's player plays with.
-		/// @return The InputDevice, or -1 if the other machine isn't there.
-		static int GetPeerDevice();
+		static const NetRoster& GetRoster();
+		static int GetLocalPlayer();
+		static uint64_t GetMatchID();
+		static int GetCapacity();
+		static bool CanSelect(const GameActivity* activity);
+		static void CancelStart(std::string_view reason);
+		static void ReturnFromStart(NetLinks&& links, std::string_view reason);
+		static bool WasCancelled();
 
 		/// Lets the lobby know that the game it started has ended, for both players to get back to it: the host opens it again as it was, and the player who joined looks for it.
 		/// @param restart Whether the game is to start again by itself once both are back, see IsRestarting.
@@ -190,25 +195,22 @@ namespace RTE {
 		static bool IsHosting() { return s_State == State::Hosting; }
 		static bool IsJoined() { return s_State == State::Joined; }
 
-		/// Gets whether the other machine is there: the one that joined when hosting, or the host when joined.
+		/// Whether a host has at least one identified guest, or a guest has the host's roster.
 		static bool HasPeer() { return s_HasPeer; }
 
-		/// Gets what the other machine calls itself.
-		static const std::string& GetPeerName() { return s_PeerName; }
-
-		/// Gets whether the player that joined is ready to start the game as it is set up right now.
-		static bool IsPeerReady();
+		/// The host's advertised name or invite code, including while connecting.
+		static const std::string& GetHostName() { return s_PeerName; }
 
 		/// Gets how the game is set up: by this machine when hosting, or by the host when joined.
 		static const Setup& GetSetup() { return s_Setup; }
 
-		/// Has the host start the game, as it is set up, once the other machine has confirmed that it is starting it too.
+		/// Freeze the roster and ask all guests to confirm the launch.
 		static void StartGame(const Setup& setup);
 
-		/// Gets whether the host is waiting for the other machine to confirm that it is starting the game.
+		/// Whether launch confirmation is in progress.
 		static bool IsStarting() { return s_Starting; }
 
-		/// Gets whether both machines are starting the game, so that it is time for LaunchGame.
+		/// Whether every player has confirmed and it is time for LaunchGame.
 		static bool GameIsToStart() { return s_GameIsToStart; }
 
 		/// Sets the game up to be started, as ActivityMan::SetStartActivity does, and hands the connection over to NetLockstep.
@@ -267,14 +269,16 @@ namespace RTE {
 		/// @param sender Where it came from.
 		static void HandleServerMessage(std::string_view datagram, const sockaddr_in& sender);
 
-		enum class State { Idle, Browsing, Hosting, Joined };
+		static void UpdateRoster();
+		static void HandleRequest(int slot, const std::string& message);
+		static void RemoveGuest(int slot);
+		enum class State { Idle, Browsing, Hosting, Joined, Playing };
 
 		static State s_State;
 		static std::vector<Game> s_Games;
 		static Setup s_Setup;
 		static bool s_HasPeer;
 		static std::string s_PeerName;
-		static bool s_PeerReady;
 		static bool s_Ready;
 		static std::string s_ChangeSinceReady;
 		static bool s_Starting;

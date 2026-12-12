@@ -9,6 +9,7 @@
 
 #include <bit>
 #include <utility>
+#include <sstream>
 
 using namespace RTE;
 
@@ -189,5 +190,61 @@ bool NetRoster::CanStart(const GameActivity& activity) const {
 			return false;
 		}
 	}
+	return true;
+}
+
+std::string NetRoster::Snapshot() const {
+	std::ostringstream text;
+	text << static_cast<int>(ready) << '\n';
+	for (int slot = 0; slot < Players::MaxPlayerCount; ++slot) {
+		if (occupied & (1 << slot)) {
+			const auto& player = m_Players[slot];
+			text << player.compatible << ' ' << player.name << ' ' << player.scheme << '\n';
+		}
+	}
+	return text.str() + m_Setup.ToText();
+}
+
+bool NetRoster::ReadSnapshot(const std::string& text) {
+	if (text.size() > NetFragments::c_MaxPieces * NetFragments::c_LinkPieceBytes) {
+		return false;
+	}
+	size_t offset = text.size();
+	for (int i = 0; i < 8; ++i) {
+		if (!offset || (offset = text.rfind('\n', offset - 1)) == std::string::npos) {
+			return false;
+		}
+	}
+	NetRoster next;
+	NetLobby::Setup setup;
+	if (!setup.FromText(text.substr(offset + 1)) || !setup.Revision || setup.CPUTeam != Activity::NoTeam) {
+		return false;
+	}
+	std::istringstream input(text.substr(0, offset + 1));
+	int readyMask;
+	if (!(input >> readyMask) || readyMask < 0 || (readyMask & ~(setup.Occupied & ~1)) || input.get() != '\n') {
+		return false;
+	}
+	next.occupied = setup.Occupied;
+	for (int slot = 0; slot < Players::MaxPlayerCount; ++slot) {
+		if (next.occupied & (1 << slot)) {
+			bool compatible;
+			std::string name, scheme;
+			if (!(input >> compatible >> name) || input.get() != ' ' || !std::getline(input, scheme) ||
+			    !next.SetPlayer(slot, name, scheme, compatible)) {
+				return false;
+			}
+			if (readyMask & (1 << slot)) {
+				next.m_Players[slot].acknowledged = setup.Revision;
+			}
+		}
+	}
+	if (!input.eof() && input.peek() != std::char_traits<char>::eof()) {
+		return false;
+	}
+	next.ready = static_cast<Mask>(readyMask);
+	next.revision = setup.Revision;
+	next.m_Setup = std::move(setup);
+	*this = std::move(next);
 	return true;
 }

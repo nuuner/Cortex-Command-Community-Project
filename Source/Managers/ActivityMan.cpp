@@ -691,8 +691,9 @@ bool ActivityMan::RestartActivity() {
 		return true;
 	} else {
 		m_InActivity = false;
-		PauseActivity();
-		g_ConsoleMan.SetEnabled(true);
+		const bool cancelled = NetLockstep::CancelLoad("Could not load the activity.");
+		PauseActivity(true, cancelled);
+		g_ConsoleMan.SetEnabled(!cancelled);
 		return false;
 	}
 }

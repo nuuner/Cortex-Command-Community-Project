@@ -181,7 +181,6 @@ namespace {
 	long long s_DumpedAtUpdate = -1; //!< The simulation update that this machine last wrote its Actors to the log at, for a correction.
 
 	int s_Socket = -1; //!< The UDP socket that is connected to the other machine.
-	int s_PendingSocket = -1; //!< The socket of a connection that was made in the menus, for the game that is about to start.
 	int s_PendingLocalPlayer = 0; //!< Which player this machine is in the game that is about to start.
 	bool s_Relayed = false; //!< Whether the connection made in the menus goes through the game server's relay.
 	bool s_StartedFromMenus = false; //!< Whether the game was set up in the menus, which it then goes back to when it is over, rather than the program quitting.
@@ -1249,7 +1248,7 @@ std::vector<std::string> NetLockstep::GetChatLines() {
 				lines.push_back(ChatToFontSlots(entry.Text));
 				continue;
 			}
-			std::string who = entry.Player == s_LocalPlayer ? "You" : (s_PeerName != c_NoPeerName ? s_PeerName : std::format("Player {}", entry.Player + 1));
+			std::string who = entry.Player == s_LocalPlayer ? "You" : (!s_PlayerNames[entry.Player].empty() ? s_PlayerNames[entry.Player] : std::format("Player {}", entry.Player + 1));
 			lines.push_back(who + ": " + ChatToFontSlots(entry.Text));
 		}
 	}
@@ -1460,6 +1459,10 @@ bool NetLockstep::AwaitFrame(Tick inputUpdate, Lines lines) {
 		}
 		StateHasher digest;
 		digest.Add(agreement);
+		if (s_StartedFromMenus) {
+			digest.Add(NetLobby::GetSetup().ToText());
+			digest.Add(NetLobby::GetRoster().Snapshot());
+		}
 		digest.Add(g_ActivityMan.GetActivity()->GetPresetName());
 		digest.Add(g_SceneMan.GetScene()->GetPresetName());
 		digest.Add(GetStateHash());
@@ -1552,6 +1555,10 @@ bool NetLockstep::AwaitFrame(Tick inputUpdate, Lines lines) {
 			if (frame->tick != s_SimUpdate || (frame->active | frame->removed) != s_Participants ||
 			    (submitted == s_UnconfirmedLines.end() ? !approved.empty() : submitted->second != approved)) {
 				break;
+			}
+			if (frame->tick == 1 && s_StartedFromMenus) {
+				s_Log << std::format("Lockstep start: sent nothing for {} ms at most since the lobby handed over the connection.", s_Match->Links().LongestSilence().count()) << std::endl;
+				s_Log << std::format("Lockstep: match {:016x} first update released.", s_MatchID) << std::endl;
 			}
 			if (frame->removed) {
 				auto& game = *static_cast<GameActivity*>(g_ActivityMan.GetActivity());
@@ -2062,7 +2069,15 @@ bool NetLockstep::KeepWaiting(Clock::time_point waitStart, Clock::time_point& la
 	const auto limit = std::chrono::seconds(limitS);
 	const auto wait = s_Match ? s_Match->WaitStatus(waitStart, now, limit)
 	                          : NetMatch::Wait{-1, s_LastHeardFrom, now - std::max(waitStart, s_LastHeardFrom) > limit, false};
-	const std::string peer = s_Match ? (s_LocalPlayer ? "the host" : std::format("P{}", wait.slot + 1)) : s_PeerName;
+	const std::string peer = !s_Match ? s_PeerName : wait.slot >= 0 && !s_PlayerNames[wait.slot].empty() ? s_PlayerNames[wait.slot] :
+	                         s_LocalPlayer ? "the host" : std::format("P{}", wait.slot + 1);
+	if (s_StartedFromMenus && s_Match && isLoading) {
+		const char* forced = std::getenv("CCCP_UI_SCRIPT") ? std::getenv("CCCP_NET_TEST_START_TIMEOUT_S") : nullptr;
+		if (now - waitStart >= std::chrono::seconds(forced ? std::max(1, std::atoi(forced)) : c_WaitTimeoutS)) {
+			EndGame("Timed out waiting for everyone to load.", "lost");
+			return false;
+		}
+	}
 	if (s_Match && !isLoading && !s_LocalPlayer && !s_PeerIsGone && (wait.silent || wait.stalled)) {
 		// All silent links at this boundary must be removed before Pump commits.
 		int slot = wait.silent ? wait.slot : s_Match->WaitingFor();
@@ -2445,7 +2460,7 @@ std::string NetLockstep::GetOverlayText() {
 	if (s_PausedBy == s_LocalPlayer) {
 		return "PAUSED" + keys;
 	}
-	std::string pausedBy = s_PeerName;
+	std::string pausedBy = s_PlayerNames[s_PausedBy].empty() ? s_PeerName : s_PlayerNames[s_PausedBy];
 	std::transform(pausedBy.begin(), pausedBy.end(), pausedBy.begin(), [](unsigned char letter) { return static_cast<char>(std::toupper(letter)); });
 	return "PAUSED BY " + pausedBy + keys;
 }
@@ -2460,6 +2475,11 @@ void NetLockstep::EndGame(const std::string& reason, const char* end, bool resta
 	}
 	if (!s_StartedFromMenus) {
 		System::SetQuit();
+		return;
+	}
+	if (CancelLoad(reason)) {
+		g_ActivityMan.EndActivity();
+		g_ActivityMan.PauseActivity(true, true);
 		return;
 	}
 	// A win has its own screen in the game. A player leaving or the connection going is said over the game for a moment, where the players were looking, and the lobby says it again. This goes before stopping, while this player's own view is what gets drawn.
@@ -2484,11 +2504,6 @@ void NetLockstep::EndGame(const std::string& reason, const char* end, bool resta
 
 bool NetLockstep::HasTakenOverControlSchemes() {
 	return s_ControlSchemesAreTakenOver;
-}
-
-void NetLockstep::SetPlayerControlSchemeTexts(const std::string& hostScheme, const std::string& joinerScheme) {
-	s_ControlSchemeTexts[0] = hostScheme;
-	s_ControlSchemeTexts[1] = joinerScheme;
 }
 
 void NetLockstep::SetUpControlSchemes() {
@@ -2539,23 +2554,20 @@ void NetLockstep::StartWhenGameStarts(NetLinks&& links, const NetRoster& roster,
 	s_PendingMatch.emplace(std::move(links), roster.occupied, localPlayer);
 }
 
-void NetLockstep::StartWhenGameStarts(int connectedSocket, int localPlayer, uint64_t matchID) {
-	// A game still on would otherwise say its goodbye on the new socket, and close that, when the next one starts.
-	Stop();
-	s_Participants = 3;
-	s_PendingMatch.reset();
-	s_PendingSocket = connectedSocket;
-	s_PendingLocalPlayer = localPlayer;
-	s_MatchID = matchID;
-	{
-		// Lockstep is off in the menus, so it can take the socket already, to send the keep-alive on until the game is loaded.
-		std::lock_guard<std::mutex> lock(s_SendMutex);
-		s_Socket = connectedSocket;
-		// The lobby sent the last thing just now.
-		s_LastSentAt = Clock::now();
-		s_LongestSilence = {};
+bool NetLockstep::CancelLoad(std::string_view reason) {
+	if (!s_StartedFromMenus || !s_Match || s_Epoch || s_RemoteCompleteThrough > 0) {
+		return false;
 	}
-	StartKeepAlive(0);
+	StopKeepAlive();
+	s_SimUpdate = s_Report.Updates = 0;
+	s_Log << "Lockstep: launch cancelled before the first update. " << reason << std::endl;
+	NetLobby::ReturnFromStart(std::move(s_Match->Links()), reason);
+	s_Match.reset();
+	s_Desynced = false;
+	Stop();
+	s_LastGameEnding = reason;
+	NetLobby::GameEnded();
+	return true;
 }
 
 void NetLockstep::SetRelayed(bool relayed) {
@@ -2563,11 +2575,9 @@ void NetLockstep::SetRelayed(bool relayed) {
 }
 
 void NetLockstep::PrepareGameStart() {
-	if (s_PendingSocket >= 0 || s_PendingMatch) {
+	if (s_PendingMatch) {
 		Stop();
 		s_Match = std::exchange(s_PendingMatch, std::nullopt);
-		s_Socket = s_PendingSocket;
-		s_PendingSocket = -1;
 		s_Joiner.Clear();
 		s_LocalPlayer = s_PendingLocalPlayer;
 		s_StartedFromMenus = true;
@@ -2627,9 +2637,7 @@ void NetLockstep::PrepareGameStart() {
 		s_EvidenceSetup = "The game as set up in the lobby:\n" + NetLobby::GetSetup().ToText() + "\nWhat both machines agreed on:\n" + NetLobby::GetAgreementText();
 		s_DetailLog << s_EvidenceSetup << std::flush;
 		// Loading the game sends nothing, until the first simulation update.
-		if (!s_Match) {
-			StartKeepAlive(0);
-		}
+		StartKeepAlive(0);
 		// Test only: the first game takes this many seconds longer to load, for trying out how the connection gets through a long load. Only the first, so that the Duel test's later matches keep their timing.
 		static const char* s_TestLoadDelayS = std::getenv("CCCP_NET_TEST_LOAD_DELAY_S");
 		if (const char* delay = std::exchange(s_TestLoadDelayS, nullptr)) {

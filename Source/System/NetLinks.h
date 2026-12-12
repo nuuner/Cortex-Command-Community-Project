@@ -53,6 +53,13 @@ namespace RTE {
 		using Sender = std::function<bool(int socket, const sockaddr_in& endpoint, std::string_view wire)>;
 		void SetSender(Sender sender);
 		void Pump();
+		/// The lobby multiplexes discovery and introductions on this same socket.
+		int Socket() const;
+		bool AcceptFrom(const sockaddr_in& source, std::string_view wire);
+		void Flush();
+		/// Allow P1 to switch to the agreed match with its first load command.
+		void ExpectMatch(uint64_t match);
+		std::chrono::milliseconds LongestSilence() const;
 		/// Decode one datagram after endpoint lookup. Only Take yields complete, ordered messages.
 		bool Accept(int slot, std::string_view wire);
 		std::optional<Packet> Take();
