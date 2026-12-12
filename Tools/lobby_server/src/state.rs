@@ -1,6 +1,8 @@
 //! Hosted games, join codes and the public list. No clock or socket in here.
 //! Every request costs O(log n) in the number of held games (list: O(page returned), at most MAX_LIST_PAGES pages).
-use crate::proto::{parse, GameLine, Reply, Request, CODE_ALPHABET, CODE_LEN, MAGIC};
+use crate::proto::{
+    parse, AdmissionUpdate, GameLine, Reply, Request, CODE_ALPHABET, CODE_LEN, MAGIC,
+};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::Duration;
@@ -17,7 +19,7 @@ pub const MAX_GAMES: usize = 2000;
 pub const MAX_GAMES_PER_IP: usize = 4;
 /// Caps what one IP can make us parse and answer.
 pub const REQUESTS_PER_SEC_PER_IP: u32 = 50;
-/// An introduction that nobody relays lapses, so abandoned joins don't pile up.
+/// An introduction that the host has not confirmed lapses, including a relayed one.
 pub const SESSION_TTL: Duration = Duration::from_secs(30);
 /// Caps introductions in flight (and relayed ones), so memory stays small.
 pub const MAX_SESSIONS: usize = 2000;
@@ -46,15 +48,13 @@ pub const MAX_GAMES_PER_PAGE: usize = 40;
 /// Pages past this are empty (the client asks for 5), which keeps a `list` request cheap.
 pub const MAX_LIST_PAGES: u16 = 10;
 /// One IP can't take more than this many of a game's session slots.
-pub const MAX_GAME_SESSIONS_PER_IP: usize = 2;
+pub const MAX_GAME_SESSIONS_PER_IP: usize = 3;
 /// One IP can't hold more than this many introductions open, however many ports it uses.
 pub const MAX_SESSIONS_PER_IP: usize = 8;
 /// One IP can't be part of more than this many relayed pairs (a pair between two of its ports counts once).
 pub const MAX_RELAYS_PER_IP: usize = 4;
 /// One joiner address can't hold many introductions open.
 const SESSIONS_PER_JOINER: usize = 4;
-/// One game can't be flooded with introductions.
-const SESSIONS_PER_GAME: usize = 8;
 /// `stats` reports kept per source IP in any minute.
 pub const STATS_PER_IP_PER_MIN: usize = 12;
 /// Bytes of `stats` lines kept per 24 hours, all senders together.
@@ -80,12 +80,21 @@ struct Game {
     activity: String,
     scene: String,
     full: bool,
+    revision: u64,
+    capacity: u8,
     listed: bool,
     listed_until: Duration,
     held_until: Duration,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Admission {
+    Pending,
+    Confirmed,
+}
+
 struct Session {
+    admission: Admission,
     joiner: SocketAddrV4,
     host: SocketAddrV4,
     code: String,
@@ -194,7 +203,7 @@ pub struct State {
     by_game: BTreeSet<(String, Ipv4Addr, String)>,
     /// Session keys: key -> (token, is it the joiner's).
     by_key: HashMap<String, (String, bool)>,
-    /// Unrelayed sessions by expiry.
+    /// Introductions with a deadline, by expiry.
     session_expiry: BTreeSet<(Duration, String)>,
     relays: HashMap<SocketAddrV4, Relay>,
     /// Relayed addresses by when they last sent a datagram.
@@ -380,7 +389,25 @@ impl State {
             let Some((_, k)) = self.unlisted_order.first().cloned() else {
                 break;
             };
-            self.detach(&k);
+            self.forget(&k);
+        }
+    }
+
+    fn forget(&mut self, secret: &str) {
+        if let Some(game) = self.detach(secret) {
+            let tokens: Vec<_> = self.game_tokens(&game.code).cloned().collect();
+            for token in tokens {
+                self.end_session(&token);
+            }
+        }
+    }
+
+    /// Retire the entire introduction, including its relay if active.
+    fn end_session(&mut self, token: &str) {
+        if let Some(session) = self.sessions.get(token).filter(|s| s.relayed) {
+            self.end_relay(session.joiner);
+        } else {
+            self.remove_session(token);
         }
     }
 
@@ -405,14 +432,14 @@ impl State {
             if t > now {
                 break;
             }
-            self.detach(&k);
+            self.forget(&k);
         }
         while let Some((t, k)) = self.session_expiry.first().cloned() {
             if t > now {
                 break;
             }
-            self.remove_session(&k);
-            self.note("session expired unrelayed".to_string());
+            self.end_session(&k);
+            self.note("session expired unconfirmed".to_string());
         }
         // either side silent for too long ends the pair
         while let Some((t, a)) = self.relay_expiry.first().cloned() {
@@ -432,7 +459,7 @@ impl State {
             .insert(s.joiner_key.clone(), (s.token.clone(), true));
         self.by_key
             .insert(s.host_key.clone(), (s.token.clone(), false));
-        if !s.relayed {
+        if s.admission == Admission::Pending {
             self.session_expiry.insert((s.expires, s.token.clone()));
         }
         self.sessions.insert(s.token.clone(), s);
@@ -445,7 +472,7 @@ impl State {
             .remove(&(s.code.clone(), *s.joiner.ip(), token.to_string()));
         self.by_key.remove(&s.joiner_key);
         self.by_key.remove(&s.host_key);
-        if !s.relayed {
+        if s.admission == Admission::Pending {
             self.session_expiry.remove(&(s.expires, token.to_string()));
         }
         Some(s)
@@ -526,7 +553,13 @@ impl State {
         assert_eq!(self.by_joiner.len(), self.sessions.len());
         assert_eq!(self.by_game.len(), self.sessions.len());
         assert_eq!(self.by_key.len(), 2 * self.sessions.len());
-        assert_eq!(self.session_expiry.len(), unrelayed);
+        assert_eq!(
+            self.session_expiry.len(),
+            self.sessions
+                .values()
+                .filter(|s| s.admission == Admission::Pending)
+                .count()
+        );
         assert_eq!(self.relays.len(), 2 * (self.sessions.len() - unrelayed));
         assert_eq!(self.relay_expiry.len(), self.relays.len());
         assert!(self.relays.len() <= 2 * MAX_RELAYS);
@@ -547,7 +580,7 @@ impl State {
             assert_ne!(s.joiner_key, s.host_key);
             assert_eq!(
                 self.session_expiry.contains(&(s.expires, s.token.clone())),
-                !s.relayed
+                s.admission == Admission::Pending
             );
         }
         let mut per_ip: HashMap<Ipv4Addr, usize> = HashMap::new();
@@ -637,7 +670,11 @@ impl State {
     fn handle_inner(&mut self, now: Duration, from: SocketAddrV4, datagram: &[u8]) -> Out {
         let mut out = Vec::new();
         if !datagram.starts_with(MAGIC) {
-            self.forward(now, from, datagram, &mut out);
+            // Reserve the entire service namespace. Obsolete or malformed
+            // control packets must never become game traffic.
+            if !datagram.starts_with(b"CCO") {
+                self.forward(now, from, datagram, &mut out);
+            }
             return out;
         }
         if !self.rate_ok(now, *from.ip()) {
@@ -659,6 +696,7 @@ impl State {
                 scene,
                 full,
                 lan,
+                update,
             } => {
                 let lan = lan_or(lan, from);
                 let game = Game {
@@ -671,23 +709,37 @@ impl State {
                     activity,
                     scene,
                     full,
+                    revision: update.revision,
+                    capacity: update.capacity,
                     listed: true,
                     listed_until: now + GAME_TTL,
                     held_until: now + CODE_HOLD,
                 };
-                self.host(from, budget, secret, game, &mut out);
+                self.host(budget, secret, game, update, &mut out);
             }
-            Request::Unhost { secret } => {
-                if self.games.get(&secret).is_some_and(|g| g.listed) {
-                    self.unlist(&secret, now);
-                    self.note(format!("unhost from {}", short(*from.ip())));
+            Request::Unhost { secret, revision } => {
+                // A running match can keep its code alive without accepting new guests.
+                if self
+                    .games
+                    .get(&secret)
+                    .is_some_and(|g| revision > g.revision)
+                {
+                    if let Some(mut game) = self.detach(&secret) {
+                        game.revision = revision;
+                        game.held_until = now + CODE_HOLD;
+                        game.listed = false;
+                        game.listed_until = now;
+                        self.put(secret, game);
+                    }
                 }
             }
             Request::List { version, page } => {
                 let reply = self.list(now, &version, page, budget);
                 send(&mut out, from, reply, budget);
             }
-            Request::Join { code, lan } => self.join(now, from, budget, code, lan, &mut out),
+            Request::Join { code, lan, version } => {
+                return self.join(now, from, budget, code, lan, version)
+            }
             Request::Relay { key } => self.relay(now, from, budget, key, &mut out),
             Request::Stats { line } => {
                 let q = &mut self.stats_quota;
@@ -717,19 +769,66 @@ impl State {
         out
     }
 
+    fn game_tokens<'a>(&'a self, code: &'a str) -> impl Iterator<Item = &'a String> + 'a {
+        self.by_game
+            .range((code.to_string(), Ipv4Addr::UNSPECIFIED, String::new())..)
+            .take_while(move |entry| entry.0 == code)
+            .map(|entry| &entry.2)
+    }
+
+    /// Apply a complete host snapshot. A reordered refresh must never release
+    /// a newer admission. Pending notices can cross the refresh in flight.
+    fn reconcile(&mut self, game: &Game, update: &AdmissionUpdate) {
+        let mut pending = Vec::new();
+        let tokens: Vec<_> = self.game_tokens(&game.code).cloned().collect();
+        for token in tokens {
+            let Some(session) = self.sessions.get_mut(&token) else {
+                continue;
+            };
+            if update.accepted.contains(&token) {
+                self.session_expiry.remove(&(session.expires, token));
+                session.admission = Admission::Confirmed;
+            } else if session.admission == Admission::Confirmed
+                || update.released.contains(&token)
+                || session.host != game.addr
+            {
+                self.end_session(&token);
+            } else {
+                pending.push((session.expires, token));
+            }
+        }
+        // On a capacity reduction give priority to accepted guests, then oldest offers.
+        let room = usize::from(update.capacity) - 1 - update.accepted.len();
+        pending.sort_unstable();
+        for (_, token) in pending.into_iter().skip(room) {
+            self.end_session(&token);
+        }
+    }
+
     /// `game` is complete except for its code. Stores it only if the reply fits.
     fn host(
         &mut self,
-        from: SocketAddrV4,
         budget: usize,
         secret: String,
         mut game: Game,
+        update: AdmissionUpdate,
         out: &mut Out,
     ) {
-        let old = self
-            .games
-            .get(&secret)
-            .map(|g| (g.code.clone(), g.listed, *g.addr.ip()));
+        let from = game.addr;
+        let previous = self.games.get(&secret);
+        if previous.is_some_and(|old| game.revision <= old.revision || old.version != game.version)
+        {
+            return;
+        }
+        // Validate the entire snapshot before changing any seat or listing.
+        if !update.accepted.iter().all(|token| {
+            self.sessions
+                .get(token)
+                .is_some_and(|s| s.host == from && previous.is_some_and(|g| g.code == s.code))
+        }) {
+            return;
+        }
+        let old = previous.map(|g| (g.code.clone(), g.listed, *g.addr.ip()));
         let (was_listed, was_here) = match &old {
             Some((_, l, ip)) => (*l, *l && ip == from.ip()),
             None => (false, false),
@@ -757,12 +856,12 @@ impl State {
         let reply = Reply::Hosted {
             code: game.code.clone(),
             secret: secret.clone(),
+            revision: game.revision,
         };
-        let before = out.len();
-        send(out, from, reply, budget);
-        if out.len() == before {
+        if !send_all(out, vec![(from, reply)], budget) {
             return;
         }
+        self.reconcile(&game, &update);
         if existed {
             self.detach(&secret);
         } else {
@@ -778,37 +877,40 @@ impl State {
         budget: usize,
         code: String,
         lan: SocketAddrV4,
-        out: &mut Out,
-    ) {
-        // A repeat gets its own notices again, whatever the game has done since.
+        version: String,
+    ) -> Out {
+        let mut out = Vec::new();
+        let Some(g) = self.listed(now, &code) else {
+            send(&mut out, from, Reply::NoGame(code), budget);
+            return out;
+        };
+        if version != g.version {
+            send(&mut out, from, Reply::Mismatch(code), budget);
+            return out;
+        }
+        // A retry gets the original keys without extending the lease or taking a seat.
         let known = self.by_joiner.get(&(from, code.clone()));
         if let Some(s) = known.and_then(|t| self.sessions.get(t)) {
-            introduce(s, budget, out);
-            return;
-        }
-        let Some(g) = self.listed(now, &code) else {
-            send(out, from, Reply::NoGame(code), budget);
-            return;
-        };
-        if g.full {
-            send(out, from, Reply::Full(code), budget);
-            return;
-        }
-        let (host, host_lan, host_name) = (g.addr, g.lan, g.name.clone());
-        if host == from {
-            return;
+            introduce(s, budget, &mut out);
+            return out;
         }
         if !self.session_slot(from, &code) {
-            self.note(format!("join refused for {}", short(*from.ip())));
-            return;
+            if g.full || self.occupied(&code) >= g.capacity {
+                send(&mut out, from, Reply::Full(code), budget);
+            } else {
+                self.note(format!("join refused for {}", short(*from.ip())));
+            }
+            return out;
         }
+        let (host, host_lan, host_name) = (g.addr, g.lan, g.name.clone());
         let (Some(token), Some(joiner_key)) = (self.fresh_token(), self.fresh_key("")) else {
-            return;
+            return out;
         };
         let Some(host_key) = self.fresh_key(&joiner_key) else {
-            return;
+            return out;
         };
         let s = Session {
+            admission: Admission::Pending,
             joiner: from,
             host,
             code,
@@ -824,7 +926,7 @@ impl State {
             relayed: false,
             expires: now + SESSION_TTL,
         };
-        if introduce(&s, budget, out) {
+        if introduce(&s, budget, &mut out) {
             self.note(format!(
                 "joined {} -> {}",
                 short(*from.ip()),
@@ -832,11 +934,27 @@ impl State {
             ));
             self.put_session(s);
         }
+        out
+    }
+
+    /// Each token is one seat, whether pending or confirmed. P1 always occupies one.
+    fn occupied(&self, code: &str) -> u8 {
+        1 + self.game_tokens(code).count() as u8
     }
 
     /// Room for one more session of `from` on this game? Every count is a range
     /// over an ordered index, cut off at its limit.
     fn session_slot(&self, from: SocketAddrV4, code: &str) -> bool {
+        let Some(g) = self
+            .codes
+            .get(code)
+            .and_then(|secret| self.games.get(secret))
+        else {
+            return false;
+        };
+        if !g.listed || g.full || g.addr == from || self.occupied(code) >= g.capacity {
+            return false;
+        }
         let ip = *from.ip();
         let mine = self
             .by_joiner
@@ -850,14 +968,6 @@ impl State {
             .take_while(|(k, _)| k.0.ip() == &ip)
             .take(MAX_SESSIONS_PER_IP)
             .count();
-        let lo = Ipv4Addr::new(0, 0, 0, 0);
-        let game = |k: &&(String, Ipv4Addr, String)| k.0 == code;
-        let here = self
-            .by_game
-            .range((code.to_string(), lo, String::new())..)
-            .take_while(game)
-            .take(SESSIONS_PER_GAME)
-            .count();
         let here_ip = self
             .by_game
             .range((code.to_string(), ip, String::new())..)
@@ -867,7 +977,6 @@ impl State {
         self.sessions.len() < MAX_SESSIONS
             && mine < SESSIONS_PER_JOINER
             && from_ip < MAX_SESSIONS_PER_IP
-            && here < SESSIONS_PER_GAME
             && here_ip < MAX_GAME_SESSIONS_PER_IP
     }
 
@@ -1028,8 +1137,8 @@ impl State {
         };
         let base = empty(page).to_bytes().len();
         // shortcut: pages past the cap are empty, so a request never walks far into a big list;
-        // no game costs less than 6 + CODE_LEN, so a smaller budget fits none
-        if base + 6 + CODE_LEN > budget || page >= MAX_LIST_PAGES {
+        // no game costs less than 10 + CODE_LEN, so a smaller budget fits none
+        if base + 10 + CODE_LEN > budget || page >= MAX_LIST_PAGES {
             return empty(page);
         }
         // Walk the list lazily and add up line lengths; only the returned page's games are cloned.
@@ -1053,8 +1162,8 @@ impl State {
             let mut count = 0;
             while count < MAX_GAMES_PER_PAGE {
                 let Some(&g) = it.peek() else { break };
-                // "\n" + code, name, activity, scene, flag: five newlines and one flag byte
-                let cost = 6 + g.code.len() + g.name.len() + g.activity.len() + g.scene.len();
+                // Seven newlines, one flag and two single-digit counts.
+                let cost = 10 + g.code.len() + g.name.len() + g.activity.len() + g.scene.len();
                 if used + cost > budget {
                     if count == 0 {
                         it.next(); // can never fit, skip it
@@ -1065,12 +1174,15 @@ impl State {
                 used += cost;
                 count += 1;
                 if p == page {
+                    let occupied = self.occupied(&g.code);
                     games.push(GameLine {
                         code: g.code.clone(),
                         name: g.name.clone(),
                         activity: g.activity.clone(),
                         scene: g.scene.clone(),
-                        full: g.full,
+                        full: g.full || occupied >= g.capacity,
+                        occupied,
+                        capacity: g.capacity,
                     });
                 }
                 it.next();
@@ -1138,7 +1250,10 @@ mod tests {
         vis: &str,
         ver: &str,
     ) -> Out {
-        let d = format!("CCO1 host\n{secret}\n{vis}\n{ver}\nBob\nDuel\nHills\n0\n{lan}");
+        let rev = s.games.get(secret).map_or(1, |g| g.revision + 1);
+        let d = format!(
+            "CCO2 host\n{secret}\n{vis}\n{ver}\nBob\nDuel\nHills\n0\n1\n4\n{lan}\n{rev}\n-\n-"
+        );
         s.handle(now, a(from), &pad(d, 64))
     }
     fn hostv(
@@ -1150,7 +1265,7 @@ mod tests {
         ver: &str,
     ) -> Option<(String, String)> {
         let l = lines(&host_raw(s, now, from, secret, "10.0.0.2:5000", vis, ver));
-        (l.len() == 3).then(|| (l[1].clone(), l[2].clone()))
+        (l.len() == 4).then(|| (l[1].clone(), l[2].clone()))
     }
     fn host(s: &mut State, now: Duration, from: &str, secret: &str) -> Option<(String, String)> {
         hostv(s, now, from, secret, "public", "12")
@@ -1159,7 +1274,7 @@ mod tests {
         let o = s.handle(
             now,
             a("7.7.7.7:7"),
-            &pad(format!("CCO1 list\n{ver}\n{page}"), size),
+            &pad(format!("CCO2 list\n{ver}\n{page}"), size),
         );
         if let Some((_, b)) = o.first() {
             assert!(b.len() <= size);
@@ -1167,10 +1282,187 @@ mod tests {
         lines(&o)
     }
     fn codes_of(l: &[String]) -> Vec<String> {
-        l.iter().skip(3).step_by(5).cloned().collect()
+        l.iter().skip(3).step_by(7).cloned().collect()
     }
     fn ip(i: usize) -> String {
         format!("20.{}.{}.1:1000", i / 250, i % 250 + 1)
+    }
+
+    const HOST_V2: &str = "1.1.1.1:1000";
+
+    fn host_v2(
+        state: &mut State,
+        now: Duration,
+        secret: &str,
+        rev: u64,
+        capacity: u8,
+        accepted: &str,
+        released: &str,
+    ) -> Vec<String> {
+        let occupied = if accepted == "-" {
+            1
+        } else {
+            1 + accepted.split(',').count()
+        };
+        let request = format!("CCO2 host\n{secret}\npublic\n12\nBob\nDuel\nHills\n0\n{occupied}\n{capacity}\n10.0.0.2:1\n{rev}\n{accepted}\n{released}");
+        let mut reply = lines(&state.handle(now, a(HOST_V2), request.as_bytes()));
+        if !reply.is_empty() {
+            assert_eq!(reply.pop(), Some(rev.to_string()));
+        }
+        reply
+    }
+
+    fn join_v2(state: &mut State, now: Duration, from: SocketAddrV4, code: &str) -> Out {
+        state.handle(
+            now,
+            from,
+            &pad(format!("CCO2 join\n{code}\n{from}\n12"), 300),
+        )
+    }
+
+    #[test]
+    fn v2_last_seat() {
+        let mut state = st();
+        let hosted = host_v2(&mut state, S, "-", 1, 4, "-", "-");
+        assert_eq!(hosted[0], "CCO2 hosted");
+        let (code, secret) = (hosted[1].clone(), &hosted[2]);
+        let [b, c, d, late_guest] = [1, 2, 3, 4].map(|p| SocketAddrV4::new(Ipv4Addr::LOCALHOST, p));
+        let b_token = lines(&join_v2(&mut state, S, b, &code))[3].clone();
+        let c_token = lines(&join_v2(&mut state, S, c, &code))[3].clone();
+        let accepted = format!("{b_token},{c_token}");
+        assert_eq!(host_v2(&mut state, S, secret, 2, 4, &accepted, "-"), hosted);
+        let first = join_v2(&mut state, 2 * S, d, &code);
+        let first_token = lines(&first)[3].clone();
+        let retry = join_v2(&mut state, 3 * S, d, &code);
+        let retry_token = lines(&retry)[3].clone();
+        assert_eq!(first_token, retry_token);
+        assert_eq!(first, retry);
+        assert_eq!(first.len(), 2);
+        let occupied = 1 + state
+            .sessions
+            .values()
+            .filter(|s| s.admission == Admission::Confirmed)
+            .count();
+        let pending = state
+            .sessions
+            .values()
+            .filter(|s| s.admission == Admission::Pending)
+            .count();
+        assert_eq!(occupied + pending, 4);
+        let last_reply = join_v2(&mut state, 3 * S, late_guest, &code)[0].1.clone();
+        assert_eq!(last_reply, format!("CCO2 full\n{code}").into_bytes());
+        assert!(!state.session_slot(late_guest, &code));
+        let now = 2 * S + SESSION_TTL;
+        for rev in 3..=6 {
+            assert_eq!(
+                host_v2(
+                    &mut state,
+                    (rev as u32 - 2) * 7 * S,
+                    secret,
+                    rev,
+                    4,
+                    &accepted,
+                    "-"
+                ),
+                hosted
+            );
+        }
+        state.expire(now);
+        assert!(state.session_slot(late_guest, &code));
+        assert_eq!(join_v2(&mut state, now, late_guest, &code).len(), 2);
+        assert_eq!(state.sessions.len(), 3);
+    }
+
+    #[test]
+    fn v2_revisions_reject_release_and_relist() {
+        let mut state = st();
+        let hosted = host_v2(&mut state, S, "-", 1, 3, "-", "-");
+        let (code, secret) = (&hosted[1], &hosted[2]);
+        let (b, c) = (a("2.2.2.2:2"), a("3.3.3.3:3"));
+        let first = join_v2(&mut state, S, b, code);
+        let token = &lines(&first)[3];
+        let reject = &lines(&join_v2(&mut state, S, c, code))[3];
+        assert_eq!(
+            host_v2(&mut state, 2 * S, secret, 3, 3, token, reject),
+            hosted
+        );
+        assert!(host_v2(&mut state, 3 * S, secret, 2, 4, "-", token).is_empty());
+        assert!(host_v2(&mut state, 3 * S, secret, 3, 4, "-", token).is_empty());
+        assert!(host_v2(&mut state, 3 * S, secret, 4, 4, reject, "-").is_empty());
+        assert_eq!(state.sessions.len(), 1);
+        assert!(state.sessions.contains_key(token));
+        state.handle(
+            3 * S,
+            a(HOST_V2),
+            format!("CCO2 unhost\n{secret}\n5").as_bytes(),
+        );
+        assert!(host_v2(&mut state, 4 * S, secret, 4, 3, token, "-").is_empty());
+        assert_eq!(
+            lines(&join_v2(&mut state, 4 * S, c, code))[0],
+            "CCO2 nogame"
+        );
+        // An unlisted match can run beyond CODE_HOLD with an unhost keepalive.
+        state.handle(
+            CODE_HOLD - S,
+            a(HOST_V2),
+            format!("CCO2 unhost\n{secret}\n6").as_bytes(),
+        );
+        let later = CODE_HOLD + 300 * S;
+        assert_eq!(host_v2(&mut state, later, secret, 7, 3, token, "-"), hosted);
+        assert_eq!(join_v2(&mut state, later, b, code), first);
+        assert_eq!(host_v2(&mut state, later, secret, 8, 3, "-", "-"), hosted);
+        assert!(!state.sessions.contains_key(token));
+        let replacement = &lines(&join_v2(&mut state, later, b, code))[3];
+        assert_ne!(replacement, token);
+        assert_eq!(
+            host_v2(&mut state, later, secret, 9, 3, replacement, "-"),
+            hosted
+        );
+        state.expire(later + CODE_HOLD);
+        assert!(state.sessions.is_empty());
+    }
+
+    #[test]
+    fn v2_tokens_belong_to_one_game_and_pending_relays_expire() {
+        let mut state = st();
+        let first = host_v2(&mut state, S, "-", 1, 2, "-", "-");
+        let second = host_v2(&mut state, S, "-", 1, 2, "-", "-");
+        let guest = a("2.2.2.2:2");
+        let intro = intro_of(&join_v2(&mut state, S, guest, &first[1]));
+        assert!(host_v2(&mut state, S, &second[2], 2, 2, &intro.token, "-").is_empty());
+        assert_eq!(
+            host_v2(&mut state, S, &second[2], 2, 2, "-", &intro.token),
+            second
+        );
+        assert!(state.sessions.contains_key(&intro.token));
+        state.handle(S, guest, &relay_req(&intro.joiner_key));
+        let out = state.handle(S, a(HOST_V2), &relay_req(&intro.host_key));
+        assert_eq!(out.len(), 2);
+        state.expire(S + SESSION_TTL);
+        assert!(state.sessions.is_empty());
+        assert!(state.relays.is_empty());
+    }
+
+    #[test]
+    fn v2_pages_fit_the_request() {
+        let mut state = st();
+        let mut codes = Vec::new();
+        for _ in 0..4 {
+            codes.push(host_v2(&mut state, S, "-", 1, 4, "-", "-")[1].clone());
+        }
+        codes.sort();
+        let size = "CCO2 games\n0\n1\nAAAAAA\nBob\nDuel\nHills\n0\n1\n4".len();
+        for (page, code) in codes.iter().enumerate() {
+            let req = format!("CCO2 list\n12\n{page}");
+            let out = state.handle(S, a("2.2.2.2:2"), &pad(req.clone(), size));
+            assert_eq!(out[0].1.len(), size);
+            assert_eq!(lines(&out)[3], *code);
+            assert_eq!(lines(&out)[2], if page == 3 { "0" } else { "1" });
+            assert_eq!(
+                lines(&state.handle(S, a("2.2.2.2:2"), &pad(req, size - 1))).len(),
+                3
+            );
+        }
     }
 
     #[test]
@@ -1243,7 +1535,7 @@ mod tests {
             .handle(
                 S,
                 a("1.1.1.1:1"),
-                format!("CCO1 unhost\n{secret}").as_bytes()
+                format!("CCO2 unhost\n{secret}\n2").as_bytes()
             )
             .is_empty());
         assert!(codes_of(&list(&mut s, S, "12", 0, 1200)).is_empty());
@@ -1379,7 +1671,7 @@ mod tests {
     #[test]
     fn requests_over_the_rate_are_dropped() {
         let mut s = st();
-        let who = pad("CCO1 whoami".into(), 64);
+        let who = pad("CCO2 whoami".into(), 64);
         for i in 0..=REQUESTS_PER_SEC_PER_IP {
             let n = s.handle(Duration::ZERO, a("1.1.1.1:1"), &who).len();
             assert_eq!(n, usize::from(i < REQUESTS_PER_SEC_PER_IP));
@@ -1388,7 +1680,7 @@ mod tests {
         for _ in 0..100 {
             s.handle(S, a("1.1.1.1:1"), b"not ours");
         }
-        assert_eq!(s.handle(S, a("1.1.1.1:1"), &who).len(), 1); // non-CCO1 isn't counted
+        assert_eq!(s.handle(S, a("1.1.1.1:1"), &who).len(), 1); // non-CCO2 isn't counted
         s.expire(S);
         assert!(s.rates.is_empty());
     }
@@ -1398,24 +1690,24 @@ mod tests {
         let o = s.handle(
             Duration::ZERO,
             a("9.8.7.6:1234"),
-            &pad("CCO1 whoami".into(), 64),
+            &pad("CCO2 whoami".into(), 64),
         );
         assert_eq!(
             o,
-            vec![(a("9.8.7.6:1234"), b"CCO1 youare\n9.8.7.6:1234".to_vec())]
+            vec![(a("9.8.7.6:1234"), b"CCO2 youare\n9.8.7.6:1234".to_vec())]
         );
     }
     #[test]
     fn reply_is_never_longer_than_request() {
         let mut s = st();
         assert!(s
-            .handle(Duration::ZERO, a("1.1.1.1:1"), b"CCO1 whoami")
+            .handle(Duration::ZERO, a("1.1.1.1:1"), b"CCO2 whoami")
             .is_empty());
         assert_eq!(
             s.handle(
                 Duration::ZERO,
                 a("1.1.1.1:1"),
-                &pad("CCO1 whoami".into(), 64)
+                &pad("CCO2 whoami".into(), 64)
             )
             .len(),
             1
@@ -1465,7 +1757,7 @@ mod tests {
         s.handle(
             S,
             a("9.9.9.9:1000"),
-            format!("CCO1 unhost\n{secret}").as_bytes(),
+            format!("CCO2 unhost\n{secret}\n2").as_bytes(),
         );
         assert!(lan_of(&s, S, &code).is_none());
         assert!(lan_of(&s, S, "NOSUCH").is_none());
@@ -1477,7 +1769,7 @@ mod tests {
         s.handle(
             S,
             a("1.1.1.1:1"),
-            format!("CCO1 unhost\n{secret}").as_bytes(),
+            format!("CCO2 unhost\n{secret}\n2").as_bytes(),
         );
         for i in 0..MAX_GAMES_PER_IP {
             assert!(host(&mut s, S, &format!("1.1.1.1:{}", 10 + i), "-").is_some());
@@ -1506,7 +1798,7 @@ mod tests {
     fn a_game_too_big_for_any_page_is_skipped() {
         let mut s = st();
         let long = format!(
-            "CCO1 host\n-\npublic\n12\n{}\n{}\n{}\n0\n10.0.0.2:5",
+            "CCO2 host\n-\npublic\n12\n{}\n{}\n{}\n0\n1\n4\n10.0.0.2:5\n1\n-\n-",
             "N".repeat(32),
             "A".repeat(64),
             "S".repeat(64)
@@ -1537,7 +1829,7 @@ mod tests {
         let mut s = st();
         hostv(&mut s, Duration::ZERO, "1.1.1.1:1", "-", "public", "1").unwrap();
         assert!(s
-            .handle(Duration::ZERO, a("7.7.7.7:7"), b"CCO1 list\n1\n0")
+            .handle(Duration::ZERO, a("7.7.7.7:7"), b"CCO2 list\n1\n0")
             .is_empty());
     }
     #[test]
@@ -1548,7 +1840,11 @@ mod tests {
             let now = Duration::from_millis(i as u64);
             let from = ip(i);
             let (_, secret) = host(&mut s, now, &from, "-").unwrap();
-            s.handle(now, a(&from), format!("CCO1 unhost\n{secret}").as_bytes());
+            s.handle(
+                now,
+                a(&from),
+                format!("CCO2 unhost\n{secret}\n2").as_bytes(),
+            );
             assert!(s.games.len() <= 50);
         }
         s.expire(Duration::from_secs(5));
@@ -1568,7 +1864,7 @@ mod tests {
         lines(&host_raw(s, now, from, "-", lan, "public", "12"))[1].clone()
     }
     fn join_req(code: &str, lan: &str, size: usize) -> Vec<u8> {
-        pad(format!("CCO1 join\n{code}\n{lan}"), size)
+        pad(format!("CCO2 join\n{code}\n{lan}\n12"), size)
     }
     fn total_len(out: &Out) -> usize {
         out.iter().map(|(_, b)| b.len()).sum()
@@ -1602,10 +1898,16 @@ mod tests {
         intro_of(&o)
     }
     fn relay_req(key: &str) -> Vec<u8> {
-        pad(format!("CCO1 relay\n{key}"), 64)
+        pad(format!("CCO2 relay\n{key}"), 64)
     }
     fn relayed_pair(s: &mut State, now: Duration, h: &str, j: &str) -> Intro {
         let i = intro(s, now, h, j);
+        let secret = &s.codes[&s.sessions[&i.token].code];
+        let refresh = format!(
+            "CCO2 host\n{secret}\npublic\n12\nBob\nDuel\nHills\n0\n2\n4\n10.0.0.2:5\n2\n{}\n-",
+            i.token
+        );
+        assert_eq!(s.handle(now, a(h), refresh.as_bytes()).len(), 1);
         s.handle(now, a(j), &relay_req(&i.joiner_key));
         let o = s.handle(now, a(h), &relay_req(&i.host_key));
         assert_eq!(o.len(), 2);
@@ -1632,7 +1934,7 @@ mod tests {
         assert_eq!(
             o[0].1,
             format!(
-                "CCO1 peer\njoiner\n{code}\n{}\n{}\n1.1.1.1:1000\n192.168.1.5:5000\nBob",
+                "CCO2 peer\njoiner\n{code}\n{}\n{}\n1.1.1.1:1000\n192.168.1.5:5000\nBob",
                 i.token, i.joiner_key
             )
             .into_bytes()
@@ -1641,7 +1943,7 @@ mod tests {
         assert_eq!(
             o[1].1,
             format!(
-                "CCO1 peer\nhost\n{code}\n{}\n{}\n2.2.2.2:2000\n192.168.1.6:6000\n-",
+                "CCO2 peer\nhost\n{code}\n{}\n{}\n2.2.2.2:2000\n192.168.1.6:6000\n-",
                 i.token, i.host_key
             )
             .into_bytes()
@@ -1675,20 +1977,20 @@ mod tests {
             a("2.2.2.2:2"),
             &join_req("ABCDEF", "10.0.0.2:1", 100),
         );
-        assert_eq!(o, vec![(a("2.2.2.2:2"), b"CCO1 nogame\nABCDEF".to_vec())]);
+        assert_eq!(o, vec![(a("2.2.2.2:2"), b"CCO2 nogame\nABCDEF".to_vec())]);
     }
     #[test]
     fn join_full_game_says_full() {
         let mut s = st();
         let d = pad(
-            "CCO1 host\n-\npublic\n12\nBob\nDuel\nHills\n1\n10.0.0.2:5".into(),
+            "CCO2 host\n-\npublic\n12\nBob\nDuel\nHills\n1\n1\n4\n10.0.0.2:5\n2\n-\n-".into(),
             64,
         );
         let code = lines(&s.handle(Duration::ZERO, a("1.1.1.1:1"), &d))[1].clone();
         let o = s.handle(S, a("2.2.2.2:2"), &join_req(&code, "10.0.0.2:1", 100));
         assert_eq!(
             o,
-            vec![(a("2.2.2.2:2"), format!("CCO1 full\n{code}").into_bytes())]
+            vec![(a("2.2.2.2:2"), format!("CCO2 full\n{code}").into_bytes())]
         );
         assert!(s.sessions.is_empty());
     }
@@ -1697,7 +1999,7 @@ mod tests {
         let mut s = st();
         let code = game(&mut s, "1.1.1.1:1");
         let o = s.handle(11 * S, a("2.2.2.2:2"), &join_req(&code, "10.0.0.2:1", 100));
-        assert!(lines(&o)[0].starts_with("CCO1 nogame"));
+        assert!(lines(&o)[0].starts_with("CCO2 nogame"));
     }
     #[test]
     fn join_too_short_is_dropped() {
@@ -1757,7 +2059,7 @@ mod tests {
         assert_eq!(s.relays.len(), 2);
     }
     #[test]
-    fn repeat_join_after_full_or_lapsed_resends_the_notices() {
+    fn repeat_join_resends_if_full_but_not_after_unlisting() {
         let mut s = st();
         let (h, j) = ("1.1.1.1:1000", "2.2.2.2:2000");
         let l = lines(&host_raw(
@@ -1774,13 +2076,15 @@ mod tests {
         let first = s.handle(S, a(j), &req);
         assert_eq!(first.len(), 2);
         let d = pad(
-            format!("CCO1 host\n{secret}\npublic\n12\nBob\nDuel\nHills\n1\n10.0.0.2:5"),
+            format!(
+                "CCO2 host\n{secret}\npublic\n12\nBob\nDuel\nHills\n1\n1\n4\n10.0.0.2:5\n2\n-\n-"
+            ),
             64,
         );
         s.handle(2 * S, a(h), &d);
         assert_eq!(s.handle(3 * S, a(j), &req), first);
         s.expire(20 * S); // the listing lapsed (the session lives to 31 s)
-        assert_eq!(s.handle(21 * S, a(j), &req), first);
+        assert_eq!(lines(&s.handle(21 * S, a(j), &req))[0], "CCO2 nogame");
     }
     #[test]
     fn join_limits_per_joiner_and_per_game() {
@@ -1793,11 +2097,11 @@ mod tests {
         for i in 0..10 {
             let from = a(&format!("3.3.3.{}:1", i + 1));
             let o = s.handle(S, from, &join_req(&codes[0], "10.0.0.3:1", 300));
-            assert_eq!(o.len(), if i < 7 { 2 } else { 0 }); // one slot already taken above
+            assert_eq!(o.len(), if i < 2 { 2 } else { 1 }); // one slot already taken above
         }
     }
     #[test]
-    fn one_ip_cannot_fill_a_game() {
+    fn three_guests_from_one_ip_can_fill_a_game() {
         let mut s = st();
         let code = game(&mut s, "1.1.1.1:1000");
         for p in 0..8 {
@@ -1806,12 +2110,11 @@ mod tests {
                 a(&format!("7.7.7.7:{}", 100 + p)),
                 &join_req(&code, "10.0.0.1:1", 300),
             );
-            assert_eq!(o.len(), if p < MAX_GAME_SESSIONS_PER_IP { 2 } else { 0 });
+            assert_eq!(o.len(), if p < MAX_GAME_SESSIONS_PER_IP { 2 } else { 1 });
         }
         assert_eq!(
-            s.handle(S, a("2.2.2.2:2000"), &join_req(&code, "10.0.0.1:1", 300))
-                .len(),
-            2
+            lines(&s.handle(S, a("2.2.2.2:2000"), &join_req(&code, "10.0.0.1:1", 300)))[0],
+            "CCO2 full"
         );
     }
     #[test]
@@ -1830,7 +2133,7 @@ mod tests {
     #[test]
     fn sessions_are_capped_and_never_evict() {
         let mut s = st();
-        let codes: Vec<String> = (0..=MAX_SESSIONS / SESSIONS_PER_GAME)
+        let codes: Vec<String> = (0..=MAX_SESSIONS / 3)
             .map(|i| game(&mut s, &ip(i)))
             .collect();
         let mut first = None;
@@ -1839,7 +2142,7 @@ mod tests {
             let o = s.handle(
                 Duration::ZERO,
                 from,
-                &join_req(&codes[i / SESSIONS_PER_GAME], "10.0.0.3:1", 300),
+                &join_req(&codes[i / 3], "10.0.0.3:1", 300),
             );
             if i == 0 {
                 first = Some(intro_of(&o).token);
@@ -1860,11 +2163,11 @@ mod tests {
                 (j, &i.joiner_key, h, &i.host_key)
             };
             let o = s.handle(S, a(first), &relay_req(fk));
-            let wait = format!("CCO1 relayasked\n{}", i.token).into_bytes();
+            let wait = format!("CCO2 relayasked\n{}", i.token).into_bytes();
             assert_eq!(o, vec![(a(second), wait)]);
             assert!(s.handle(S, a(j), b"L join\n...").is_empty());
             let o = s.handle(S, a(second), &relay_req(sk));
-            let ok = format!("CCO1 relayed\n{}", i.token).into_bytes();
+            let ok = format!("CCO2 relayed\n{}", i.token).into_bytes();
             assert_eq!(o, vec![(a(j), ok.clone()), (a(h), ok)]);
             assert_eq!(
                 s.handle(S, a(j), b"12 a\n"),
@@ -1905,7 +2208,7 @@ mod tests {
         let o = s.handle(S, a(j), &relay_req(&i.joiner_key));
         assert_eq!(
             o,
-            vec![(a(j), format!("CCO1 relayed\n{}", i.token).into_bytes())]
+            vec![(a(j), format!("CCO2 relayed\n{}", i.token).into_bytes())]
         );
         assert_eq!(s.relays.len(), 2);
     }
@@ -1928,11 +2231,11 @@ mod tests {
         let (h, j) = ("1.1.1.1:1000", "2.2.2.2:2000");
         let i = intro(&mut s, Duration::ZERO, h, j);
         s.handle(S, a(j), &relay_req(&i.joiner_key));
-        let both = 2 * format!("CCO1 relayed\n{}", i.token).len();
-        let tight = pad(format!("CCO1 relay\n{}", i.host_key), both - 1);
+        let both = 2 * format!("CCO2 relayed\n{}", i.token).len();
+        let tight = pad(format!("CCO2 relay\n{}", i.host_key), both - 1);
         assert!(s.handle(S, a(h), &tight).is_empty());
         assert!(s.relays.is_empty());
-        let fits = pad(format!("CCO1 relay\n{}", i.host_key), both);
+        let fits = pad(format!("CCO2 relay\n{}", i.host_key), both);
         assert_eq!(total_len(&s.handle(S, a(h), &fits)), both);
     }
     #[test]
@@ -1940,15 +2243,15 @@ mod tests {
         let mut s = st();
         let j = "2.2.2.2:2000";
         relayed_pair(&mut s, Duration::ZERO, "1.1.1.1:1000", j);
-        let o = s.handle(S, a(j), &pad("CCO1 whoami".into(), 64));
-        assert_eq!(o, vec![(a(j), format!("CCO1 youare\n{j}").into_bytes())]);
+        let o = s.handle(S, a(j), &pad("CCO2 whoami".into(), 64));
+        assert_eq!(o, vec![(a(j), format!("CCO2 youare\n{j}").into_bytes())]);
     }
     #[test]
-    fn relayed_cco1_request_is_handled_not_forwarded() {
+    fn relayed_cco2_request_is_handled_not_forwarded() {
         let mut s = st();
         let j = "2.2.2.2:2000";
         relayed_pair(&mut s, Duration::ZERO, "1.1.1.1:1000", j);
-        let o = s.handle(S, a(j), &pad("CCO1 list\n12\n0".into(), 100));
+        let o = s.handle(S, a(j), &pad("CCO2 list\n12\n0".into(), 100));
         assert_eq!(o.len(), 1);
         assert_eq!(o[0].0, a(j));
     }
@@ -1982,7 +2285,7 @@ mod tests {
         assert_eq!(s.handle(Duration::from_micros(1000), a(j), &d).len(), 1);
     }
     fn whoami() -> Vec<u8> {
-        pad("CCO1 whoami".into(), 64)
+        pad("CCO2 whoami".into(), 64)
     }
     #[test]
     fn send_budget_stops_relay_at_the_reserve_but_not_replies() {
@@ -2101,7 +2404,10 @@ mod tests {
         let i = intro(&mut s, Duration::ZERO, h, j);
         assert!(s.handle(31 * S, a(j), &relay_req(&i.joiner_key)).is_empty());
         assert!(s.sessions.is_empty());
-        assert!(s.take_log().iter().any(|l| l.contains("expired unrelayed")));
+        assert!(s
+            .take_log()
+            .iter()
+            .any(|l| l.contains("expired unconfirmed")));
     }
     #[test]
     fn oversized_is_dropped() {
@@ -2135,8 +2441,8 @@ mod tests {
             assert!(total_len(out) <= *len);
             for (to, b) in out.iter().filter(|(to, _)| *to == a(v)) {
                 let text = String::from_utf8_lossy(b);
-                assert!(text.starts_with("CCO1 peer") || text.starts_with("CCO1 relayasked"));
-                asked += usize::from(text.starts_with("CCO1 relayasked"));
+                assert!(text.starts_with("CCO2 peer") || text.starts_with("CCO2 relayasked"));
+                asked += usize::from(text.starts_with("CCO2 relayasked"));
                 assert_eq!(*to, a(v));
             }
         }
@@ -2204,7 +2510,7 @@ mod tests {
                 s.handle(now, a(&jp), &relay_req(&i.joiner_key));
                 s.handle(now, a(&hp), &relay_req(&i.host_key));
             }
-            s.handle(now, a(&hp), format!("CCO1 unhost\n{secret}").as_bytes());
+            s.handle(now, a(&hp), format!("CCO2 unhost\n{secret}\n2").as_bytes());
         }
         assert_eq!(s.relays.len(), 2 * MAX_RELAYS_PER_IP);
         // honest pairs elsewhere still work
@@ -2269,7 +2575,7 @@ mod tests {
         s.handle(
             S,
             a("1.1.1.1:1"),
-            format!("CCO1 unhost\n{secret}").as_bytes(),
+            format!("CCO2 unhost\n{secret}\n2").as_bytes(),
         );
         for i in 0..MAX_GAMES {
             assert!(host(&mut s, S, &ip(i), "-").is_some());
@@ -2280,7 +2586,7 @@ mod tests {
     }
 
     fn stats_dgram() -> Vec<u8> {
-        let mut d = String::from("CCO1 stats");
+        let mut d = String::from("CCO2 stats");
         for k in [
             "v=1",
             "match=0123456789abcdef",
@@ -2322,7 +2628,7 @@ mod tests {
         assert_eq!(got[0].0, a("1.2.3.4:5"));
         assert!(got[0].1.starts_with("v=1\tmatch=0123456789abcdef\tseq=1\t"));
         assert!(s.take_stats().is_empty());
-        assert!(s.handle(S, a("1.2.3.4:5"), b"CCO1 stats\nv=1").is_empty());
+        assert!(s.handle(S, a("1.2.3.4:5"), b"CCO2 stats\nv=1").is_empty());
         assert!(s.take_stats().is_empty());
     }
     #[test]
@@ -2342,7 +2648,7 @@ mod tests {
     #[test]
     fn stats_are_limited_per_day() {
         let mut s = st();
-        let len = String::from_utf8(stats_dgram()).unwrap().len() - "CCO1 stats\n".len();
+        let len = String::from_utf8(stats_dgram()).unwrap().len() - "CCO2 stats\n".len();
         let n = STATS_BYTES_PER_DAY / len;
         for i in 0..=n {
             // a new IP each time so only the daily cap can refuse
@@ -2368,7 +2674,7 @@ mod tests {
             let now = S * (60 * seq as u32);
             for (player, from) in [("2", "203.0.113.2:50001"), ("1", "198.51.100.1:50002")] {
                 let line = format!("v=1\tmatch=e4afc3bfcc444d33\tseq={seq}\tfinal=0\tver=16\tos=win\tplayer={player}\tlink=direct\tactivity=Bunker Breach\tscene=Dvorak Caves fortress\tplayed_s={}\tupdates=88377\tping_typ=38\tping_worst=555\tdelay_now=3\tdelay_max=20\twaits=125\twait_ms=15011\tframe_typ_ms=17\tframe_worst_ms=135\tdesyncs=0\trepairs=0\trepair_bytes=0\tlost=0\tsent=97848\tend=running", 60 * seq);
-                let datagram = format!("CCO1 stats\n{}", line.replace('\t', "\n"));
+                let datagram = format!("CCO2 stats\n{}", line.replace('\t', "\n"));
                 assert!(
                     matches!(parse(datagram.as_bytes()), Some(Request::Stats { line: l }) if l == line)
                 );
@@ -2394,7 +2700,7 @@ mod tests {
     fn desync_dgram() -> Vec<u8> {
         let data = "A".repeat(DESYNC_DATA_MAX);
         format!(
-            "CCO1 desync\nv=1\nmatch=0123456789abcdef\nplayer=1\nn=1\npart=1\nparts=1\ndata={data}"
+            "CCO2 desync\nv=1\nmatch=0123456789abcdef\nplayer=1\nn=1\npart=1\nparts=1\ndata={data}"
         )
         .into_bytes()
     }
@@ -2421,7 +2727,7 @@ mod tests {
         assert!(got[0]
             .1
             .starts_with("desync\tv=1\tmatch=0123456789abcdef\t"));
-        assert!(s.handle(S, a("1.2.3.4:5"), b"CCO1 desync\nv=1").is_empty());
+        assert!(s.handle(S, a("1.2.3.4:5"), b"CCO2 desync\nv=1").is_empty());
         assert!(s.take_stats().is_empty());
         s.expire(S * 120);
         assert!(s.desync_quota.ips.is_empty());
@@ -2440,7 +2746,7 @@ mod tests {
     #[test]
     fn desync_pieces_are_limited_per_day() {
         let mut s = st();
-        let len = String::from_utf8(desync_dgram()).unwrap().len() - "CCO1 ".len();
+        let len = String::from_utf8(desync_dgram()).unwrap().len() - "CCO2 ".len();
         let n = DESYNC_BYTES_PER_DAY / len;
         for i in 0..=n {
             // 500 pieces per IP, so only the daily cap can refuse
