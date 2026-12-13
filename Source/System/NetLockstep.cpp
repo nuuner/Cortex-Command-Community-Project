@@ -682,7 +682,7 @@ namespace {
 	/// Starts keeping the log for the evidence of a desync, after this game's header, how it was set up and its latest timing and input lines. Not when it is being kept already, the match's stats are off or c_MaxEvidenceCaptures desyncs were kept already.
 	void OpenEvidenceCapture(bool launch = false) {
 		std::lock_guard<std::mutex> lock(s_EvidenceMutex);
-		if (!s_Report.Lookup || s_Evidence.IsOpen || s_Evidence.Count >= c_MaxEvidenceCaptures) {
+		if (NetLockstep::StatsDisabled() || !s_Report.Lookup || s_Evidence.IsOpen || s_Evidence.Count >= c_MaxEvidenceCaptures) {
 			return;
 		}
 		++s_Evidence.Count;
@@ -1161,6 +1161,28 @@ namespace {
 		}
 	}
 } // namespace
+
+bool NetLockstep::CheckEvidenceOptOut() {
+	// No network. A previously available lookup must not override opt-out.
+	const bool previous = s_StatsDisabled;
+	s_Report.Lookup = std::make_shared<StatsLookup>();
+	s_StatsDisabled = false;
+	OpenEvidenceCapture(true);
+	bool passed = s_Evidence.IsOpen && s_Evidence.Count == 1;
+	SetStatsDisabled();
+	for (bool launch: {false, true}) {
+		s_Evidence = {};
+		OpenEvidenceCapture(launch);
+		passed = passed && !s_Evidence.IsOpen && !s_Evidence.Count && s_Evidence.Text.empty();
+	}
+	s_Evidence = {};
+	s_Report.Lookup.reset();
+	s_StatsDisabled = previous;
+	if (!passed) {
+		std::cerr << "Evidence opt-out failed." << std::endl;
+	}
+	return passed;
+}
 
 void NetLockstep::SetTestRoster(const Teams& teams, int slot) {
 	s_Participants = 0;

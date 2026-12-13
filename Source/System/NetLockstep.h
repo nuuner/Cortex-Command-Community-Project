@@ -110,6 +110,8 @@ namespace RTE {
 
 		/// Keeps this machine from reporting its matches' numbers to the lobby server, which test runs do so as not to report to the public one.
 		static void SetStatsDisabled() { s_StatsDisabled = true; }
+		static bool StatsDisabled() { return s_StatsDisabled; }
+		static bool CheckEvidenceOptOut();
 
 		/// Makes the connection that was asked for with SetHostPort or SetJoinAddress, if any. This doesn't return until the other machine is there.
 		static void Connect();

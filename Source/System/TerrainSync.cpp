@@ -383,15 +383,21 @@ namespace RTE::TerrainSync {
 			if (packet.size() != 24 + 4 + 4 + 9) {
 				return false;
 			}
-			auto duplicate = Encode(source, std::array<uint32_t, 2>{0, 3});
-			duplicate[32] = 0;
+			// Keep the exact payload size for each invalid ID sequence so that
+			// removing the ordering check would let both packets through.
+			auto descending = Encode(source, std::array<uint32_t, 2>{0, 3});
+			std::swap(descending[28], descending[32]);
+			auto duplicate = packet;
+			duplicate[24] = 2;
+			duplicate.insert(32, packet, 28, 4);
+			duplicate.append(packet, 32);
 			auto outside = packet;
 			outside[28] = 4;
 			auto oversized = packet;
 			oversized[24] = 5;
 			auto incompatible = packet;
 			incompatible[0] = 66;
-			for (const auto& invalid: {packet.substr(0, packet.size() - 1), packet + "!", duplicate, outside, oversized, incompatible}) {
+			for (const auto& invalid: {packet.substr(0, packet.size() - 1), packet + "!", duplicate, descending, outside, oversized, incompatible}) {
 				if (Apply(copy, invalid) || Measure(copy) != before) {
 					return false;
 				}

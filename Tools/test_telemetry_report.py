@@ -251,13 +251,22 @@ for other in ("epoch 1", "slice 1", "scene Quarry"):
     sample = terrain(2, 2).replace({"epoch": "epoch 0", "slice": "slice 0", "scene": "scene Hills"}[other.split()[0]], other)
     unmatched = t.report_desyncs(pieces(terrain(1), 1) + pieces(sample, 2))
     assert "incomplete" in unmatched and "terrain background DIFFERENT" not in unmatched
-previous_verdict = rep
-legacy = t.report_desyncs(both)
-# Local diagnostics remain readable with stats off. Only actual evidence
-# datagrams should be reconstructed as uploads by the telemetry reader.
-local = "Lockstep: the match's stats are off.\n" + terrain(1) + terrain(2, 1)
-opted_out_uploads = list(t.rebuild_desyncs(local.splitlines()))
-assert not opted_out_uploads and legacy == previous_verdict
+# Frozen legacy fixture. Neither expected output nor input includes terrain.
+assert t.report_desyncs(both) == """=== match a desync 1
+Game: Duel on Highlands Bunkers
+global scripts: Foo.lua, Bar.lua
+mods: Base.rte, Foo.rte
+build: game 7.0.0, built Dec  4 2026 15:58:28, on Windows 64-bit.; multiplayer version 20
+P1 vs P2
+differs: global script Foo.lua: on / -
+Game 1 of 1: input matched at all 1 samples.
+  DESYNC by update 300: objects DIFFERENT, random number same, master Lua random number not logged, Lua random numbers not logged, gold not logged, activity state not logged.
+  First difference at update 299, step 'MOs travelled': RNG, Actors.
+  Actors at update 331: 1 differ.
+    12 AHuman 'Soldier Light': health 99 [42c60000] / 100 [42c60000]
+  player 2: object 77 MOSParticle Foo.rte/Heal Effect
+  player 2: object 78 loose MOPixel (binary copy)
+  player 2: recreated 2 objects from the host's, removed 1 and copied 0 tiles of terrain and fog at update 300: recreated MOSParticle Heal Effect."""
 from terrain_benchmark import passes
 assert passes(100, 104.9) and not passes(100, 105)
 print("terrain telemetry and threshold ok")
