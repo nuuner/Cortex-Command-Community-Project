@@ -3763,7 +3763,7 @@ namespace {
 	}
 } // namespace
 
-std::string NetLockstep::MakeCorrection(const std::string& digest, size_t tileCount, std::string_view bitmap, uint64_t seed) {
+std::string NetLockstep::MakeCorrection(const std::string& digest, size_t tileCount, std::string_view bitmap, uint64_t seed, size_t* encodedTiles) {
 	std::vector<bool> wanted;
 	for (char digit: bitmap) {
 		int bits = std::isxdigit(static_cast<unsigned char>(digit)) ? std::stoi(std::string(1, digit), nullptr, 16) : 0;
@@ -3815,7 +3815,9 @@ std::string NetLockstep::MakeCorrection(const std::string& digest, size_t tileCo
 			s_Log << std::format("Lockstep attack: sent {} at update {}.", s_Attack, s_SimUpdate) << std::endl;
 		}
 		AppendValue(objectsBlob, static_cast<uint32_t>(objects.size()));
-		s_Log << std::format("Lockstep live P1 tiles {} sent", indices.size()) << std::endl;
+		if (encodedTiles) {
+			*encodedTiles = indices.size();
+		}
 		return objectsBlob + objects + tiles;
 	}
 	return {};
@@ -3995,7 +3997,8 @@ bool NetLockstep::RecoverGroup() {
 			}
 			if (const auto wanted = MergeWanted(answers)) {
 				const uint64_t seed = s_LocalRandom();
-				auto objects = std::make_shared<const std::string>(MakeCorrection(digest, tileCount, *wanted, seed));
+				size_t encodedTiles = 0;
+				auto objects = std::make_shared<const std::string>(MakeCorrection(digest, tileCount, *wanted, seed, &encodedTiles));
 				if (!objects->empty()) {
 					verified = VerificationHash();
 					// Matching peers already have the copies. Repeat only the
@@ -4007,6 +4010,13 @@ bool NetLockstep::RecoverGroup() {
 					if (!transfer.Request(transfer.Divergent(), objects) ||
 					    !transfer.Request(transfer.Guests() & ~transfer.Divergent(), local) || !transfer.Collect(transfer.Guests(), answers, pump)) {
 						return false;
+					}
+					// Collect confirms delivery. Matching guests only received
+					// the seed and object selection for their local recreation.
+					for (int slot = 1; slot < 4; ++slot) {
+						if (transfer.Divergent() & (1 << slot)) {
+							s_Log << std::format("Lockstep live P1 tiles {} sent to P{}", encodedTiles, slot + 1) << std::endl;
+						}
 					}
 					matched = VerifyReplies(transfer, transfer.Guests(), answers, verified);
 				}
@@ -4145,6 +4155,7 @@ bool NetLockstep::RecoverGroup() {
 		}
 	}
 
+	s_Log << std::format("Lockstep live P{} {}", s_LocalPlayer + 1, rebuilt ? "rebuilt" : "verified") << std::endl;
 	s_Report.RepairBytes += transfer.Bytes();
 	++s_Report.Repairs;
 	if (rebuilt) {
@@ -4211,9 +4222,14 @@ bool NetLockstep::CorrectOtherMachine() {
 			return false;
 		}
 		if (s_WantedBlobID == s_LastBlobID) {
-			const auto correction = MakeCorrection(digest, tileCount, s_Wanted, s_LocalRandom());
+			size_t encodedTiles = 0;
+			const auto correction = MakeCorrection(digest, tileCount, s_Wanted, s_LocalRandom(), &encodedTiles);
 			if (!correction.empty()) {
-				if (!SendBlob(correction) || !waitForAnswer()) {
+				if (!SendBlob(correction)) {
+					return false;
+				}
+				s_Log << std::format("Lockstep live P1 tiles {} sent to P2", encodedTiles) << std::endl;
+				if (!waitForAnswer()) {
 					return false;
 				}
 				matching = s_VerdictBlobID == s_LastBlobID && s_Verdict;
@@ -4368,7 +4384,7 @@ bool NetLockstep::UseReceivedBlob() {
 	s_ReceivedBlob.clear();
 	s_VerdictBlobID = s_LastBlobID;
 	s_Verdict = matching;
-	s_Log << std::format("Lockstep live P{} tiles {} {}", s_LocalPlayer + 1, tileCount, matching ? "verified" : "failed") << std::endl;
+	s_Log << std::format("Lockstep live P{} tiles {} {}", s_LocalPlayer + 1, tileCount, !matching ? "failed" : s_Match ? "received" : "verified") << std::endl;
 	if (matching) {
 		if (!s_Match) {
 			++s_PatchCount;

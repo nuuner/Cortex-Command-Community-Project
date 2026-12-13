@@ -238,6 +238,16 @@ def check_recovery(options, logs, records, stopped):
             continue
         assert before(trace) == prefix, f"P{slot} diverged before fault"
         assert resumed.findall(log) == result, f"P{slot} resumed differently"
+        if options.live_terrain:
+            if slot > 1:
+                assert "Lockstep live P1 tiles " not in log, f"P{slot} claimed a host transfer"
+                if slot not in options.desync_slots:
+                    assert f"Lockstep live P{slot} tiles " not in log, f"P{slot} received unnecessary tiles"
+            else:
+                sent = re.findall(r"Lockstep live P1 tiles [1-9]\d* sent to P(\d)", log)
+                assert sorted(map(int, sent)) == sorted(options.desync_slots), sent
+            outcome = "rebuilt" if rebuild else "verified"
+            assert f"Lockstep live P{slot} {outcome}" in log, f"P{slot} missing final {outcome} outcome"
         for departed in (options.drop_during_rebuild, *options.fail_rebuild):
             if departed:
                 assert f"Lockstep removed: P{departed} at {boundary}." in log

@@ -261,3 +261,15 @@ assert not opted_out_uploads and legacy == previous_verdict
 from terrain_benchmark import passes
 assert passes(100, 104.9) and not passes(100, 105)
 print("terrain telemetry and threshold ok")
+
+# P2 matched the host and reconstructed locally. Only P3 received tiles,
+# and the final recovery can still require a rebuild after that transfer.
+mesh = (pieces(terrain(1) + "Lockstep live P1 tiles 1 sent to P3\nLockstep live P1 rebuilt\n", 1)
+        + pieces(terrain(2) + "Lockstep live P2 rebuilt\n", 2)
+        + pieces(terrain(3, 2) + "Lockstep live P3 tiles 1 received\nLockstep live P3 rebuilt\n", 3))
+report = t.report_desyncs(mesh)
+matching, divergent = report.split("P1 vs P3")
+assert "sent to P3" not in matching and "P2 rebuilt" in matching
+assert "P1 tiles 1 sent to P3" in divergent and "P3 tiles 1 received" in divergent
+assert "P1 rebuilt" in divergent and "P3 rebuilt" in divergent
+print("mesh terrain reporting ok")

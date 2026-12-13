@@ -145,7 +145,7 @@ TERRAIN = re.compile(r"terrain (launch|live) epoch (\d+) update (\d+) slice (-?\
 
 def terrain_outcomes(lines):
     for line in lines:
-        if re.fullmatch(r"Lockstep (?:launch|live) P[1-4] (?:tiles \d+ )?(?:verified|sent|failed|cancelled)", line):
+        if re.fullmatch(r"Lockstep (?:launch|live) P[1-4] (?:tiles \d+ )?(?:verified|sent(?: to P[2-4])?|received|rebuilt|failed|cancelled)", line):
             yield line
 
 
@@ -228,6 +228,9 @@ def host_diagnostics(lines, guest):
             include = int(tag[1]) == guest
         elif not line.startswith(("Lockstep: DESYNC!", "Lockstep checkpoint ", "Lockstep dump ", "Lockstep actor:")):
             include = True
+        if transfer := re.fullmatch(r"Lockstep live P1 tiles \d+ sent to P([2-4])", line):
+            if int(transfer[1]) != guest:
+                continue
         if note := re.search(r"DESYNC with P([2-4]) by update ", line):
             if int(note[1]) != guest:
                 continue
