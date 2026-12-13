@@ -282,6 +282,7 @@ namespace {
 	long long s_LostMessageCount = 0; //!< How many of those datagrams the artificial loss has thrown away.
 	std::mt19937_64 s_SendRandom{std::random_device{}()}; //!< Which datagrams the artificial loss throws away. Apart from s_LocalRandom, which is the main thread's, since the sender thread sends too. Guarded by s_SendMutex.
 	std::mutex s_SendMutex; //!< Keeps the pieces of a message together, and guards the numbers below, since the sender thread sends too.
+	size_t s_BenchmarkBytes = 0;
 	size_t s_LargestDatagramSent = 0; //!< The most bytes a datagram this machine sent had.
 	long long s_SplitMessageCount = 0; //!< How many messages went as more than one piece.
 	bool s_TooLongLogged = false; //!< Whether a message that was too long to send has been logged.
@@ -482,10 +483,23 @@ namespace {
 		return hasher.GetHash();
 	}
 
+	std::string DescribeTerrain(const TerrainSync::Descriptor& layers, long long tick, int slice) {
+		std::string sample = std::format("terrain {} epoch {} update {} slice {}", slice < 0 ? "launch" : "live", s_Epoch, tick, slice);
+		for (const auto& layer: layers) {
+			sample += std::format(" {}x{}/{:016x}", layer.width, layer.height, layer.hash);
+		}
+		auto* scene = g_SceneMan.GetScene();
+		std::string name = scene ? scene->GetPresetName() : "unknown";
+		if (name.find_first_of("/\\\r\n\t") != name.npos) {
+			name = "redacted";
+		}
+		return sample + " scene " + name;
+	}
+
 	/// Describes what a state hash was made from, and the rest of the state kept beside it, for the log.
 	/// @param parts What GetStateHash put there.
 	/// @return The description, as "objects …, random number …, master Lua random number …, Lua random numbers …, gold …, activity state …".
-	std::string DescribeStateHashParts(const StateHashParts& parts) {
+	std::string DescribeStateHashParts(const StateHashParts& parts, long long tick) {
 		auto bits = [](float value) { uint32_t result; std::memcpy(&result, &value, sizeof(result)); return result; };
 		std::string luaRandomNumbers;
 		for (uint32_t luaRandomNumber: parts.LuaRandomNumbers) {
@@ -495,7 +509,7 @@ namespace {
 		for (float teamGold: parts.Gold) {
 			gold += std::format("{}{} [{:08x}]", gold.empty() ? "" : " ", teamGold, bits(teamGold));
 		}
-		return std::format("objects {:016x}, random number {:08x}, master Lua random number {:08x}, Lua random numbers {}, gold {}, activity state {}", parts.Objects, parts.RandomNumber, parts.MasterLuaRandomNumber, luaRandomNumbers, gold, parts.ActivityState);
+		return std::format("objects {:016x}, random number {:08x}, master Lua random number {:08x}, Lua random numbers {}, gold {}, activity state {}, {}", parts.Objects, parts.RandomNumber, parts.MasterLuaRandomNumber, luaRandomNumbers, gold, parts.ActivityState, DescribeTerrain(parts.Terrain, tick, parts.TerrainSlice));
 	}
 
 
@@ -666,7 +680,7 @@ namespace {
 	}
 
 	/// Starts keeping the log for the evidence of a desync, after this game's header, how it was set up and its latest timing and input lines. Not when it is being kept already, the match's stats are off or c_MaxEvidenceCaptures desyncs were kept already.
-	void OpenEvidenceCapture() {
+	void OpenEvidenceCapture(bool launch = false) {
 		std::lock_guard<std::mutex> lock(s_EvidenceMutex);
 		if (!s_Report.Lookup || s_Evidence.IsOpen || s_Evidence.Count >= c_MaxEvidenceCaptures) {
 			return;
@@ -675,8 +689,11 @@ namespace {
 		s_Evidence.IsOpen = true;
 		s_Evidence.OpenedAt = Clock::now();
 		s_Evidence.HasDump = false;
-		s_Evidence.Text = s_EvidenceHeader + "\n" + s_EvidenceSetup;
+		s_Evidence.Text = s_EvidenceHeader + "\n" + (launch ? "" : s_EvidenceSetup);
 		s_Evidence.Text += std::format("Lockstep participants: {}\n", s_Participants);
+		if (launch) {
+			return;
+		}
 		for (const auto& [loggedAt, line]: s_Evidence.InputLines) {
 			s_Evidence.Text += line + "\n";
 		}
@@ -749,6 +766,29 @@ namespace {
 	LogBuffer s_DetailLogBuffer(std::getenv("CCCP_NET_LOG") != nullptr);
 	std::ostream s_Log(&s_LogBuffer); //!< Where what happens in a game is told: stderr, and the log file.
 	std::ostream s_DetailLog(&s_DetailLogBuffer); //!< Where the details of a game go, like its timings once a second: the log file, and stderr too with CCCP_NET_LOG.
+
+	// Keep the initial values until the whole roster is released, even if a
+	// later verification fails or a player leaves after applying a patch.
+	struct LaunchEvidence {
+		bool Pending = false;
+		bool Changed = false;
+		size_t Tiles = 0;
+		std::string Sample;
+	} s_LaunchEvidence;
+
+	void FinishLaunchEvidence(bool verified) {
+		auto& launch = s_LaunchEvidence;
+		if (!std::exchange(launch.Pending, false) || (verified && !launch.Changed)) {
+			return;
+		}
+		if (launch.Sample.empty()) {
+			launch.Sample = DescribeTerrain(TerrainSync::Measure(TerrainLayers()), 0, -1);
+		}
+		OpenEvidenceCapture(true);
+		s_Log << "Lockstep: " << launch.Sample << std::endl;
+		s_Log << std::format("Lockstep launch P{} tiles {} {}", NetLockstep::GetLocalPlayer() + 1, launch.Tiles, verified ? "verified" : "cancelled") << std::endl;
+		CloseEvidenceCapture();
+	}
 
 	// The first pixel is in the quiet top row of slice zero. Change it just
 	// after sampling so a purely visual difference must wait a whole sweep.
@@ -914,6 +954,7 @@ namespace {
 					continue;
 				}
 			}
+			s_BenchmarkBytes += piece.size();
 			if (send(s_Socket, piece.data(), piece.size(), 0) < 0 && NetSocket::WasRefused()) {
 				s_SendWasRefused = true;
 			}
@@ -1594,6 +1635,15 @@ bool NetLockstep::AlignLaunchTerrain() {
 	};
 	const auto initialState = state();
 	const auto initial = LaunchDigest(layers, initialState);
+	Descriptor beforeRepair{};
+	for (size_t i = 0; i < layers.size(); ++i) {
+		if (auto* bitmap = layers[i]) {
+			auto& layer = beforeRepair[i];
+			layer = {true, bitmap->w, bitmap->h, 0};
+			std::memcpy(&layer.hash, initial.data() + initial.size() - (layers.size() - i) * sizeof(layer.hash), sizeof(layer.hash));
+		}
+	}
+	s_LaunchEvidence.Sample = DescribeTerrain(beforeRepair, 0, -1);
 	auto start = Clock::now();
 	auto progress = start;
 	Clock::time_point draw{};
@@ -1689,6 +1739,7 @@ bool NetLockstep::AlignLaunchTerrain() {
 			}
 		}
 		if (different) {
+			s_LaunchEvidence.Changed = true;
 			const auto tiles = Tiles(layers);
 			for (int slot = 1; slot < 4; ++slot) {
 				if (!(different & (1 << slot))) {
@@ -1712,6 +1763,7 @@ bool NetLockstep::AlignLaunchTerrain() {
 						if (!exchange(slot, "P" + Encode(layers, wanted), answer)) {
 							return false;
 						}
+						s_LaunchEvidence.Tiles += wanted.size();
 						if (answer != "P") {
 							return fail("Launch terrain transfer failed.");
 						}
@@ -1764,9 +1816,11 @@ bool NetLockstep::AlignLaunchTerrain() {
 			const bool refresh = request.starts_with(scope + "F");
 			const bool verify = refresh || request.starts_with(scope + "V");
 			if (refresh) {
+				s_LaunchEvidence.Changed = true;
 				g_SceneMan.GetScene()->RefreshSyncedTerrain();
 			}
 			auto answer = guest.Answer(request, verify ? state() : initialState);
+			s_LaunchEvidence.Tiles = guest.Received();
 			if (answer.empty()) {
 				return fail("Different terrain layout, game settings, content or initial state, or launch verification failed.");
 			}
@@ -1837,7 +1891,7 @@ bool NetLockstep::AwaitLaunch() {
 		++s_Report.Desyncs;
 		s_Log << std::format("Lockstep mismatch: P{} epoch {} update {} local {:016x} peer {:016x}.", slot + 1, s_Epoch, tick, local, peer) << std::endl;
 		const auto& parts = s_StateHashParts.at(tick);
-		s_Log << std::format("Lockstep: DESYNC! The machines stopped matching by update {}. This one has {:016x} ({}), the other one has {:016x}.", tick, local, DescribeStateHashParts(parts), peer) << std::endl;
+		s_Log << std::format("Lockstep: DESYNC! The machines stopped matching by update {}. This one has {:016x} ({}), the other one has {:016x}.", tick, local, DescribeStateHashParts(parts, tick), peer) << std::endl;
 		DeterminismChecker::WriteHistory(s_DetailLog, tick - 1, std::format("Lockstep checkpoint at update {}: ", tick - 1));
 		s_DetailLog << std::format("Lockstep dump at update {}: {} actors.\n", tick, parts.Actors.size());
 		for (const auto& actor: parts.Actors) {
@@ -2203,6 +2257,8 @@ void NetLockstep::BeginSimUpdate() {
 	}
 
 	if (s_SimUpdate == 1 && !s_Epoch) {
+		s_LaunchEvidence = {};
+		s_LaunchEvidence.Pending = true;
 		const Scene* scene = g_SceneMan.GetScene();
 		const auto hash = scene ? NetLobby::SceneAgreement(*scene) : std::nullopt;
 		if (!hash) {
@@ -2215,9 +2271,11 @@ void NetLockstep::BeginSimUpdate() {
 		s_SentStart = false;
 		s_PairLaunchReply.clear();
 		if (!AwaitLaunch()) {
+			FinishLaunchEvidence(false);
 			s_AligningPair = false;
 			return;
 		}
+		FinishLaunchEvidence(true);
 		s_Log << "First input dispatch " << GetClockUS() << std::endl;
 	}
 	std::string extraLines = AdaptInputDelay();
@@ -2914,6 +2972,10 @@ void NetLockstep::Stop() {
 	s_Log << "Lockstep: ran " << s_SimUpdate << " updates, " << s_MatchedHashCount << " state hashes matched" << (s_Desynced && !s_PeerIsGone ? ", and then the machines DESYNCED." : ".") << std::endl;
 	s_Log << "Lockstep: the other machine's state was set to the host's " << s_PatchCount << " times, and the machines were rebuilt from the host's game " << s_Epoch << " times." << std::endl;
 	s_Joiner.Clear();
+	if (std::getenv("CCCP_NET_TEST_BENCHMARK")) {
+		std::lock_guard<std::mutex> lock(s_SendMutex);
+		s_Log << "Benchmark bytes " << s_BenchmarkBytes << std::endl;
+	}
 	s_Log << std::format("Lockstep: largest datagram sent {} bytes, {} messages split.", s_LargestDatagramSent, s_SplitMessageCount) << std::endl;
 	s_Log << std::format("Lockstep: {} updates waited for the other player's input, for {:.0f} ms in total.", s_StalledUpdateCount, s_StalledMS) << std::endl;
 	if (s_WaitCountingStart) {
@@ -3060,6 +3122,7 @@ std::string NetLockstep::GetOverlayText() {
 }
 
 void NetLockstep::EndGame(const std::string& reason, const char* end, bool restart) {
+	FinishLaunchEvidence(false);
 	// The correction of a desync ends with the game, and the reason can name the other player.
 	CloseEvidenceCapture();
 	s_Log << "Lockstep: the game ended at update " << s_SimUpdate << ": " << reason << std::endl;
@@ -3752,6 +3815,7 @@ std::string NetLockstep::MakeCorrection(const std::string& digest, size_t tileCo
 			s_Log << std::format("Lockstep attack: sent {} at update {}.", s_Attack, s_SimUpdate) << std::endl;
 		}
 		AppendValue(objectsBlob, static_cast<uint32_t>(objects.size()));
+		s_Log << std::format("Lockstep live P1 tiles {} sent", indices.size()) << std::endl;
 		return objectsBlob + objects + tiles;
 	}
 	return {};
@@ -4160,6 +4224,7 @@ bool NetLockstep::CorrectOtherMachine() {
 	}
 
 	if (matching) {
+		s_Log << "Lockstep live P1 verified" << std::endl;
 		++s_PatchCount;
 		++s_Report.Repairs;
 		s_CorrectionIsWanted = false;
@@ -4303,6 +4368,7 @@ bool NetLockstep::UseReceivedBlob() {
 	s_ReceivedBlob.clear();
 	s_VerdictBlobID = s_LastBlobID;
 	s_Verdict = matching;
+	s_Log << std::format("Lockstep live P{} tiles {} {}", s_LocalPlayer + 1, tileCount, matching ? "verified" : "failed") << std::endl;
 	if (matching) {
 		if (!s_Match) {
 			++s_PatchCount;
@@ -4527,7 +4593,7 @@ void NetLockstep::CompareStateHashes(long long simUpdate) {
 		++s_MatchedHashCount;
 	} else if (!s_Desynced && !s_CorrectionIsWanted) {
 		OpenEvidenceCapture();
-		s_Log << std::format("Lockstep: DESYNC! The machines stopped matching by update {}. This one has {:016x} ({}), the other one has {:016x}.", simUpdate, localHash->second, DescribeStateHashParts(s_StateHashParts[simUpdate]), remoteHash->second) << std::endl;
+		s_Log << std::format("Lockstep: DESYNC! The machines stopped matching by update {}. This one has {:016x} ({}), the other one has {:016x}.", simUpdate, localHash->second, DescribeStateHashParts(s_StateHashParts[simUpdate], simUpdate), remoteHash->second) << std::endl;
 		// The hash is taken as an update starts, so the state stopped matching during the update before. Its checkpoints tell at which step, and the Actors as they were at the hash tell which of them differed.
 		if (!DeterminismChecker::WriteHistory(s_DetailLog, simUpdate - 1, std::format("Lockstep checkpoint at update {}: ", simUpdate - 1))) {
 			s_DetailLog << std::format("Lockstep: the checkpoints of update {} are no longer kept.\n", simUpdate - 1);

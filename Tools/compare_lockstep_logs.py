@@ -139,6 +139,46 @@ def compare_actors(host_dump, joiner_dump):
     return [header] + lines
 
 
+TERRAIN = re.compile(r"terrain (launch|live) epoch (\d+) update (\d+) slice (-?\d+) "
+                     r"((?:\d+x\d+/[0-9a-f]{16} ){3})scene (.+)$")
+
+
+def terrain_outcomes(lines):
+    for line in lines:
+        if re.fullmatch(r"Lockstep (?:launch|live) P[1-4] (?:tiles \d+ )?(?:verified|sent|failed|cancelled)", line):
+            yield line
+
+
+def terrain_samples(lines):
+    samples = {}
+    for line in lines:
+        if line.startswith("Lockstep: terrain launch "):
+            text = line
+        elif desync := DESYNC.match(line):
+            text = desync[2]
+        else:
+            continue
+        if sample := TERRAIN.search(text):
+            phase, epoch, tick, section, layers, scene = sample.groups()
+            samples[phase, epoch, tick, section, scene] = layers.split()
+    return samples
+
+
+def compare_terrain(left, right):
+    a, b = terrain_samples(left), terrain_samples(right)
+    for key in sorted(a.keys() | b.keys()):
+        phase, epoch, tick, section, scene = key
+        label = f"  {phase} epoch {epoch} update {tick} slice {section}"
+        if not re.search(r"[/\\\t]", scene):
+            label += f" scene {scene}"
+        if key not in a or key not in b:
+            yield label + ": incomplete terrain evidence."
+            continue
+        states = [f"terrain {name} {'same' if x == y else 'DIFFERENT'}"
+                  for name, x, y in zip(("material", "foreground", "background"), a[key], b[key])]
+        yield label + ": " + ", ".join(states) + "."
+
+
 def compare_game(number, count, host_lines, joiner_lines):
     (host_samples, host_desyncs, host_loose), (joiner_samples, joiner_desyncs, _) = read_game(host_lines), read_game(joiner_lines)
     common = sorted(set(host_samples) & set(joiner_samples))
@@ -152,6 +192,9 @@ def compare_game(number, count, host_lines, joiner_lines):
         first = differing[0]
         report = [f"Game {number} of {count}: input differed at {len(differing)} of {len(common)} samples, first at update {first[1]}: host {describe(host_samples[first])}, joiner {describe(joiner_samples[first])}."]
 
+    report.extend(compare_terrain(host_lines, joiner_lines))
+    report.extend(terrain_outcomes(host_lines))
+    report.extend(terrain_outcomes(joiner_lines))
     for index in range(max(len(host_desyncs), len(joiner_desyncs))):
         if index >= len(host_desyncs) or index >= len(joiner_desyncs):
             only, desync = ("host", host_desyncs[index]) if index < len(host_desyncs) else ("joiner", joiner_desyncs[index])

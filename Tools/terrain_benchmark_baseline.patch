@@ -1,0 +1,31 @@
+--- a/Source/Main.cpp
++++ b/Source/Main.cpp
+@@ -92,0 +93 @@
++static std::chrono::steady_clock::time_point s_BenchmarkStart;
+@@ -832 +833,12 @@
+-			g_TimerMan.NoteSimUpdateWork(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - simUpdateStart).count() - NetLockstep::GetLastUpdateWaitSeconds() * 1000.0);
++			const double workMS = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - simUpdateStart).count() - NetLockstep::GetLastUpdateWaitSeconds() * 1000.0;
++			g_TimerMan.NoteSimUpdateWork(workMS);
++			static const bool benchmark = std::getenv("CCCP_NET_TEST_BENCHMARK") != nullptr;
++			if (benchmark && wasPlaying) {
++				static bool first = true;
++				if (first) {
++					std::cerr << "Benchmark startup " << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s_BenchmarkStart).count() << '\n';
++					first = false;
++				} else {
++					std::cerr << "Benchmark work " << workMS << '\n';
++				}
++			}
+@@ -901,0 +914 @@
++	s_BenchmarkStart = std::chrono::steady_clock::now();
+--- a/Source/System/NetLockstep.cpp
++++ b/Source/System/NetLockstep.cpp
+@@ -275,0 +276 @@
++	size_t s_BenchmarkBytes = 0;
+@@ -887,0 +889 @@
++			s_BenchmarkBytes += piece.size();
+@@ -2629,0 +2632,4 @@
++	if (std::getenv("CCCP_NET_TEST_BENCHMARK")) {
++		std::lock_guard<std::mutex> lock(s_SendMutex);
++		s_Log << "Benchmark bytes " << s_BenchmarkBytes << std::endl;
++	}

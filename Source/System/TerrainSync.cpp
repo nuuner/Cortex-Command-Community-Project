@@ -5,6 +5,7 @@
 #include "RebuildPacket.h"
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
 #include <iostream>
 #include <memory>
@@ -19,12 +20,32 @@ namespace RTE::TerrainSync {
 			if (auto* bitmap = layers[i]) {
 				const int64_t total = int64_t(bitmap->w) * bitmap->h;
 				const int64_t end = slice < 0 ? total : total * (slice + 1) / 60;
+				// Four independent XXH64 rounds keep large slices off the serial
+				// byte-at-a-time path. Read only whole stripes within each row,
+				// then feed its short tail and the ordered accumulators to FNV.
+				constexpr uint64_t prime1 = 11400714785074694791ULL;
+				constexpr uint64_t prime2 = 14029467366897019727ULL;
+				std::array<uint64_t, 4> lanes{prime1 + prime2, prime2, 0, 0 - prime1};
 				StateHasher hash;
 				for (int64_t pos = slice < 0 ? 0 : total * slice / 60; pos < end;) {
 					const int x = static_cast<int>(pos % bitmap->w);
 					const auto length = std::min<int64_t>(bitmap->w - x, end - pos);
-					hash.AddBytes(bitmap->line[pos / bitmap->w] + x, length);
+					const auto* pixels = bitmap->line[pos / bitmap->w] + x;
+					size_t remaining = length;
+					while (remaining >= sizeof(lanes)) {
+						for (auto& lane: lanes) {
+							uint64_t word;
+							std::memcpy(&word, pixels, sizeof(word));
+							lane = std::rotl(lane + word * prime2, 31) * prime1;
+							pixels += sizeof(word);
+						}
+						remaining -= sizeof(lanes);
+					}
+					hash.AddBytes(pixels, remaining);
 					pos += length;
+				}
+				for (auto lane: lanes) {
+					hash.Add(lane);
 				}
 				result[i] = {true, bitmap->w, bitmap->h, hash.GetHash()};
 			}
@@ -284,6 +305,15 @@ namespace RTE::TerrainSync {
 		};
 		auto source = makeLayers(1);
 		auto copy = makeLayers(2);
+		// Moving a repeated pattern one stripe must change the digest.
+		std::memset(copy[0]->line[0], 0x55, 32);
+		auto firstStripe = Measure(copy, 0);
+		std::memset(copy[0]->line[0], 0, 32);
+		std::memset(copy[0]->line[0] + 32, 0x55, 32);
+		if (Measure(copy, 0) == firstStripe) {
+			return false;
+		}
+		std::memset(copy[0]->line[0] + 32, 0, 32);
 		// A stale request, a different sender or a premature verify cannot
 		// open the barrier. A failed final check cannot become an ACK.
 		const auto scope = LaunchScope(42, 0, 2);
@@ -321,13 +351,17 @@ namespace RTE::TerrainSync {
 			for (int slice = 0; slice < 60; ++slice) {
 				auto part = Measure(source, slice);
 				changedSlices += part != Measure(copy, slice);
-				StateHasher reference;
+				// Exercise every position, including unaligned starts, repeated
+				// zero words, high bits and the one-byte tail of each full row.
 				for (int j = 65 * 67 * slice / 60; j < 65 * 67 * (slice + 1) / 60; ++j) {
-					reference.Add(source[i]->line[j / 65][j % 65]);
+					auto& pixel = source[i]->line[j / 65][j % 65];
+					pixel ^= 0x80;
+					const auto changed = Measure(source, slice);
+					pixel ^= 0x80;
+					if (part[i] == changed[i]) {
+						return false;
+					}
 					++visitedPixels;
-				}
-				if (part[i].hash != reference.GetHash()) {
-					return false;
 				}
 			}
 			auto tiles = Tiles(source);

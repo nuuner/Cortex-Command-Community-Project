@@ -36,7 +36,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from compare_lockstep_logs import read_game, split_games
+from compare_lockstep_logs import compare, read_game, split_games
 from determinism_test import write_random_input, write_test_settings
 from lockstep_delay_report import DELAY, LINK, TIMING, UPLOAD, delivery_lines, delivery_times, report_lines
 
@@ -325,6 +325,7 @@ def main():
     parser.add_argument("--trace-dir", type=Path, help="where to keep the inputs and traces, instead of a temporary directory")
     parser.add_argument("--timeout", type=int, default=600, help="how many seconds the group can take (default: %(default)s)")
     parser.add_argument("--attack", choices=ATTACKS, help="have the host attack the joiner through a correction, as a modified game could, and check that the attack leaves no file behind instead of comparing the traces")
+    parser.add_argument("--benchmark-baseline", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--terrain-case", metavar="PHASE:LAYER:SLOT", help="change one terrain pixel during launch or live play")
     options = parser.parse_args()
     explicit_roster = options.players is not None or options.teams is not None or bool(options.drop)
@@ -596,7 +597,12 @@ def main():
             # The game starts a log over once it is past 5 MB, and then all of it is this run's.
             last_game = log_bytes[log_starts[name] if len(log_bytes) >= log_starts[name] else 0:].decode(errors="replace")
             slot = names.index(name) + 1
-            if options.terrain_case or (not options.drop and not options.mesh_case):
+            if options.terrain_case:
+                assert "the match's stats are off." in last_game, "Terrain test enabled uploads"
+            if options.benchmark_baseline or os.getenv("CCCP_NET_TEST_BENCHMARK"):
+                assert "DESYNC" not in last_game and f"ran {options.updates} updates," in last_game
+                assert "copied " not in last_game and "Lockstep launch P" not in last_game
+            if options.terrain_case or (not options.drop and not options.mesh_case and not options.benchmark_baseline):
                 result = re.search(rf"Launch terrain P{slot}: ((?:[0-9a-f]{{16}} ){{3}})received (\d+) verified (\d+)", last_game)
                 first = re.search(r"First input dispatch (\d+)", last_game)
                 assert result and first and result.end() < first.start(), f"{name} missing verification before input"
@@ -696,6 +702,13 @@ def main():
             assert len(launch_hashes) == 1, "Launch terrain differs"
             assert max(verified) <= min(dispatched), "A player dispatched while another was verifying"
             print("Launch terrain verified before input on all players.")
+        if options.terrain_case and options.terrain_case.startswith("launch:"):
+            _, layer, _ = options.terrain_case.split(":")
+            for guest, game in enumerate(group_logs[1:], 2):
+                verdict = "\n".join(compare(group_logs[0], game, last=True, guest=guest))
+                status = "DIFFERENT" if terrain_slot in (1, guest) else "same"
+                assert f"terrain {layer} {status}" in verdict, verdict
+                assert f"Lockstep launch P{guest} tiles " in game
         if explicit_roster and not failed and not stopped:
             paths = delivery_times(group_logs)
             expected = {(origin, destination) for origin in range(1, options.players + 1)

@@ -17,7 +17,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from compare_lockstep_logs import compare
+from compare_lockstep_logs import compare, terrain_outcomes
 
 ENDPOINT = "https://s3.eu-central-003.backblazeb2.com"
 BUCKET = "cccp-mp-telemetry"
@@ -167,8 +167,10 @@ def report_desyncs(lines, out_dir=None):
         os.makedirs(out_dir, exist_ok=True)
     out = []
     for e in rebuild_desyncs(lines):
-        out.append("=== match %s desync %d" % (e["match"], e["n"]))
         ps = e["players"]
+        launch = any("Lockstep: terrain launch " in v["text"] or "Lockstep launch P" in v["text"] for v in ps.values())
+        kind = "launch" if launch else "desync"
+        out.append("=== match %s %s %d" % (e["match"], kind, e["n"]))
         for p, v in ps.items():
             if v["missing"]:
                 out.append("player %d: missing pieces %s" % (p, " ".join(map(str, v["missing"]))))
@@ -183,6 +185,11 @@ def report_desyncs(lines, out_dir=None):
         available = sorted(p for p, v in ps.items() if v["text"])
         for p in sorted(expected - set(available)):
             out.append("player %d's evidence is missing" % p)
+        has_terrain = launch or any("terrain live epoch " in v["text"] for v in ps.values())
+        if has_terrain and (expected - set(available) or any(v["missing"] for v in ps.values())):
+            out.append("incomplete terrain evidence")
+        if len(available) == 1:
+            out.extend(terrain_outcomes(ps[available[0]]["text"].splitlines()))
         if not available:
             continue
         base = available[0]

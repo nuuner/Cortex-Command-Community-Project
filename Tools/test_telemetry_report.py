@@ -222,3 +222,42 @@ note = "Lockstep: DESYNC with P1 by update 77. Local hash 1234, remote 4567.\n"
 guests = t.report_desyncs(pieces(matching + note, 2) + pieces(matching + note, 4))
 assert "P2 reported DESYNC" in guests and "P4 reported DESYNC" in guests, guests
 print("four-player telemetry ok")
+
+# Compare pre-repair samples only at the same epoch, phase, tick and slice.
+def terrain(player, change=-1, phase="live", tick=300, outcome="verified"):
+    layers = " ".join(f"65x67/{i + (i == change):016x}" for i in range(3))
+    sample = f"terrain {phase} epoch 0 update {tick} slice {0 if phase == 'live' else -1} {layers} scene Hills"
+    if phase == "launch":
+        return f"=== Lockstep: test\nLockstep: {sample}\nLockstep launch P{player} tiles 1 {outcome}\n"
+    return evidence(player).replace("random number 0000000a", "random number 0000000a, " + sample)
+
+
+for i, layer in enumerate(("material", "foreground", "background")):
+    verdict = t.report_desyncs(pieces(terrain(1), 1) + pieces(terrain(2, i), 2))
+    assert f"terrain {layer} DIFFERENT" in verdict and verdict.count("terrain foreground same") == (i != 1)
+assert "terrain background" in verdict and "slice 0" in verdict
+for lost in (pieces(terrain(2, 1), 2, drop=(2,)), pieces(terrain(2, 1, tick=360), 2), []):
+    partial = t.report_desyncs(pieces(terrain(1), 1) + lost)
+    assert "incomplete" in partial and "terrain foreground DIFFERENT" not in partial
+cancelled = t.report_desyncs(sum((pieces(terrain(p, p, "launch", 0, "cancelled"), p) for p in (1, 2)), []))
+private = terrain(1, 0, "launch", 0, "cancelled").replace("scene Hills", "scene Userdata/secret")
+redacted = t.report_desyncs(pieces(private, 1) + pieces(private.replace("P1", "P2"), 2))
+assert "Userdata/" not in redacted
+assert "launch" in cancelled and "Userdata/" not in cancelled
+assert "cancelled" in cancelled and "tiles 1" in cancelled and "desync 1" not in cancelled
+unchanged = t.report_desyncs(pieces(terrain(1), 1) + pieces(terrain(2), 2))
+assert all(f"terrain {layer} same" in unchanged for layer in ("material", "foreground", "background"))
+for other in ("epoch 1", "slice 1", "scene Quarry"):
+    sample = terrain(2, 2).replace({"epoch": "epoch 0", "slice": "slice 0", "scene": "scene Hills"}[other.split()[0]], other)
+    unmatched = t.report_desyncs(pieces(terrain(1), 1) + pieces(sample, 2))
+    assert "incomplete" in unmatched and "terrain background DIFFERENT" not in unmatched
+previous_verdict = rep
+legacy = t.report_desyncs(both)
+# Local diagnostics remain readable with stats off. Only actual evidence
+# datagrams should be reconstructed as uploads by the telemetry reader.
+local = "Lockstep: the match's stats are off.\n" + terrain(1) + terrain(2, 1)
+opted_out_uploads = list(t.rebuild_desyncs(local.splitlines()))
+assert not opted_out_uploads and legacy == previous_verdict
+from terrain_benchmark import passes
+assert passes(100, 104.9) and not passes(100, 105)
+print("terrain telemetry and threshold ok")

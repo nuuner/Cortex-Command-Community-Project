@@ -91,6 +91,7 @@ using namespace RTE;
 /// <summary>
 /// The number of simulation updates to quit after, as set by command-line argument. Negative means to keep going.
 /// </summary>
+static std::chrono::steady_clock::time_point s_BenchmarkStart;
 static long long s_SimUpdatesToQuitAfter = -1;
 
 /// <summary>
@@ -831,7 +832,18 @@ void RunGameLoop() {
 
 			g_PerformanceMan.StopPerformanceMeasurement(PerformanceMan::SimTotal);
 			g_UInputMan.EndFrame();
-			g_TimerMan.NoteSimUpdateWork(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - simUpdateStart).count() - NetLockstep::GetLastUpdateWaitSeconds() * 1000.0);
+			const double workMS = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - simUpdateStart).count() - NetLockstep::GetLastUpdateWaitSeconds() * 1000.0;
+			g_TimerMan.NoteSimUpdateWork(workMS);
+			static const bool benchmark = std::getenv("CCCP_NET_TEST_BENCHMARK") != nullptr;
+			if (benchmark && wasPlaying) {
+				static bool first = true;
+				if (first) {
+					std::cerr << "Benchmark startup " << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s_BenchmarkStart).count() << '\n';
+					first = false;
+				} else {
+					std::cerr << "Benchmark work " << workMS << '\n';
+				}
+			}
 
 			if (s_SimUpdatesToQuitAfter >= 0 && g_TimerMan.GetSimUpdateCount() >= s_SimUpdatesToQuitAfter) {
 				System::SetQuit();
@@ -901,6 +913,7 @@ static const bool RTESetExceptionHandlers = []() {
 /// Implementation of the main function.
 /// </summary>
 int main(int argc, char** argv) {
+	s_BenchmarkStart = std::chrono::steady_clock::now();
 #if defined(_MSC_VER) && defined(_M_X64)
 	// Windows' sine, cosine and the like take another way on processors with FMA3, which rounds differently. Two machines playing in lockstep have to get the same numbers.
 	_set_FMA3_enable(0);
