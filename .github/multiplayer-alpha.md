@@ -31,7 +31,11 @@ A test build of LAN and online multiplayer for the Cortex Command Community Proj
 - New tests cover the hosting shortcut, team limits, lobby chat, map dependencies, lost messages, invalid terrain data and recovery. The multiplayer test tools now use simulation version 24 for listings, relay checks and match reports. A new benchmark measures startup time, simulation work and network traffic. The extra terrain check can increase loading time.
 - [Full Alpha 24 to Alpha 25 code comparison](https://github.com/nuuner/Cortex-Command-Community-Project/compare/multiplayer-alpha-24...multiplayer-alpha-25)
 
-Some activities and mods can still desync. When reporting a problem, include the activity, scene and each player's log.
+### What we tested and known limits
+
+All 31 local multiplayer scenarios passed on Apple silicon, including Duel, shared teams in Brain vs Brain, Skirmish Defense, cooperative Wave Defense, packet loss, departures and recovery. Separate four-player tests covered LAN, public listings, private codes, relays and mixed connections using a local server.
+
+Some activities and mods can still desync. **Repeated recovery failures can cause a long pause.** In one test we forced two guests to fail verification while a third disconnected. The remaining players waited about two minutes through ten attempts before the match ended. If you encounter a problem, include the activity, scene and each player's log.
 
 ## Install
 
