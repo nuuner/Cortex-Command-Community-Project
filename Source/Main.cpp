@@ -424,6 +424,7 @@ static void RunUIScript() {
 		    (lobbyField == "participants" && participants == lobbyValue) ||
 		    (lobbyField == "returnprompt" && NetLockstep::IsActive() &&
 		     g_FrameMan.GetScreenText(NetLockstep::GetLocalPlayer()).find("return to the lobby") != std::string::npos) ||
+		    (lobbyField == "lobbychat" && NetLobby::ChatLines().size() == static_cast<size_t>(lobbyValue)) ||
 		    (lobbyField == "chat" && NetLockstep::GetChatLines().size() == static_cast<size_t>(lobbyValue)) ||
 		    (lobbyField == "active" && NetLockstep::IsActive() == lobbyValue) ||
 		    (lobbyField == "device" && NetLobby::GetOwnDevice() == lobbyValue) ||

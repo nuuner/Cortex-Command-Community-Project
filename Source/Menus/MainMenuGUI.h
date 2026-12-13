@@ -28,6 +28,7 @@ namespace RTE {
 			NoEvent,
 			MetaGameStarted,
 			ScenarioStarted,
+			HostScenario,
 			EnterCreditsScreen,
 			BackToMainFromCredits,
 			ActivityStarted,

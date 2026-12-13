@@ -30,8 +30,25 @@ LANGamesGUI::LANGamesGUI(AllegroScreen* guiScreen, GUIInputWrapper* guiInput) {
 	rootBox->Resize(rootBoxMaxWidth, g_WindowMan.GetResY());
 
 	m_GamesBox = dynamic_cast<GUICollectionBox*>(m_GUIControlManager->GetControl("CollectionBoxGames"));
-	m_GamesBox->CenterInParent(true, true);
-	m_GamesBox->SetPositionAbs(m_GamesBox->GetXPos(), (rootBox->GetHeight() < 540) ? m_GamesBox->GetYPos() - 15 : 140);
+	if (NetLobby::GetServerAddressText().empty()) {
+		m_GamesBox->Resize(566, 278);
+		auto* status = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelGamesStatus"));
+		status->SetPositionRel(12, 242);
+		status->Resize(542, 32);
+	}
+	m_GamesBox->CenterInParent(true, false);
+	m_GamesBox->SetPositionRel(m_GamesBox->GetRelXPos(), std::min(136, rootBox->GetHeight() - m_GamesBox->GetHeight() - 34));
+	auto button = [this](const char* name) { return dynamic_cast<GUIButton*>(m_GUIControlManager->GetControl(name)); };
+	m_HostButton = button("ButtonHostGame");
+	m_ControlsButton = button("ButtonControls");
+	m_AllButton = button("ButtonAll");
+	m_OnlineButton = button("ButtonOnline");
+	m_LANButton = button("ButtonLAN");
+	m_RefreshButton = button("ButtonRefresh");
+	m_SceneLabel = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelGamesHeader"));
+	m_GameInfo = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelGameInfo"));
+	m_Preview = dynamic_cast<GUICollectionBox*>(m_GUIControlManager->GetControl("CollectionBoxGamePreview"));
+	m_Preview->SetVisible(false);
 
 	// The lobby is the scenario menu's Activity configuration screen, so that the player who joins sees the game the way the host does. The rest of that menu stays hidden.
 	m_LobbyControlManager = std::make_unique<GUIControlManager>();
@@ -56,8 +73,8 @@ LANGamesGUI::LANGamesGUI(AllegroScreen* guiScreen, GUIInputWrapper* guiInput) {
 	m_GameCodeTextBox->SetMaxTextLength(8);
 	// Codes are for online games, so without a server there is nothing to type one for.
 	bool hasServer = !NetLobby::GetServerAddressText().empty();
+	m_OnlineButton->SetEnabled(hasServer);
 	if (hasServer) {
-		m_GamesListBox->Resize(m_GamesListBox->GetWidth(), 125);
 		auto* notice = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelOnlineNotice"));
 		notice->SetText(NetLobby::c_OnlineNotice);
 		notice->SetVisible(true);
@@ -66,6 +83,9 @@ LANGamesGUI::LANGamesGUI(AllegroScreen* guiScreen, GUIInputWrapper* guiInput) {
 	m_GameCodeTextBox->SetVisible(hasServer);
 	m_JoinByCodeButton->SetVisible(hasServer);
 	m_GamesStatusLabel = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelGamesStatus"));
+	m_GamesStatusLabel->SetFont(m_GUIControlManager->GetSkin()->GetFont("FontSmall.png"));
+	m_SceneLabel->SetHorizontalOverflowScroll(true);
+	m_SceneLabel->ActivateDeactivateOverflowScroll(true);
 }
 
 namespace {
@@ -75,31 +95,77 @@ namespace {
 	}
 } // namespace
 
+int LANGamesGUI::SelectedGameIndex() const {
+	const auto* item = m_GamesListBox->GetSelected();
+	return item ? item->m_ExtraIndex : -1;
+}
+
 void LANGamesGUI::UpdateGamesList() {
-	const std::vector<NetLobby::Game>& games = NetLobby::GetGames();
-	std::string listedGames;
-	for (const NetLobby::Game& game: games) {
-		listedGames += GetGameKey(game) + game.HostName + game.Activity + game.Scene + (game.Online ? "1" : "0") + std::format("{}/{} v{} full={}\n", game.Occupied, game.Capacity, game.Version, game.Full);
+	const auto& games = NetLobby::GetGames();
+	const bool connecting = NetLobby::IsJoined();
+	m_HostButton->SetEnabled(!connecting);
+	m_RefreshButton->SetEnabled(!connecting);
+	m_ControlsButton->SetText("Controls: " + NetLobby::GetOwnControlsName());
+	m_AllButton->SetText(m_Filter == Filter::All ? "> All Games" : "All Games");
+	m_OnlineButton->SetText(m_Filter == Filter::Online ? "> Online" : "Online");
+	m_LANButton->SetText(m_Filter == Filter::LAN ? "> LAN" : "LAN");
+	std::string listedGames = std::to_string(static_cast<int>(m_Filter));
+	for (const auto& game: games) {
+		listedGames += std::format("{}\t{}\t{}\t{}\t{}/{} v{} full={}\n", GetGameKey(game), game.HostName, game.Activity, game.Scene, game.Occupied, game.Capacity, game.Version, game.Full);
 	}
 	if (listedGames != m_ListedGames) {
 		m_ListedGames = listedGames;
-		int selectedIndex = m_GamesListBox->GetSelectedIndex();
 		m_GamesListBox->ClearList();
-		for (size_t i = 0; i < games.size(); ++i) {
-			m_GamesListBox->AddItem((games[i].Online ? "Online  " : "LAN     ") + games[i].HostName + "  -  " + games[i].Activity + " on " + games[i].Scene, games[i].Version != NetLobby::c_SimVersion ? "Different version" : std::format("{}/{}{}", games[i].Occupied, games[i].Capacity, games[i].Full ? " Full" : ""), nullptr, nullptr, static_cast<int>(i));
-			if (GetGameKey(games[i]) == m_SelectedGame) {
-				selectedIndex = static_cast<int>(i);
+		int row = 0;
+		int selected = 0;
+		auto* font = m_GUIControlManager->GetSkin()->GetFont("FontLarge.png");
+		for (int i = 0; i < static_cast<int>(games.size()); ++i) {
+			const auto& game = games[i];
+			if ((m_Filter == Filter::Online && !game.Online) || (m_Filter == Filter::LAN && game.Online)) {
+				continue;
 			}
+			const auto count = std::format("{}/{}{}", game.Occupied, game.Capacity, game.Full ? " Full" : "");
+			std::string line = (game.Online ? "Online   " : "LAN      ") + game.HostName + "  -  " + game.Activity;
+			if (font->CalculateWidth(line + count) > 308) {
+				while (!line.empty() && font->CalculateWidth(line + "..." + count) > 308) {
+					line.pop_back();
+				}
+				line += "...";
+			}
+			m_GamesListBox->AddItem(line, count, nullptr, nullptr, i);
+			if (GetGameKey(game) == m_SelectedGame) {
+				selected = row;
+			}
+			++row;
 		}
-		m_GamesListBox->SetSelectedIndex(games.empty() ? -1 : std::clamp(selectedIndex, 0, static_cast<int>(games.size()) - 1));
+		m_GamesListBox->SetSelectedIndex(row ? selected : -1);
 	}
 
-	int selectedIndex = m_GamesListBox->GetSelectedIndex();
-	m_JoinGameButton->SetEnabled(!NetLobby::IsJoined() && selectedIndex >= 0 && selectedIndex < static_cast<int>(games.size()) && !games[selectedIndex].Full);
-	m_JoinByCodeButton->SetEnabled(!NetLobby::IsJoined());
-
-	// The network's games come first, so there are none when the list is empty or starts with an online one.
-	bool noLANGames = games.empty() || games.front().Online;
+	const int index = SelectedGameIndex();
+	const auto* game = index >= 0 && index < static_cast<int>(games.size()) ? &games[index] : nullptr;
+	const bool compatible = game && game->Version == NetLobby::c_SimVersion;
+	m_JoinGameButton->SetEnabled(!connecting && compatible && !game->Full);
+	m_JoinByCodeButton->SetEnabled(!connecting);
+	const std::string scene = game ? game->Scene : "";
+	if (scene != m_PreviewScene) {
+		m_PreviewScene = scene;
+		const auto* preset = scene.empty() ? nullptr : dynamic_cast<const Scene*>(g_PresetMan.GetEntityPreset("Scene", scene));
+		ScenarioActivityConfigGUI::ShowScenePreview(m_Preview, preset);
+	}
+	m_SceneLabel->SetText(game ? scene : "Select a game");
+	if (game) {
+		const int openSlots = game->Capacity - game->Occupied;
+		std::string availability = std::format("{} open slot{}", openSlots, openSlots == 1 ? "" : "s");
+		if (!compatible) {
+			availability = "Different version";
+		} else if (game->Full) {
+			availability = "Game full";
+		}
+		m_GameInfo->SetText(game->Activity + "\n" + availability);
+	} else {
+		m_GameInfo->SetText("");
+	}
+	const bool noLANGames = m_Filter == Filter::Online || games.empty() || games.front().Online;
 	if (NetLobby::IsJoined()) {
 		m_GamesStatusLabel->SetText("Connecting to " + NetLobby::GetHostName() + "...");
 	} else if (m_AskingForName && !NetLobby::HasPlayerName()) {
@@ -108,14 +174,14 @@ void LANGamesGUI::UpdateGamesList() {
 		m_GamesStatusLabel->SetText(NetLobby::GetError());
 	} else if (!NetLockstep::GetLastGameEnding().empty()) {
 		m_GamesStatusLabel->SetText(NetLockstep::GetLastGameEnding());
-	} else if (!NetLobby::GetServerStatus().empty() && noLANGames) {
+	} else if (m_Filter != Filter::LAN && !NetLobby::GetServerStatus().empty() && noLANGames) {
 		m_GamesStatusLabel->SetText(NetLobby::GetServerStatus());
-	} else if (games.empty() && !NetLobby::GetServerAddressText().empty()) {
-		m_GamesStatusLabel->SetText("No online games. LAN games show up here too.");
-	} else if (games.empty()) {
+	} else if (!game && m_Filter != Filter::LAN && !NetLobby::GetServerAddressText().empty()) {
+		m_GamesStatusLabel->SetText("Looking for online games...");
+	} else if (!game) {
 		m_GamesStatusLabel->SetText("Looking for games...");
 	} else {
-		m_GamesStatusLabel->SetText("");
+		m_GamesStatusLabel->SetText("Host: " + game->HostName);
 	}
 }
 
@@ -177,10 +243,21 @@ LANGamesGUI::UpdateResult LANGamesGUI::Update() {
 			if (guiEvent.GetControl() == m_BackToMainButton) {
 				NetLobby::Leave();
 				return UpdateResult::BackToMain;
+			} else if (guiEvent.GetControl() == m_HostButton) {
+				NetLobby::Leave();
+				return UpdateResult::HostGame;
+			} else if (guiEvent.GetControl() == m_ControlsButton) {
+				NetLobby::CycleOwnControls();
+			} else if (guiEvent.GetControl() == m_RefreshButton && !NetLobby::IsJoined()) {
+				NetLobby::Leave();
+				NetLobby::StartBrowsing();
+				break;
+			} else if (guiEvent.GetControl() == m_AllButton || guiEvent.GetControl() == m_OnlineButton || guiEvent.GetControl() == m_LANButton) {
+				m_Filter = guiEvent.GetControl() == m_AllButton ? Filter::All : guiEvent.GetControl() == m_LANButton ? Filter::LAN : Filter::Online;
 			} else if (guiEvent.GetControl() == m_JoinGameButton || guiEvent.GetControl() == m_JoinByCodeButton) {
-				int selectedIndex = m_GamesListBox->GetSelectedIndex();
+				int selectedIndex = SelectedGameIndex();
 				bool byCode = guiEvent.GetControl() == m_JoinByCodeButton;
-				if (byCode || (selectedIndex >= 0 && selectedIndex < static_cast<int>(NetLobby::GetGames().size()))) {
+				if (byCode || (m_JoinGameButton->GetEnabled() && selectedIndex >= 0 && selectedIndex < static_cast<int>(NetLobby::GetGames().size()))) {
 					g_GUISound.ButtonPressSound()->Play();
 					// The game is copied, since joining it stops the browsing that the list of games belongs to.
 					NetLobby::Game game = byCode ? NetLobby::Game{} : NetLobby::GetGames()[selectedIndex];
@@ -210,7 +287,7 @@ LANGamesGUI::UpdateResult LANGamesGUI::Update() {
 		}
 	}
 	// The list is as the games are now, so this is when the selected one is known by its address or code.
-	if (int selectedIndex = m_GamesListBox->GetSelectedIndex(); selectedIndex >= 0 && selectedIndex < static_cast<int>(NetLobby::GetGames().size())) {
+	if (int selectedIndex = SelectedGameIndex(); selectedIndex >= 0 && selectedIndex < static_cast<int>(NetLobby::GetGames().size())) {
 		m_SelectedGame = GetGameKey(NetLobby::GetGames()[selectedIndex]);
 	}
 	return UpdateResult::NoEvent;

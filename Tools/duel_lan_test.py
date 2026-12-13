@@ -52,18 +52,18 @@ shot scene
 click 848 190
 wait 500
 @pick
-click 342 287
+click 310 237
 shot hosting
 touch HOST
 waitfile JOINED
 waitlan ready 2
-click 602 426
+click 680 76
 wait 700
 shot changed
 touch CHANGED
 waitfile READY
 waitlan ready 2
-click 483 426
+click 687 467
 waitlan tick 120
 shot game
 waitlan paused 0
@@ -97,7 +97,7 @@ touch Data/Base.rte/win-next
 touch RETURNED
 waitfile READY2
 waitlan ready 2
-click 483 426
+click 687 467
 waitlan tick 120
 shot rematch
 touch REMATCH
@@ -112,7 +112,7 @@ touch Data/Base.rte/win-done
 touch WON
 waitfile READY3
 waitlan ready 2
-click 483 426
+click 687 467
 waitlan tick 120
 key 41
 waitlan paused 1
@@ -156,26 +156,26 @@ wait 1800
 shot back
 @rejoin
 waitlan occupied 3
-click 280 426
+click 480 76
 waitlan device 0
 lanstate keyboard
-click 280 426
+click 480 76
 waitlan device 1
 lanstate restored
-click 377 287
+click 365 237
 wait 900
-click 483 426
+click 687 467
 shot sameteam
-click 377 312
+click 365 262
 wait 900
-click 483 426
+click 687 467
 wait 800
 lanstate ready_before_change
 touch JOINED
 waitfile CHANGED
 waitlan ready 0
 shot changed
-click 483 426
+click 687 467
 wait 500
 touch READY
 waitfile PAUSED
@@ -200,7 +200,7 @@ waitlan occupied 3
 waitlan ready 0
 shot returned
 touch Data/Base.rte/win-next
-click 483 426
+click 687 467
 wait 500
 touch READY2
 waitfile REMATCH
@@ -212,7 +212,7 @@ waitlan occupied 3
 waitlan ready 0
 shot won
 touch Data/Base.rte/win-done
-click 483 426
+click 687 467
 wait 500
 touch READY3
 waitfile LAST
@@ -298,8 +298,8 @@ JOINER_CHAT = (f"key 40\ntype pau\nshot chat_box\nkey 42\nkey 42\nkey 42\ntype {
 # How each mode hosts and joins through the screens: the host's Multiplayer list, and the joiner's name box, Join Game, or code box and Join by code.
 PICK = {None: "click 370 139\nclick 370 170", "list": "click 370 139\nclick 370 185", "code": "click 370 139\nclick 370 200"}
 NAME = "type Test {}\nkey 40"
-JOIN = "click 480 356"
-JOIN_CODE = "click 553 381\ntypefile ../CODE.flag\nclick 643 381"
+JOIN = "click 658 356"
+JOIN_CODE = "click 285 386\ntypefile ../CODE.flag\nclick 390 386"
 LAN_CHECK_FIELDS = ("hosting", "joined", "peer", "scene", "team1", "team2", "ready", "controls",
                     "active", "overlay", "ending", "fire", "online", "relayed", "code", "server", "chat", "picking", "hosting_text", "error",
                     "slot", "occupied", "names", "teams", "cpus", "revision", "ready_mask", "route", "phase",
@@ -308,13 +308,13 @@ LAN_CHECK_FIELDS = ("hosting", "joined", "peer", "scene", "team1", "team2", "rea
 # The host goes back to the planet with the joiner in its lobby, stays there for longer than the lobby's timeout, picks another Duel site,
 # and puts itself on its team again. The joiner looks while the host is picking and once it has picked, and puts itself on its team again.
 HOST_PICK = ("key 41\nwait 700\nshot picking\ntouch PICKING\nwait 20000\nclick 607 228\nwait 500\nclick 848 190\nwait 700\n"
-             "click 342 287\nwait 500\nshot repicked\ntouch REPICKED\n")
+             "click 310 237\nwait 500\nshot repicked\ntouch REPICKED\n")
 # The joiner's click on its team while the host picks is dropped: the joiner places itself again once the host has picked.
-JOINER_PICK = "waitfile PICKING\nwait 800\nlanstate host_picking\nclick 377 287\nwaitfile REPICKED\nwait 800\nlanstate after_pick\nclick 377 312\nwait 900\n"
+JOINER_PICK = "waitfile PICKING\nwait 800\nlanstate host_picking\nclick 365 237\nwaitfile REPICKED\nwait 800\nlanstate after_pick\nclick 365 262\nwait 900\n"
 
 # The host goes back to the planet with the joiner in its lobby, and ends the game from there; the joiner looks once the host has.
 # Disband Lobby; Escape to the main menu; or try Keepie Uppie (one player) before explicitly disbanding.
-DISBAND = {"mode": "click 370 139\nclick 370 156", "button": "click 64 508", "main": "key 41", "solo": "click 110 49\nclick 100 248\nshot blocked\nclick 64 508"}
+DISBAND = {"mode": "click 320 53\nclick 320 70", "button": "click 64 508", "main": "key 41", "solo": "click 110 49\nclick 100 248\nshot blocked\nclick 64 508"}
 HOST_DISBAND = "{}\nwait 400\nshot confirm_exit\n{}\nwait 700\nshot disbanded\ntouch DISBANDED\nquit"
 JOINER_DISBAND = "waitfile DISBANDED\nwait 1500\nlanstate host_gone\nquit"
 
@@ -322,16 +322,20 @@ JOINER_DISBAND = "waitfile DISBANDED\nwait 1500\nlanstate host_gone\nquit"
 def scripts(online, server_delay_ms=0, chat=False, change_setup=False, disband=None):
     """The host's and the joiner's script for a mode. Online, both type a name with a space in it, which is cleaned out."""
     host, joiner = plain_scripts(online, server_delay_ms)
+    if change_setup:
+        # Then the host changes the scene with the Scene button, as without this.
+        host = host.replace("waitfile JOINED\nwaitlan ready 2\n", "waitfile JOINED\nwaitlan ready 2\n" + HOST_PICK + "waitlan assigned 3\n", 1)
+        joiner = joiner.replace("touch JOINED\n", "touch JOINED\n" + JOINER_PICK, 1)
+        assert HOST_PICK in host and JOINER_PICK in joiner
     if chat:
+        # Exercise the lobby control channel separately from in-match chat. A message
+        # from either side must not change the setup revision or clear Ready.
+        host = host.replace("waitlan ready 2", "waitlan ready 2\nwaitlan lobbychat 1\nclick 290 443\ntype Welcome\nclick 548 443\nwaitlan lobbychat 2\nwaitlan ready 2\nshot lobbychat", 1)
+        joiner = joiner.replace("touch JOINED", "click 290 443\ntype Hello\nkey 40\ntouch JOINED\nwaitlan lobbychat 2\nshot lobbychat", 1)
         # The host chats in the running game, the joiner while the host has the game paused; the existing pause and resume follow.
         host = host.replace("shot game\nwaitlan paused 0", "shot game\n" + HOST_CHAT + "waitlan paused 0", 1)
         joiner = joiner.replace("shot paused\nkey 41", "shot paused\n" + JOINER_CHAT + "key 41", 1)
         assert HOST_CHAT in host and JOINER_CHAT in joiner
-    if change_setup:
-        # Then the host changes the scene with the Scene button, as without this.
-        host = host.replace("waitfile JOINED\nwaitlan ready 2\n", "waitfile JOINED\n" + HOST_PICK + "waitlan assigned 3\n", 1)
-        joiner = joiner.replace("touch JOINED\n", "touch JOINED\n" + JOINER_PICK, 1)
-        assert HOST_PICK in host and JOINER_PICK in joiner
     if disband:
         action = DISBAND[disband]
         start = "" if disband == "mode" else "key 41\nwait 700\nshot planet\n"
@@ -345,11 +349,11 @@ def plain_scripts(online, server_delay_ms):
     if not online:
         return HOST.replace("@pick", PICK[None]), JOINER.replace("@join", JOIN).replace("@rejoin", JOIN)
     host = HOST.replace("@pick", PICK["code" if online == "code" else "list"] + "\n" + NAME.format("host") + f"\nwait {1300 + 2 * server_delay_ms}")
-    join_name = "click 385 381\n" + NAME.format("join") + "\nwait 300"
+    join_name = "click 313 177\n" + NAME.format("join") + "\nwait 300"
     trip = f"\nwait {2 * server_delay_ms}"  # What the server takes to answer, on top of the waits the screens need.
     if online == "code":
         # The joiner types the host's code in lower case and with a space, as read from the host's screen.
-        return host, JOINER.replace("@join", join_name + "\nwaitfile CODE\n" + JOIN_CODE + trip).replace("@rejoin", "click 643 381" + trip)
+        return host, JOINER.replace("@join", join_name + "\nwaitfile CODE\n" + JOIN_CODE + trip).replace("@rejoin", "click 390 386" + trip)
     # The list comes from the server every 3 s, so the game that the joiner just left can show as full for that long.
     join = "waitopengame\n" + JOIN
     return host, JOINER.replace("@join", join_name + "\n" + join + trip).replace("@rejoin", join + trip)
@@ -774,7 +778,7 @@ def loading_leave_scripts():
     # and heartbeats. P2 confirms Leave before the first simulation update.
     host = HOST.split("shot hosting", 1)[0].replace("@pick", PICK[None]) + """touch HOST
 waitlan ready 2
-click 483 426
+click 687 467
 waitfile END"""
     guest = f"""wait 5500
 waitfile HOST
@@ -782,9 +786,9 @@ click 480 178
 waitopengame
 {JOIN}
 waitlan occupied 3
-click 377 312
+click 365 262
 waitlan assigned 3
-click 483 426
+click 687 467
 waitlan tick 1
 shot waiting
 key 41
@@ -987,7 +991,7 @@ waitopengame
 {JOIN}
 waitlan occupied 15
 shot back
-click 377 287
+click 365 237
 """
     else:
         steps += "waitlan paused 0\nshot continued\n"
@@ -1010,17 +1014,17 @@ touch COMPLETE{slot}
 waitfile COMPLETE4
 touch REJOIN
 waitfile MANUAL
-click 708 446
+click 365 188
 shot lobby_confirm
-click 708 446
+click 365 357
 waitlan occupied 13
 shot removed
 """
     steps += "waitlan assigned 15\n"
     if slot == 1:
-        steps += "waitlan ready 14\nclick 483 426\n"
+        steps += "waitlan ready 14\nclick 687 467\n"
     else:
-        steps += "click 483 426\n"
+        steps += "click 687 467\n"
     steps += "waitlan tick 120\nshot full\n"
     if slot == 1:
         steps += "key 41\nwaitlan paused 1\nkey 59\nshot kick_confirm\nkey 40\n"
@@ -1039,11 +1043,11 @@ shot manual_ready
 """
     if slot == 1:
         return steps + """waitlan ready 8
-click 483 426
+click 687 467
 waitlan tick 120
 waitfile HOSTLOSS
 quit"""
-    return steps + """click 483 426
+    return steps + """click 687 467
 waitlan tick 120
 shot last
 touch HOSTLOSS
@@ -1112,9 +1116,9 @@ click 100 263
 shot incompatible
 click 604 160
 click 848 190
-click 342 287
-click 481 337
-click 481 362
+click 310 237
+click 530 287
+click 530 312
 waitlan picking 0
 touch PLACEMENT
 """
@@ -1130,17 +1134,17 @@ shot joined
 touch JOIN{slot + 1}
 waitfile PLACEMENT
 waitlan picking 0
-click {342 + 35 * (slot - 1)} {287 if slot == 2 else 312}
+click {310 + 55 * (slot - 1)} {237 if slot == 2 else 262}
 """
     steps += f"waitlan assigned {occupied}\n"
     if slot > 1:
-        steps += "click 483 426\n"
+        steps += "click 687 467\n"
     steps += f"""waitlan ready {ready}
 shot roster
 touch SEEN{slot}
 """
     if slot == 1:
-        steps += "".join(f"waitfile SEEN{guest}\n" for guest in guests) + "click 602 426\n"
+        steps += "".join(f"waitfile SEEN{guest}\n" for guest in guests) + "click 680 76\n"
     steps += f"""waitlan ready 0
 shot changed
 touch CHANGED{slot}
@@ -1148,10 +1152,10 @@ touch CHANGED{slot}
     if slot == 1:
         steps += "".join(f"waitfile CHANGED{guest}\n" for guest in guests) + "touch AGAIN\n"
     else:
-        steps += "waitfile AGAIN\nclick 483 426\n"
+        steps += "waitfile AGAIN\nclick 687 467\n"
     steps += f"waitlan ready {ready}\n"
     if slot == 1:
-        steps += "click 483 426\n"
+        steps += "click 687 467\n"
     # The first load misses P1's deadline. Nobody may simulate or lose their slot.
     steps += f"""waitlan cancelled 1
 shot returned
@@ -1162,9 +1166,9 @@ touch CANCEL{slot}
 waitfile RETRY
 """
     if slot > 1:
-        steps += "click 483 426\n"
+        steps += "click 687 467\n"
     else:
-        steps += f"waitlan ready {ready}\nclick 483 426\n"
+        steps += f"waitlan ready {ready}\nclick 687 467\n"
     steps += f"""
 waitlan tick 120
 shot playing
@@ -1178,7 +1182,7 @@ touch PLAYING{slot}
     if controls:
         controls_steps = controls_script(slot)
         if online == "code":
-            controls_steps = controls_steps.replace("waitopengame\n" + JOIN, "click 643 381")
+            controls_steps = controls_steps.replace("waitopengame\n" + JOIN, "click 390 386")
         return steps + controls_steps
     if online == "mixed" and slot != 3:
         # The service disappears mid-match. Leave the host's waiting-screen
@@ -1190,7 +1194,7 @@ touch PLAYING{slot}
             steps += "key 41\nwaitlan paused 1\nshot after_timeout\nopenendprompt\nkey 40\n"
         steps += f"waitlan active 0\nwaitlan occupied 11\nshot completed\ntouch COMPLETE{slot}\n"
         if slot == 1:
-            steps += "waitfile REJOIN\nclick 708 446\nclick 708 446\nwaitlan occupied 9\n"
+            steps += "waitfile REJOIN\nclick 365 188\nclick 365 357\nwaitlan occupied 9\n"
         if slot == 2:
             steps += f"waitlan joined 0\nshot lobby_kicked\nwaitopengame\n{JOIN}\nwaitlan occupied 11\nshot back\ntouch MANUAL\n"
     return steps + "waitfile DONE\nquit"

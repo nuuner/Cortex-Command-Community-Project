@@ -176,7 +176,12 @@ bool MenuMan::UpdateMainMenu() const {
 		case MainMenuGUI::MainMenuUpdateResult::MetaGameStarted:
 			m_TitleScreen->SetTitleTransitionState(TitleScreen::TitleTransition::MainMenuToMetaGame);
 			break;
+		case MainMenuGUI::MainMenuUpdateResult::HostScenario:
+			m_ScenarioMenu->SetHostingRequested(true);
+			m_TitleScreen->SetTitleTransitionState(TitleScreen::TitleTransition::MainMenuToScenario);
+			break;
 		case MainMenuGUI::MainMenuUpdateResult::ScenarioStarted:
+			m_ScenarioMenu->SetHostingRequested(false);
 			m_TitleScreen->SetTitleTransitionState(TitleScreen::TitleTransition::MainMenuToScenario);
 			break;
 		case MainMenuGUI::MainMenuUpdateResult::EnterCreditsScreen:

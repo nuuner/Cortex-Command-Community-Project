@@ -42,6 +42,7 @@ namespace RTE {
 
 		/// Gets whether a game of an Activity can be hosted for another machine to join.
 		static bool CanBeHosted(const Activity& activity);
+		static void ShowScenePreview(GUICollectionBox* box, const Scene* scene);
 #pragma endregion
 
 #pragma region Concrete Methods
@@ -53,6 +54,11 @@ namespace RTE {
 
 		/// Draws the ScenarioActivityConfigGUI to the screen.
 		void Draw();
+
+		/// Starts hosting a game from this screen, once the player has a name if it is online.
+		/// @param reach Who can join it.
+		/// @return Whether that worked.
+		bool StartHostingGame(NetLobby::Reach reach);
 
 		/// Sets the screen up the way a game was hosted from it, and hosts it again, for the players to get back to after their game. The screen has to be enabled for the game's Activity and Scene.
 		/// @param setup How the game was set up.
@@ -99,6 +105,19 @@ namespace RTE {
 		Timer m_ReachTimer;
 		Timer m_LANPeerLeftTimer; //!< How long ago they left.
 		std::array<GUILabel*, 4> m_RosterLabels{};
+		std::array<GUILabel*, 4> m_StatusLabels{};
+		GUILabel* m_SessionLabel;
+		GUIButton* m_CopyButton;
+		Timer m_CopyTimer;
+		bool m_Copied = false;
+		GUIButton* m_SendButton;
+		GUILabel* m_ChatLabel;
+		GUITextBox* m_ChatInput;
+		GUICollectionBox* m_LobbyPreview;
+		const Scene* m_PreviewScene = nullptr;
+		void LayoutLobby(bool lobby, bool askingForName);
+		void UpdateLobbyDetails();
+		void DrawLobbyGrid();
 		std::array<int, 4> m_LANShownDevices{-1, -1, -1, -1};
 		NetLobby::Setup m_AppliedSetup; //!< The host's setup that the screen was last filled in with, when joined.
 		bool m_SetupApplied {}; //!< Whether it was filled in with one at all.
@@ -163,11 +182,6 @@ namespace RTE {
 		/// @param canStart Gets set to whether the game can be started.
 		/// @return What to show.
 		std::string GetLANGameStatus(bool& canStart);
-
-		/// Starts hosting a game from this screen, once the player has a name if it is online.
-		/// @param reach Who can join it.
-		/// @return Whether that worked.
-		bool StartHostingGame(NetLobby::Reach reach);
 
 		/// Sets the player columns up for the game that is hosted: each guest starts on no team.
 		void PlaceHostedPlayers();

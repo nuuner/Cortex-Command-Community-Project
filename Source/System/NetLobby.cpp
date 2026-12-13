@@ -176,6 +176,8 @@ namespace {
 
 	using Channel = NetLinks::Channel;
 	NetRoster s_Roster;
+	std::vector<std::string> s_LobbyChat;
+	std::array<Clock::time_point, 4> s_LastChat{};
 	std::optional<NetLinks> s_Links; // Owns s_GameSocket from admission through handoff.
 	int s_LocalPlayer = 0;
 	uint64_t s_JoinNonce = 0;
@@ -1020,6 +1022,8 @@ bool NetLobby::JoinByCode(const std::string& typedCode) {
 }
 
 void NetLobby::Leave() {
+	s_LobbyChat.clear();
+	s_LastChat = {};
 	if (s_Links) {
 		for (int slot = 0; slot < 4; ++slot) {
 			if (slot != s_LocalPlayer && (s_Roster.occupied & (1 << slot))) {
@@ -1079,6 +1083,53 @@ void NetLobby::SetReady(bool ready) {
 		s_Ready = ready;
 		s_ChangeSinceReady.clear();
 	}
+}
+
+namespace {
+	// Use the printable character set supported by GUITextBox. Never forward a
+	// guest-supplied identity, control characters, or an unbounded line.
+	bool ValidChat(std::string_view text) {
+		return text.size() <= 80 && text.find_first_not_of(' ') != std::string_view::npos &&
+		       std::all_of(text.begin(), text.end(), [](unsigned char ch) { return ch >= 32 && ch <= 126; });
+	}
+
+	void AppendChat(int slot, std::string_view text) {
+		const auto& name = s_Roster.GetPlayer(slot).name;
+		s_LobbyChat.push_back(std::format("P{} {}: {}", slot + 1, name, text));
+		if (s_LobbyChat.size() > 32) {
+			s_LobbyChat.erase(s_LobbyChat.begin());
+		}
+	}
+
+	bool RelayChat(int slot, std::string_view text) {
+		if (slot < 0 || slot >= 4 || !(s_Roster.occupied & (1 << slot)) || s_Roster.GetPlayer(slot).name.empty() || !ValidChat(text)) {
+			return false;
+		}
+		const auto now = Clock::now();
+		if (now - s_LastChat[slot] < std::chrono::milliseconds(300)) {
+			return false;
+		}
+		s_LastChat[slot] = now;
+		AppendChat(slot, text);
+		const auto line = std::format("chat {} {}", slot, text);
+		for (int guest = 1; guest < 4; ++guest) {
+			if (s_Roster.occupied & (1 << guest)) {
+				SendLobby(guest, line);
+			}
+		}
+		return true;
+	}
+} // namespace
+
+const std::vector<std::string>& NetLobby::ChatLines() {
+	return s_LobbyChat;
+}
+
+bool NetLobby::SendChat(const std::string& text) {
+	if (s_Starting || !ValidChat(text)) {
+		return false;
+	}
+	return IsHosting() ? RelayChat(0, text) : IsJoined() && SendLobby(0, "chat " + text);
 }
 
 void NetLobby::SendRequest(const std::string& request) {
@@ -1408,6 +1459,12 @@ void NetLobby::HandleRequest(int slot, const std::string& message) {
 	const auto& player = s_Roster.GetPlayer(slot);
 	const auto session = player.session;
 	const auto* activity = ActivityFor(s_Setup);
+	if (message.starts_with("chat ")) {
+		if (!s_Starting) {
+			RelayChat(slot, std::string_view(message).substr(5));
+		}
+		return;
+	}
 	if (message == "bye" || message == "leave") {
 		RemoveGuest(slot);
 	} else if (s_Starting) {
@@ -1447,7 +1504,13 @@ void NetLobby::HandleJoinerSide(const std::string& message) {
 	if (!IsJoined() || !s_Links) {
 		return;
 	}
-	if (message == "too long") {
+	if (message.starts_with("chat ") && message.size() >= 8 && message[6] == ' ') {
+		const int slot = message[5] - '0';
+		const auto text = std::string_view(message).substr(7);
+		if (slot >= 0 && slot < 4 && (s_Roster.occupied & (1 << slot)) && ValidChat(text)) {
+			AppendChat(slot, text);
+		}
+	} else if (message == "too long") {
 		LeaveBecause("The host's setup or mod list is too long to send.");
 	} else if (message == "removed") {
 		LeaveBecause("The host removed you from the lobby.");
@@ -1521,7 +1584,7 @@ void NetLobby::UpdateRoster() {
 		if (IsHosting()) {
 			HandleRequest(packet->slot, packet->payload);
 		} else {
-			if (!packet->payload.starts_with("pair ")) {
+			if (!packet->payload.starts_with("pair ") && !packet->payload.starts_with("chat ")) {
 				Fuzzing::SaveSeed("lobby-joiner", packet->payload);
 			}
 			HandleJoinerSide(packet->payload);

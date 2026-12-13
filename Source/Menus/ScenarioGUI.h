@@ -50,6 +50,8 @@ namespace RTE {
 		/// @param center The absolute screen coordinates of the planet's center.
 		/// @param radius The radius, in screen pixel units, of the planet.
 		void SetEnabled(const Vector& center, float radius);
+
+		void SetHostingRequested(bool host) { m_HostingRequested = host; }
 #pragma endregion
 
 #pragma region Concrete Methods
@@ -62,6 +64,7 @@ namespace RTE {
 #pragma endregion
 
 	private:
+		bool m_HostingRequested = false;
 		int m_RootBoxMaxWidth; //!< The maximum width the root CollectionBox that holds all this menu's GUI elements. This is to constrain this menu to the primary window's display (left-most) while in multi-display fullscreen, otherwise positioning can get stupid.
 
 		std::unique_ptr<GUIControlManager> m_GUIControlManager; //!< The GUIControlManager which owns all the GUIControls of the ScenarioGUI.
@@ -106,6 +109,7 @@ namespace RTE {
 		GUILabel* m_HostedGameLabel; //!< Says what game is hosted and who is in it.
 		GUICollectionBox* m_ActivityInfoBox;
 		GUIComboBox* m_ActivitySelectComboBox;
+		GUIComboBox* m_HostReach;
 		GUILabel* m_ActivityDescriptionLabel;
 		GUICollectionBox* m_SceneInfoBox;
 		GUIButton* m_SceneBoxCloseButton;

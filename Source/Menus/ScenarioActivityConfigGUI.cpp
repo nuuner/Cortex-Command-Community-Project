@@ -4,6 +4,7 @@
 #include "NetRules.h"
 #include "NetRoster.h"
 #include <bit>
+#include <SDL3/SDL_clipboard.h>
 #include <format>
 #include "PresetMan.h"
 #include "UInputMan.h"
@@ -74,6 +75,17 @@ ScenarioActivityConfigGUI::ScenarioActivityConfigGUI(GUIControlManager* parentCo
 			m_PlayerBoxes[player][team] = dynamic_cast<GUICollectionBox*>(m_GUIControlManager->GetControl("P" + std::to_string(player + 1) + "T" + std::to_string(team + 1) + "Box"));
 		}
 	}
+	m_CopyButton = dynamic_cast<GUIButton*>(m_GUIControlManager->GetControl("ButtonCopyCode"));
+	m_SendButton = dynamic_cast<GUIButton*>(m_GUIControlManager->GetControl("ButtonSendChat"));
+	m_ChatInput = dynamic_cast<GUITextBox*>(m_GUIControlManager->GetControl("TextBoxChat"));
+	m_ChatInput->SetMaxTextLength(80);
+	m_ChatLabel = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelLobbyChat"));
+	m_ChatLabel->SetFont(m_GUIControlManager->GetSkin()->GetFont("FontSmall.png"));
+	m_ChatLabel->SetHAlignment(GUIFont::Left);
+	m_ChatLabel->SetVAlignment(GUIFont::Top);
+	m_SessionLabel = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelLobbySession"));
+	m_SessionLabel->SetFont(m_GUIControlManager->GetSkin()->GetFont("FontSmall.png"));
+	m_LobbyPreview = dynamic_cast<GUICollectionBox*>(m_GUIControlManager->GetControl("CollectionBoxLobbyPreview"));
 	m_CPULockLabel = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelCPUTeamLock"));
 	for (int slot = 0; slot < 4; ++slot) {
 		if (slot) {
@@ -81,6 +93,11 @@ ScenarioActivityConfigGUI::ScenarioActivityConfigGUI(GUIControlManager* parentCo
 		}
 		m_RosterLabels[slot] = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelRoster" + std::to_string(slot + 1)));
 		m_RosterLabels[slot]->SetFont(m_GUIControlManager->GetSkin()->GetFont("FontSmall.png"));
+		m_RosterLabels[slot]->SetHAlignment(GUIFont::Centre);
+		m_RosterLabels[slot]->SetHorizontalOverflowScroll(true);
+		m_RosterLabels[slot]->ActivateDeactivateOverflowScroll(true);
+		m_StatusLabels[slot] = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelStatus" + std::to_string(slot + 1)));
+		m_StatusLabels[slot]->SetFont(m_GUIControlManager->GetSkin()->GetFont("FontSmall.png"));
 	}
 	m_StartErrorLabel = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelStartError"));
 	m_StartGameButton = dynamic_cast<GUIButton*>(m_GUIControlManager->GetControl("ButtonStartGame"));
@@ -121,6 +138,9 @@ bool ScenarioActivityConfigGUI::CanBeHosted(const Activity& activity) {
 
 void ScenarioActivityConfigGUI::SetEnabled(bool enable, const Activity* selectedActivity, const Scene* selectedScene, const std::vector<Scene*>& scenes) {
 	m_ConfirmReach = -2;
+	m_ConfirmKick = 0;
+	m_Copied = false;
+	m_ChatInput->SetText("");
 	m_LANLook = -1;
 	m_CompatibleScenes = scenes;
 	m_CanHost = enable && selectedActivity && CanBeHosted(*selectedActivity);
@@ -379,27 +399,17 @@ void ScenarioActivityConfigGUI::PlaceInColumn(int player, int row) {
 void ScenarioActivityConfigGUI::RefreshLANIcons() {
 	const auto& roster = NetLobby::GetRoster();
 	int open = NetLobby::GetCapacity() - std::popcount(roster.occupied);
-	auto* font = m_GUIControlManager->GetSkin()->GetFont("FontSmall.png");
 	for (int slot = 0; slot < 4; ++slot) {
 		auto* label = m_RosterLabels[slot];
 		const auto& player = roster.GetPlayer(slot);
 		if (!(roster.occupied & (1 << slot))) {
-			label->SetText(std::format("P{}   {}", slot + 1, open-- > 0 ? "Open" : "Unavailable"));
+			label->SetText(open-- > 0 ? "Open" : "Closed");
+			m_StatusLabels[slot]->SetText("");
 			continue;
 		}
-		const auto device = player.device == InputDevice::DEVICE_KEYB_ONLY ? "Keys" : player.device == InputDevice::DEVICE_MOUSE_KEYB ? "Mouse" : "Pad";
 		const auto team = roster.GetSetup().PlayerTeams[slot];
-		const auto status = !player.compatible ? "Not matched" : team < 0 ? "Choosing" : !slot ? "Host" : roster.ready & (1 << slot) ? "Ready" : "Waiting";
-		const auto prefix = std::format("P{}{}  ", slot + 1, slot == NetLobby::GetLocalPlayer() ? " (you)" : "");
-		const auto suffix = std::format("   {}   {}   {}", device, team < 0 ? "-" : "Team " + std::to_string(team + 1), status);
-		std::string name = player.name;
-		if (font->CalculateWidth(prefix + name + suffix) > label->GetWidth()) {
-			while (!name.empty() && font->CalculateWidth(prefix + name + "..." + suffix) > label->GetWidth()) {
-				name.pop_back();
-			}
-			name += "...";
-		}
-		label->SetText(prefix + name + suffix);
+		m_StatusLabels[slot]->SetText(!player.compatible ? "Mismatch" : team < 0 ? "Choosing" : !slot ? "Host" : roster.ready & (1 << slot) ? "Ready" : "Waiting");
+		label->SetText(player.name);
 	}
 	std::array<int, 4> devices;
 	for (int slot = 0; slot < 4; ++slot) {
@@ -510,28 +520,134 @@ void ScenarioActivityConfigGUI::RestoreHostedGame(const NetLobby::Setup& setup, 
 	}
 }
 
+void ScenarioActivityConfigGUI::LayoutLobby(bool lobby, bool askingForName) {
+	const bool joined = NetLobby::IsJoined();
+	const int width = lobby ? 616 : 530;
+	auto* root = dynamic_cast<GUICollectionBox*>(m_GUIControlManager->GetControl("ConfigRoot"));
+	auto* notice = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelOnlineNotice"));
+	notice->SetText(NetLobby::c_OnlineNotice);
+	notice->SetVisible(!joined && m_CanHost && !NetLobby::GetServerAddressText().empty());
+	notice->SetFont(m_GUIControlManager->GetSkin()->GetFont(lobby ? "FontSmall.png" : "FontLarge.png"));
+	const int content = askingForName ? 320 : 298;
+	const int height = lobby ? 470 : content + (notice->GetVisible() ? 32 : 0);
+	m_ActivityConfigBox->Resize(width, height);
+	m_ActivityConfigBox->SetPositionRel((root->GetWidth() - width) / 2, lobby ? (root->GetHeight() - height) / 2 : std::min((root->GetHeight() - 298) / 2, root->GetHeight() - height));
+	notice->SetPositionRel(lobby ? 53 : 10, lobby ? 445 : content);
+	notice->Resize(510, lobby ? 23 : 32);
+	m_StartErrorLabel->SetPositionRel(lobby ? 10 : 15, lobby ? 420 : askingForName ? 266 : 270);
+	m_StartErrorLabel->Resize(lobby ? 412 : 497, lobby || askingForName ? 25 : 20);
+	m_StartErrorLabel->SetFont(m_GUIControlManager->GetSkin()->GetFont(lobby ? "FontSmall.png" : "FontLarge.png"));
+	m_StartGameButton->Resize(lobby ? 170 : 105, lobby ? 24 : 20);
+	m_StartGameButton->SetPositionRel(lobby ? 431 : 214, lobby ? 421 : askingForName ? 293 : 270);
+	m_StartGameButton->SetText("Start Game");
+	m_CancelConfigButton->SetText(joined ? "Leave" : lobby ? "Back" : "Cancel");
+	m_TitleLabel->SetText(m_DefaultTitle);
+	const bool modes = !joined && m_CanHost;
+	m_TitleLabel->SetPositionRel(modes ? 250 : 0, 0);
+	m_TitleLabel->Resize(modes ? width - 318 : width - 70, 30);
+	m_MultiplayerComboBox->Move(m_ActivityConfigBox->GetXPos() + 75, m_ActivityConfigBox->GetYPos() + 10);
+	m_GUIControlManager->GetControl("CollectionBoxActivityAttribConfig")->GetPanel()->SetPositionRel(lobby ? 50 : 7, lobby ? 55 : 33);
+
+	// Keep the scenario controls and their bindings. The multiplayer grid adds
+	// room for names above each device and readiness below it.
+	auto* grid = m_PlayersAndTeamsConfigBox;
+	grid->Resize(lobby ? 596 : 515, lobby ? 207 : 161);
+	grid->SetPositionRel(lobby ? 10 : 7, lobby ? 125 : 103);
+	const int offset = lobby ? 15 : 0;
+	const int techX = lobby ? 366 : 285;
+	const int skillX = lobby ? 501 : 420;
+	m_GUIControlManager->GetControl("LabelTeamTech")->GetPanel()->SetPositionRel(techX, 5);
+	m_GUIControlManager->GetControl("TeamAISkill")->GetPanel()->SetPositionRel(skillX, 5);
+	for (int row = 0; row < TeamRows::TeamRowCount; ++row) {
+		const int y = offset + (row == TeamRows::DisabledTeam ? 25 : 50 + 25 * row);
+		m_TeamIconBoxes[row]->SetPositionRel(10, y + 7);
+		m_TeamNameLabels[row]->SetPositionRel(30, y + 1);
+		if (row != TeamRows::DisabledTeam) {
+			// Tech lists live on ConfigRoot so the dropdown can extend past the grid.
+			m_TeamTechComboBoxes[row]->Move(grid->GetXPos() + techX, grid->GetYPos() + y + 5);
+			m_TeamAISkillLabels[row]->SetPositionRel(skillX, y);
+			m_TeamAISkillSliders[row]->SetPositionRel(skillX, y + 9);
+		}
+		for (int slot = 0; slot < PlayerColumns::PlayerColumnCount; ++slot) {
+			const int x = lobby ? 113 + 55 * slot : 105 + 35 * slot;
+			m_PlayerBoxes[slot][row]->SetPositionRel(x, y);
+		}
+	}
+	m_CPULockLabel->Resize(lobby ? 210 : 135, 25);
+	if (m_LockedCPUTeam >= 0) {
+		m_CPULockLabel->SetPositionRel(105, 51 + offset + m_LockedCPUTeam * 25);
+	}
+	m_GUIControlManager->GetControl("CPULabel")->GetPanel()->SetPositionRel(lobby ? 333 : 245, 5);
+	for (int slot = 0; slot < 4; ++slot) {
+		auto* label = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelPlayer" + std::to_string(slot + 1)));
+		label->Resize(lobby ? 54 : 30, 20);
+		label->SetPositionRel(lobby ? 101 + slot * 55 : 105 + slot * 35, 3);
+		label->SetText(std::format("P{}{}", slot + 1, lobby && slot == NetLobby::GetLocalPlayer() ? " You" : ""));
+		m_RosterLabels[slot]->SetVisible(lobby);
+		m_StatusLabels[slot]->SetVisible(lobby);
+	}
+	m_LANControlsButton->SetPositionRel(239, 31);
+	m_LANSceneButton->SetPositionRel(413, 31);
+	m_SessionLabel->SetVisible(lobby);
+	m_ChatLabel->SetVisible(lobby);
+	m_ChatInput->SetVisible(lobby);
+	m_SendButton->SetVisible(lobby);
+	m_CopyButton->SetVisible(false);
+	m_LobbyPreview->SetVisible(false);
+	m_PreviewScene = nullptr;
+	if (!lobby) {
+		m_ChatInput->SetText("");
+	}
+}
+
+void ScenarioActivityConfigGUI::UpdateLobbyDetails() {
+	const auto& code = NetLobby::GetHostedCode();
+	m_CopyButton->SetVisible(!code.empty());
+	m_CopyButton->SetText(m_Copied && !m_CopyTimer.IsPastRealMS(1500) ? "Copied" : "Copy");
+	m_SessionLabel->SetText(std::format("{}   {}/{}{}", m_SelectedActivity->GetPresetName().substr(0, 24), std::popcount(NetLobby::GetRoster().occupied), NetLobby::GetCapacity(), code.empty() ? "" : "\nCode: " + code));
+	if (m_PreviewScene != m_SelectedScene) {
+		m_PreviewScene = m_SelectedScene;
+		ShowScenePreview(m_LobbyPreview, m_SelectedScene);
+	}
+	m_SendButton->SetEnabled(!NetLobby::IsStarting() && !m_ChatInput->GetText().empty());
+	m_ChatInput->SetEnabled(!NetLobby::IsStarting());
+	const auto& lines = NetLobby::ChatLines();
+	auto* font = m_GUIControlManager->GetSkin()->GetFont("FontSmall.png");
+	std::string chat;
+	for (auto it = lines.rbegin(); it != lines.rend(); ++it) {
+		std::string next = *it + (chat.empty() ? "" : "\n" + chat);
+		if (font->CalculateHeight(next, m_ChatLabel->GetWidth()) > m_ChatLabel->GetHeight() - 12) {
+			break;
+		}
+		chat = std::move(next);
+	}
+	m_ChatLabel->SetText("L O B B Y   C H A T\n" + chat);
+}
+
+void ScenarioActivityConfigGUI::ShowScenePreview(GUICollectionBox* box, const Scene* scene) {
+	auto* preview = scene ? scene->GetPreviewBitmap() : nullptr;
+	box->SetVisible(preview != nullptr);
+	if (preview) {
+		// Scene previews are palette images. Copy into the same depth as the UI
+		// rather than retaining a pointer to a reloadable scene preset.
+		auto* image = new AllegroBitmap();
+		image->Create(box->GetWidth(), box->GetHeight(), 32);
+		clear_to_color(image->GetBitmap(), ColorKeys::g_MaskColor);
+		draw_sprite(image->GetBitmap(), preview, 0, 0);
+		box->SetDrawImage(image);
+	}
+}
+
 void ScenarioActivityConfigGUI::UpdateLANLook() {
 	bool joined = NetLobby::IsJoined();
 	bool inLANGame = joined || NetLobby::IsHosting();
 	bool askingForName = IsAskingForName();
 	if (int look = joined ? 2 : (inLANGame ? 1 : (askingForName ? 3 : 0)); look != m_LANLook) {
 		m_LANLook = look;
-		// A LAN game always has something to say about how it is coming along, so that gets a row of its own above the button. So does asking for a name, which goes on the row below.
-		const int contentHeight = inLANGame ? 352 : askingForName ? 320 : 298;
-		auto* notice = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelOnlineNotice"));
-		notice->SetText(NetLobby::c_OnlineNotice);
-		notice->SetPositionRel(10, contentHeight);
-		notice->SetVisible(!joined && m_CanHost && !NetLobby::GetServerAddressText().empty());
-		const int height = contentHeight + (notice->GetVisible() ? notice->GetHeight() : 0);
-		m_ActivityConfigBox->Resize(m_ActivityConfigBox->GetWidth(), height);
-		const int available = dynamic_cast<GUICollectionBox*>(m_GUIControlManager->GetControl("ConfigRoot"))->GetHeight();
-		m_ActivityConfigBox->SetPositionRel(m_ActivityConfigBox->GetRelXPos(), std::min((available - 298) / 2, available - height));
-		m_StartErrorLabel->SetPositionRel(15, look != 0 ? 266 : 270);
-		m_StartErrorLabel->Resize(497, look != 0 ? 24 : 20);
-		m_StartGameButton->SetPositionRel(214, look != 0 ? 293 : 270);
-		m_StartGameButton->SetText("Start Game");
-		m_CancelConfigButton->SetText(joined ? "Leave" : "Cancel");
-		m_TitleLabel->SetText(m_DefaultTitle);
+		LayoutLobby(inLANGame, askingForName);
+	}
+	if (inLANGame) {
+		UpdateLobbyDetails();
 	}
 	// What the player who joined can't change shows as its value alone, since nothing about a control tells that it is locked.
 	m_ActivityDifficultySlider->SetVisible(!joined);
@@ -550,11 +666,6 @@ void ScenarioActivityConfigGUI::UpdateLANLook() {
 	m_MultiplayerComboBox->SetVisible(canHost);
 	m_PlayerNameLabel->SetVisible(askingForName);
 	m_PlayerNameTextBox->SetVisible(askingForName);
-	// The title makes way for the Multiplayer list, and takes two lines when it has to.
-	if (int titleX = canHost ? 250 : 0; m_TitleLabel->GetRelXPos() != titleX) {
-		m_TitleLabel->SetPositionRel(titleX, 0);
-		m_TitleLabel->Resize(canHost ? 212 : m_ActivityConfigBox->GetWidth(), m_TitleLabel->GetHeight());
-	}
 	m_LANSceneButton->SetVisible(NetLobby::IsHosting() && m_CompatibleScenes.size() > 1);
 	m_LANSceneButton->SetEnabled(!NetLobby::IsStarting());
 	if (m_LANSceneButton->GetVisible()) {
@@ -567,20 +678,13 @@ void ScenarioActivityConfigGUI::UpdateLANLook() {
 		m_ConfirmKick = 0;
 	}
 	const auto& roster = NetLobby::GetRoster();
-	for (int slot = 0; slot < 4; ++slot) {
-		auto* label = m_RosterLabels[slot];
-		label->SetVisible(inLANGame);
-		if (slot) {
-			auto* button = m_KickButtons[slot];
-			const auto& player = roster.GetPlayer(slot);
-			const bool show = NetLobby::IsHosting() && !player.name.empty() && roster.Allows(0, MatchAction::Kick, -1, slot);
-			button->SetVisible(show);
-			button->SetEnabled(show && !NetLobby::IsStarting());
-			button->SetText(m_ConfirmKick && player.session == m_ConfirmKick ? "Confirm" : std::format("Kick P{}", slot + 1));
-			if (label->GetWidth() != (show ? 194 : 255)) {
-				label->Resize(show ? 194 : 255, label->GetHeight());
-			}
-		}
+	for (int slot = 1; slot < 4; ++slot) {
+		auto* button = m_KickButtons[slot];
+		const auto& player = roster.GetPlayer(slot);
+		const bool show = NetLobby::IsHosting() && m_ConfirmKick && player.session == m_ConfirmKick && roster.Allows(0, MatchAction::Kick, -1, slot);
+		button->SetVisible(show);
+		button->SetEnabled(show && !NetLobby::IsStarting());
+		button->SetText("Confirm");
 	}
 	m_LANControlsButton->SetText("Controls: " + NetLobby::GetOwnControlsName());
 }
@@ -656,14 +760,13 @@ bool ScenarioActivityConfigGUI::UpdateAsHost(std::string& status, bool& canStart
 	}
 	// How the game before this one ended is what there is to say first, to the players who come back from it, then what there is to say about the lobby server.
 	const std::string& lastGameEnding = NetLobby::WasCancelled() ? NetLobby::GetError() : NetLockstep::GetLastGameEnding();
-	const std::string& code = NetLobby::GetHostedCode();
 	if (!lastGameEnding.empty() || !NetLobby::GetServerStatus().empty()) {
 		const auto& message = lastGameEnding.empty() ? NetLobby::GetServerStatus() : lastGameEnding;
-		m_TitleLabel->SetText(code.empty() ? message.substr(0, 60) : "Code: " + code + "   " + message.substr(0, 44));
+		m_TitleLabel->SetText(message.substr(0, 60));
 	} else if (NetLobby::IsOnline()) {
-		m_TitleLabel->SetText(std::string("ONLINE GAME") + (NetLobby::IsRelayed() ? " (relayed)" : "") + (code.empty() ? "" : "   Code: " + code));
+		m_TitleLabel->SetText(std::string("ONLINE GAME") + (NetLobby::IsRelayed() ? " (relayed)" : ""));
 	} else {
-		m_TitleLabel->SetText(std::format("LAN GAME   {}/{}   {}", std::popcount(roster.occupied), NetLobby::GetCapacity(), m_SelectedActivity->GetPresetName()));
+		m_TitleLabel->SetText("A C T I V I T Y   C O N F I G U R A T I O N");
 	}
 
 	if (NetLobby::GameIsToStart()) {
@@ -741,14 +844,14 @@ bool ScenarioActivityConfigGUI::UpdateAsJoiner(int mouseX, int mouseY) {
 	m_LANWasReady = NetLobby::IsReady();
 
 	const std::string& lastGameEnding = NetLobby::WasCancelled() ? NetLobby::GetError() : NetLockstep::GetLastGameEnding();
-	const auto& code = NetLobby::GetHostedCode();
 	const auto title = !lastGameEnding.empty() ? lastGameEnding : m_SelectedActivity->GetPresetName() + " on " + m_SelectedScene->GetPresetName();
-	m_TitleLabel->SetText((code.empty() ? "" : "Code: " + code + "   ") + title.substr(0, 60));
+	m_TitleLabel->SetText(title.substr(0, 60));
 	m_StartErrorLabel->SetText(status);
 	m_StartErrorLabel->SetVisible(true);
-	m_StartGameButton->SetVisible(canBeReady);
+	m_StartGameButton->SetVisible(true);
+	m_StartGameButton->SetEnabled(canBeReady);
 	m_StartGameButton->SetText(NetLobby::IsReady() ? "Cancel Ready" : "Ready");
-	if (canBeReady && !NetLobby::IsReady()) {
+	if (canBeReady && !NetLobby::IsReady() && !m_ChatInput->HasFocus()) {
 		m_GUIControlManager->GetManager()->SetFocus(m_StartGameButtonBlinkTimer.AlternateReal(500) ? m_StartGameButton : nullptr);
 	}
 	return HandleInputEvents();
@@ -862,9 +965,11 @@ bool ScenarioActivityConfigGUI::Update(int mouseX, int mouseY) {
 	}
 	m_StartErrorLabel->SetText(errorMessage);
 	m_StartErrorLabel->SetVisible(!errorMessage.empty());
-	m_StartGameButton->SetVisible(canStart);
+	m_StartGameButton->SetVisible(NetLobby::IsHosting() || canStart);
+	m_StartGameButton->SetEnabled(canStart);
+	m_StartGameButton->SetText(NetLobby::IsHosting() && !canStart ? "Waiting..." : "Start Game");
 
-	if (m_StartGameButton->GetVisible()) {
+	if (canStart && !m_ChatInput->HasFocus()) {
 		m_GUIControlManager->GetManager()->SetFocus(m_StartGameButtonBlinkTimer.AlternateReal(500) ? m_StartGameButton : nullptr);
 	}
 
@@ -1002,19 +1107,29 @@ void ScenarioActivityConfigGUI::HandleClickOnPlayerTeamSetupCell(int clickedPlay
 bool ScenarioActivityConfigGUI::HandleInputEvents() {
 	GUIEvent guiEvent;
 	while (m_GUIControlManager->GetEvent(&guiEvent)) {
+		if (guiEvent.GetControl() == m_SendButton || guiEvent.GetControl() == m_ChatInput) {
+			if ((guiEvent.GetType() == GUIEvent::Command && guiEvent.GetControl() == m_SendButton) ||
+			    (guiEvent.GetType() == GUIEvent::Notification && guiEvent.GetControl() == m_ChatInput && guiEvent.GetMsg() == GUITextBox::Enter)) {
+				if (NetLobby::SendChat(m_ChatInput->GetText())) {
+					m_ChatInput->SetText("");
+				}
+				m_GUIControlManager->GetManager()->SetFocus(m_ChatInput);
+			}
+			continue;
+		}
+		if (guiEvent.GetControl() == m_CopyButton && guiEvent.GetType() == GUIEvent::Command) {
+			m_Copied = SDL_SetClipboardText(NetLobby::GetHostedCode().c_str());
+			m_CopyTimer.Reset();
+			continue;
+		}
 		if (guiEvent.GetType() == GUIEvent::Command) {
 			m_ConfirmReach = -2;
 			for (int slot = 1; slot < 4; ++slot) {
-				if (guiEvent.GetControl() == m_KickButtons[slot] && NetLobby::IsHosting() && !NetLobby::IsStarting()) {
-					const auto session = NetLobby::GetRoster().GetPlayer(slot).session;
-					if (session && m_ConfirmKick == session && !m_KickTimer.IsPastRealMS(4000)) {
-						NetLobby::Kick(slot);
-						PlaceInColumn(slot, -1);
-						m_ConfirmKick = 0;
-					} else {
-						m_ConfirmKick = session;
-						m_KickTimer.Reset();
-					}
+				if (guiEvent.GetControl() == m_KickButtons[slot] && NetLobby::IsHosting() && !NetLobby::IsStarting() &&
+				    m_ConfirmKick && NetLobby::GetRoster().GetPlayer(slot).session == m_ConfirmKick && !m_KickTimer.IsPastRealMS(4000)) {
+					NetLobby::Kick(slot);
+					PlaceInColumn(slot, -1);
+					m_ConfirmKick = 0;
 				}
 			}
 			if (guiEvent.GetControl() == m_LANSceneButton && NetLobby::IsHosting() && !NetLobby::IsStarting() && !m_CompatibleScenes.empty()) {
@@ -1051,6 +1166,15 @@ bool ScenarioActivityConfigGUI::HandleInputEvents() {
 				return true;
 			}
 		} else if (guiEvent.GetType() == GUIEvent::Notification) {
+			if (NetLobby::IsHosting() && !NetLobby::IsStarting() && guiEvent.GetMsg() == GUILabel::Clicked) {
+				const auto& roster = NetLobby::GetRoster();
+				for (int slot = 1; slot < 4; ++slot) {
+					if (guiEvent.GetControl() == m_RosterLabels[slot] && roster.Allows(0, MatchAction::Kick, -1, slot)) {
+						m_ConfirmKick = roster.GetPlayer(slot).session;
+						m_KickTimer.Reset();
+					}
+				}
+			}
 			if (guiEvent.GetControl() == m_MultiplayerComboBox && guiEvent.GetMsg() == GUIComboBox::Closed) {
 				// Picking what is already hosted changes nothing.
 				const int pickedReach = GetPickedReach();
@@ -1124,10 +1248,57 @@ std::vector<int> ScenarioActivityConfigGUI::GetHumanPlayers() {
 	return humanPlayers;
 }
 
+void ScenarioActivityConfigGUI::DrawLobbyGrid() {
+	// Preserve the native 30x25 device artwork and hit targets. Give each
+	// occupied slot its team colour, including the host's CPU assignments.
+	auto* buffer = g_FrameMan.GetBackBuffer32();
+	const std::array teamColors{makecol(139, 51, 61), makecol(80, 107, 30), makecol(40, 84, 132), makecol(130, 102, 29), c_GUIColorBlue};
+	for (int slot = 0; slot < PlayerColumns::PlayerColumnCount; ++slot) {
+		for (int team = 0; team < TeamRows::TeamRowCount; ++team) {
+			auto* cell = m_PlayerBoxes[slot][team];
+			if (team != DisabledTeam && (!m_SelectedActivity->TeamActive(team) || (team == m_LockedCPUTeam && slot != PlayerCPU))) {
+				continue;
+			}
+			const int x = cell->GetXPos();
+			const int y = cell->GetYPos();
+			const bool occupied = cell->GetDrawType() == GUICollectionBox::Image;
+			const int color = occupied ? teamColors[team] : cell->GetDrawColor() == c_GUIColorLightBlue ? c_GUIColorLightBlue : c_GUIColorDarkBlue;
+			rectfill(buffer, x - 1, y + 1, x + 30, y + 24, color);
+			if (occupied) {
+				cell->Draw(m_GUIControlManager->GetScreen());
+			}
+		}
+		if (slot == PlayerCPU || m_StatusLabels[slot]->GetText().empty()) {
+			continue;
+		}
+		auto* status = m_StatusLabels[slot];
+		const int color = !slot ? makecol(55, 74, 113) : NetLobby::GetRoster().ready & (1 << slot) ? makecol(42, 91, 56) : makecol(105, 69, 45);
+		rectfill(buffer, status->GetXPos() + 3, status->GetYPos(), status->GetXPos() + 50, status->GetYPos() + 14, color);
+		status->Draw(m_GUIControlManager->GetScreen());
+	}
+	auto* screen = m_GUIControlManager->GetScreen()->GetBitmap();
+	auto* small = m_GUIControlManager->GetSkin()->GetFont("FontSmall.png");
+	const int local = NetLobby::GetLocalPlayer();
+	const auto* column = m_PlayerBoxes[local][DisabledTeam];
+	const int top = m_PlayersAndTeamsConfigBox->GetYPos();
+	const int left = m_PlayersAndTeamsConfigBox->GetXPos();
+	rect(g_FrameMan.GetBackBuffer32(), column->GetXPos() - 11, top + 2, column->GetXPos() + 40, top + 190, c_GUIColorYellow);
+	small->Draw(screen, left + 10, top + 177, "Status");
+	small->Draw(screen, left + 353, top + 176, "The first player on a team picks its tech.");
+	small->Draw(screen, left + 353, top + 190, NetLobby::IsHosting() ? "Click a guest name to remove them." : "Choose a team in your column.");
+	for (int team = 0; team < TeamRows::TeamRowCount; ++team) {
+		auto* cell = m_PlayerBoxes[local][team];
+		if (CanPlace(local, team) && cell->GetDrawType() == GUICollectionBox::Color &&
+		    (team == DisabledTeam || m_PlayerBoxes[PlayerCPU][team]->GetDrawType() != GUICollectionBox::Image)) {
+			small->DrawAligned(screen, cell->GetXPos() + 15, cell->GetYPos() + 12, team == DisabledTeam ? "Clear" : "Join", GUIFont::Centre, GUIFont::Middle);
+		}
+	}
+}
+
 void ScenarioActivityConfigGUI::Draw() {
 	m_GUIControlManager->Draw();
 
-	int rectPosY = 50;
+	int rectPosY = m_PlayerBoxes[0][0]->GetRelYPos();
 	// Apply a colored overlay on top of team rows that are locked or disabled by the Activity and are not modifiable.
 	for (int team = Activity::Teams::TeamOne; team < Activity::Teams::MaxTeamCount; ++team) {
 		if (!m_SelectedActivity->TeamActive(team) || m_LockedCPUTeam == team) {
@@ -1140,12 +1311,15 @@ void ScenarioActivityConfigGUI::Draw() {
 		rectPosY += 25;
 	}
 
-	int linePosY = 25;
+	int linePosY = m_PlayerBoxes[0][DisabledTeam]->GetRelYPos();
 	for (int i = 0; i < 6; ++i) {
 		hline(g_FrameMan.GetBackBuffer32(), m_PlayersAndTeamsConfigBox->GetXPos() + 2, m_PlayersAndTeamsConfigBox->GetYPos() + linePosY, m_PlayersAndTeamsConfigBox->GetXPos() + m_PlayersAndTeamsConfigBox->GetWidth() - 2, c_GUIColorLightBlue);
 		linePosY += 25;
 	}
 
+	if (m_LANLook == 1 || m_LANLook == 2) {
+		DrawLobbyGrid();
+	}
 	// The colored overlay is semi-transparent and is drawn on top of GUI elements, so we need to redraw the relevant elements again so they aren't affected.
 	for (int team = Activity::Teams::MaxTeamCount - 1; team >= Activity::Teams::TeamOne; --team) {
 		if (m_TeamTechComboBoxes.at(team)->GetVisible()) {

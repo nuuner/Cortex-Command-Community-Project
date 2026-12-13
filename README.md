@@ -139,11 +139,13 @@ If you want to change the buildtype afterwards, you can use `meson configure --b
 
 ### Online games
 
-Two-player games also work over the internet through a small lobby server, so Radmin or another VPN is not needed. LAN play works as before, without the server or an internet connection.
+Multiplayer supports LAN games and online games through a lobby server. LAN play works without a server or an internet connection.
 
-* To host, go to Scenario Battle and set Multiplayer to `Online` (listed for everyone) or `Online (code only)` (not listed, joined with the code). Once the server answers, the title shows a six-character code. Online games need a name: letters and digits only, 32 at most, set in the Name box.
+* To host, open **Multiplayer → Host Game**. Choose an activity, select **Host on LAN**, **Online (listed)** or **Online (code only)**, then pick a site on the planet. You can also host from Scenario Battle using the Multiplayer dropdown. For an online game, use **Copy** to share the six-character lobby code. Online names can contain up to 32 letters and digits.
 
-* To join, open Multiplayer in the main menu. The list shows `LAN` and `Online` games: select one and click Join Game. For a code-only game, type the code in the Code box and click Join by code. The code can be typed in lower case and with spaces. Both players need the same build, as the list only shows games of the same multiplayer version.
+* To join, open **Multiplayer**, filter by **LAN** or **Online**, select a game and click **Join Game**. For a private game, enter its code and click **Join by code**. Spaces and lowercase letters are accepted. Use the same game build as the host.
+
+* In the lobby, click the team you want under your player number. Guests click **Ready** once the setup looks right. If the host changes the setup, check it again and ready up. Lobby chat shows recent messages and accepts up to 80 printable ASCII characters per message.
 
 * The title says "(relayed)" when the two routers wouldn't let the games talk to each other directly, so the server passes everything on. This adds ping.
 

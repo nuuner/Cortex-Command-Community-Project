@@ -83,6 +83,13 @@ void ScenarioGUI::CreateActivityInfoBox() {
 	m_ActivityInfoBox->SetPositionRel(16, 16);
 	m_ActivitySelectComboBox = dynamic_cast<GUIComboBox*>(m_GUIControlManager->GetControl("ComboBoxActivitySelect"));
 	m_ActivitySelectComboBox->Move(m_ActivityInfoBox->GetXPos() + 8, m_ActivityInfoBox->GetYPos() + 25);
+	m_HostReach = dynamic_cast<GUIComboBox*>(m_GUIControlManager->GetControl("ComboBoxHostReach"));
+	m_HostReach->AddItem("Host on LAN");
+	if (!NetLobby::GetServerAddressText().empty()) {
+		m_HostReach->AddItem("Online (listed)");
+		m_HostReach->AddItem("Online (code only)");
+	}
+	m_HostReach->SetSelectedIndex(0);
 	m_ActivityDescriptionLabel = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelActivityDescription"));
 	m_ActivityDescriptionLabel->SetFont(m_GUIControlManager->GetSkin()->GetFont("FontSmall.png"));
 }
@@ -114,6 +121,9 @@ void ScenarioGUI::SetEnabled(const Vector& center, float radius) {
 		CalculateLinesToSitePoint();
 	}
 
+	m_HostReach->SetVisible(m_HostingRequested);
+	m_HostReach->Move(m_ActivityInfoBox->GetXPos() + 8, m_ActivityInfoBox->GetYPos() + 47);
+	m_ActivityDescriptionLabel->SetPositionRel(10, m_HostingRequested ? 72 : 50);
 	FetchActivitiesAndScenesLists();
 
 	// Only show the resume button if the current Activity is a GameActivity. Editor or Multiplayer Activities are resumed from the main menu, so the resume button shouldn't show for them.
@@ -129,7 +139,7 @@ void ScenarioGUI::SetDraggedBox(int mouseX, int mouseY) {
 	GUICollectionBox* hoveredBox = dynamic_cast<GUICollectionBox*>(m_GUIControlManager->GetControlUnderPoint(mouseX, mouseY, m_RootBox, 1));
 	const GUIControl* hoveredControl = m_GUIControlManager->GetControlUnderPoint(mouseX, mouseY, hoveredBox, 1);
 	bool nonDragControl = (dynamic_cast<const GUIButton*>(hoveredControl) || dynamic_cast<const GUIComboBox*>(hoveredControl));
-	if (hoveredBox && !nonDragControl && !m_DraggedBox && !m_ActivitySelectComboBox->IsDropped()) {
+	if (hoveredBox && !nonDragControl && !m_DraggedBox && !m_ActivitySelectComboBox->IsDropped() && !m_HostReach->IsDropped()) {
 		m_DraggedBox = hoveredBox;
 	}
 }
@@ -156,7 +166,7 @@ void ScenarioGUI::SetSelectedActivity(const Activity* newSelectedActivity) {
 	} else {
 		m_ActivityDescriptionLabel->SetText("No Activity selected.");
 	}
-	m_ActivityInfoBox->Resize(m_ActivityInfoBox->GetWidth(), m_ActivityDescriptionLabel->ResizeHeightToFit() + 60);
+	m_ActivityInfoBox->Resize(m_ActivityInfoBox->GetWidth(), m_ActivityDescriptionLabel->ResizeHeightToFit() + m_ActivityDescriptionLabel->GetRelYPos() + 10);
 }
 
 void ScenarioGUI::SetSelectedScene(Scene* newSelectedScene) {
@@ -197,6 +207,7 @@ void ScenarioGUI::DragBox(int mouseX, int mouseY) {
 		m_DraggedBox->SetPositionAbs(std::clamp(m_DraggedBox->GetXPos(), 0, m_RootBox->GetWidth() - m_DraggedBox->GetWidth()), std::clamp(m_DraggedBox->GetYPos(), 0, m_RootBox->GetHeight() - m_DraggedBox->GetHeight()));
 		if (m_DraggedBox == m_ActivityInfoBox) {
 			// The Activity ComboBox isn't a child of the Activity info box (dirty hack to allow the drop-down list to extend beyond the parent box bounds without clipping) so we need to move as well.
+			m_HostReach->Move(m_ActivityInfoBox->GetXPos() + 8, m_ActivityInfoBox->GetYPos() + 47);
 			m_ActivitySelectComboBox->Move(m_ActivityInfoBox->GetXPos() + 8, m_ActivityInfoBox->GetYPos() + 25);
 		} else if (m_DraggedBox == m_SceneInfoBox) {
 			// The default preview "bitmap" isn't actually a bitmap and isn't a child of the Scene info box so we need to move it as well.
@@ -207,7 +218,8 @@ void ScenarioGUI::DragBox(int mouseX, int mouseY) {
 }
 
 void ScenarioGUI::FetchActivitiesAndScenesLists() {
-	int prevSelectedActivityIndex = m_ActivitySelectComboBox->GetSelectedIndex();
+	int prevSelectedActivityIndex = -1;
+	int defaultActivityIndex = -1;
 	Scene* prevSelectedScene = m_SelectedScene;
 
 	m_ActivitySelectComboBox->ClearList();
@@ -235,6 +247,9 @@ void ScenarioGUI::FetchActivitiesAndScenesLists() {
 	int index = 0;
 	for (Entity* presetEntity: presetList) {
 		if (GameActivity* presetActivity = dynamic_cast<GameActivity*>(presetEntity); presetActivity && presetActivity->GetShowInMenus()) {
+			if (m_HostingRequested && !ScenarioActivityConfigGUI::CanBeHosted(*presetActivity)) {
+				continue;
+			}
 			std::pair<Activity*, std::vector<Scene*>> activityAndCompatibleScenes(presetActivity, std::vector<Scene*>());
 			for (Scene* filteredScene: filteredScenes) {
 				if (presetActivity->SceneIsCompatible(filteredScene)) {
@@ -245,12 +260,17 @@ void ScenarioGUI::FetchActivitiesAndScenesLists() {
 			// Add to the activity selection ComboBox and attach the activity pointer, not passing in ownership.
 			m_ActivitySelectComboBox->AddItem(presetActivity->GetPresetName(), "", nullptr, presetActivity);
 
-			if (prevSelectedActivityIndex < 0 && presetActivity->GetPresetName() == "Tutorial Mission") {
+			if (presetActivity == m_SelectedActivity) {
 				prevSelectedActivityIndex = index;
-				prevSelectedScene = nullptr;
+			} else if (defaultActivityIndex < 0 && (m_HostingRequested || presetActivity->GetPresetName() == "Tutorial Mission")) {
+				defaultActivityIndex = index;
 			}
 			index++;
 		}
+	}
+	if (prevSelectedActivityIndex < 0) {
+		prevSelectedActivityIndex = defaultActivityIndex;
+		prevSelectedScene = nullptr;
 	}
 	if (prevSelectedActivityIndex >= 0) {
 		m_ActivitySelectComboBox->SetSelectedIndex(prevSelectedActivityIndex);
@@ -258,6 +278,9 @@ void ScenarioGUI::FetchActivitiesAndScenesLists() {
 		if (prevSelectedScene) {
 			SetSelectedScene(prevSelectedScene);
 		}
+	} else {
+		SetSelectedActivity(nullptr);
+		SetSelectedScene(nullptr);
 	}
 }
 
@@ -476,6 +499,10 @@ ScenarioGUI::ScenarioMenuUpdateResult ScenarioGUI::Update() {
 		}
 		m_DisbandLobbyButton->SetText(m_ConfirmExit == ExitAction::Disband ? "Confirm" : "Disband Lobby");
 		m_DisbandLobbyButton->SetVisible(NetLobby::IsHosting());
+		m_HostReach->SetEnabled(!NetLobby::IsHosting());
+		if (m_HostingRequested && NetLobby::IsHosting() && m_HostReach->GetSelectedIndex() != static_cast<int>(NetLobby::GetHostedReach())) {
+			m_HostReach->SetSelectedIndex(static_cast<int>(NetLobby::GetHostedReach()));
+		}
 		m_HostedGameLabel->SetVisible(NetLobby::IsHosting());
 		if (m_ConfirmExit != ExitAction::None) {
 			const auto action = m_ConfirmExit == ExitAction::Main ? "Back or Esc again" : m_ConfirmExit == ExitAction::Resume ? "Resume again" : "Confirm";
@@ -515,7 +542,7 @@ ScenarioGUI::ScenarioMenuUpdateResult ScenarioGUI::Update() {
 
 void ScenarioGUI::UpdateHoveredSitePointLabel(int mouseX, int mouseY) {
 	bool foundAnyHover = false;
-	if (m_ActivityScenes && !m_DraggedBox && !m_ActivityInfoBox->PointInside(mouseX, mouseY) && !m_SceneInfoBox->PointInside(mouseX, mouseY)) {
+	if (m_ActivityScenes && !m_HostReach->IsDropped() && !m_ActivitySelectComboBox->IsDropped() && !m_DraggedBox && !m_ActivityInfoBox->PointInside(mouseX, mouseY) && !m_SceneInfoBox->PointInside(mouseX, mouseY)) {
 		Scene* candidateScene = nullptr;
 		float sqrShortestDistance = 10.0F * 10.0F;
 		for (Scene* activityScene: *m_ActivityScenes) {
@@ -571,6 +598,9 @@ void ScenarioGUI::HandleInputEvents(int mouseX, int mouseY) {
 				g_GUISound.ButtonPressSound()->Play();
 				if (NetLobby::CanSelect(dynamic_cast<const GameActivity*>(m_SelectedActivity))) {
 					m_ActivityConfigBox->SetEnabled(true, m_SelectedActivity, m_SelectedScene, *m_ActivityScenes);
+					if (m_HostingRequested && !NetLobby::IsHosting()) {
+						m_ActivityConfigBox->StartHostingGame(static_cast<NetLobby::Reach>(m_HostReach->GetSelectedIndex()));
+					}
 				}
 			}
 		} else if (guiEvent.GetType() == GUIEvent::Notification) {

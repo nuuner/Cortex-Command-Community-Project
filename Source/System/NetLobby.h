@@ -145,6 +145,10 @@ namespace RTE {
 		/// Asking again before the host heard of it replaces what was asked for.
 		static void SendRequest(const std::string& request);
 
+		/// Lobby-only chat, independent of match input and setup revisions.
+		static bool SendChat(const std::string& text);
+		static const std::vector<std::string>& ChatLines();
+
 		static const NetRoster& GetRoster();
 		static int GetLocalPlayer();
 		static uint64_t GetMatchID();

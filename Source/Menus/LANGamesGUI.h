@@ -24,6 +24,7 @@ namespace RTE {
 		enum class UpdateResult {
 			NoEvent,
 			BackToMain,
+			HostGame,
 			GameStarted
 		};
 
@@ -54,6 +55,20 @@ namespace RTE {
 		bool m_NameHadFocus {}; //!< Whether the name box had focus on the last update, for saving the name once it loses it.
 		bool m_AskingForName {}; //!< Whether the player tried to join an online game without a name.
 
+		enum class Filter { All, Online, LAN };
+		Filter m_Filter = Filter::All;
+		GUIButton* m_HostButton;
+		GUIButton* m_ControlsButton;
+		GUIButton* m_AllButton;
+		GUIButton* m_OnlineButton;
+		GUIButton* m_LANButton;
+		GUIButton* m_RefreshButton;
+		GUILabel* m_SceneLabel;
+		GUILabel* m_GameInfo;
+		GUICollectionBox* m_Preview;
+		std::string m_PreviewScene;
+
+		int SelectedGameIndex() const;
 		GUICollectionBox* m_GamesBox;
 		GUIListBox* m_GamesListBox;
 		GUIButton* m_JoinGameButton;
