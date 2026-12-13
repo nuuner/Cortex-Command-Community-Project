@@ -537,6 +537,11 @@ static bool CheckRoster() {
 	setup.ActivityPreset = "Base.rte/Duel";
 	expect("wrong preset", !roster.SetSetup(setup, brain) && roster.GetSetup() == previous);
 	expect("too small", !roster.SetSetup(setup, *duel) && roster.GetSetup() == previous && roster.CanStart(brain));
+	NetRoster duelRoster;
+	setup.PlayerTeams = {0, 1, -1, -1};
+	expect("duel teams", duelRoster.Join(22, 2) == 1 && duelRoster.SetSetup(setup, *duel));
+	const auto duelRevision = duelRoster.revision;
+	expect("full Duel team", !duelRoster.RequestTeam(22, 0, *duel) && duelRoster.revision == duelRevision && duelRoster.GetSetup().PlayerTeams[1] == 1);
 	expect("full", roster.Join(55, 4) == -1);
 	roster.Leave(1);
 	expect("reuse", roster.Join(55, 4) == 1 && roster.occupied == 15);

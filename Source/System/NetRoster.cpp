@@ -7,6 +7,7 @@
 #include "PresetMan.h"
 #include "SettingsMan.h"
 
+#include <algorithm>
 #include <bit>
 #include <utility>
 #include <sstream>
@@ -164,6 +165,11 @@ int NetRoster::TechOwner(int team) const {
 	return -1;
 }
 
+bool NetRoster::TeamFull(int team, const GameActivity& activity) const {
+	const int limit = activity.GetMaxNetworkPlayersPerTeam();
+	return limit > 0 && std::ranges::count(m_Setup.PlayerTeams, team) >= limit;
+}
+
 bool NetRoster::RequestTeam(uint64_t session, int team, const GameActivity& activity) {
 	const int slot = GuestSlot(session);
 	if (slot < 0 || !MatchesActivity(m_Setup, activity)) {
@@ -173,6 +179,9 @@ bool NetRoster::RequestTeam(uint64_t session, int team, const GameActivity& acti
 		return false;
 	}
 	if (m_Setup.PlayerTeams[slot] != team) {
+		if (team != Activity::NoTeam && TeamFull(team, activity)) {
+			return false;
+		}
 		m_Setup.PlayerTeams[slot] = team;
 		Changed();
 	}

@@ -100,6 +100,7 @@ namespace RTE {
 		std::array<GUIButton*, 4> m_KickButtons{};
 		uint64_t m_ConfirmKick = 0; //!< Guest session, so a replacement in the same slot cannot be kicked by mistake.
 		Timer m_KickTimer;
+		std::string m_HostError;
 		int m_ConfirmReach = -2; //!< -1 is Off, 0 to 2 are the hosting modes.
 		uint64_t m_ReachRevision = 0;
 		Timer m_ReachTimer;

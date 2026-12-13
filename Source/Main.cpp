@@ -503,6 +503,10 @@ static void RunUIScript() {
 		} else if (command == "openendprompt") {
 			openingEndPrompt = true;
 			return;
+		} else if (command == "testchatburst") {
+			const bool first = NetLobby::SendChat("Burst");
+			const bool second = NetLobby::SendChat("Too fast");
+			std::cerr << "Lobby burst: " << first << " " << second << std::endl;
 		} else if (command == "testguestrequests") {
 			NetLockstep::TestGuestRequests();
 		} else if (command == "waitopengame") {
@@ -592,7 +596,7 @@ static void RunUIScript() {
 			std::string overlay = NetLockstep::GetOverlayText();
 			std::replace(overlay.begin(), overlay.end(), '\n', ' ');
 			std::string chat;
-			for (const std::string& line: NetLockstep::GetChatLines()) {
+			for (const std::string& line: active ? NetLockstep::GetChatLines() : NetLobby::ChatLines()) {
 				chat += (chat.empty() ? "" : " | ") + line;
 			}
 			std::cerr << "LAN check\t" << label << '\t' << NetLobby::IsHosting() << '\t' << NetLobby::IsJoined() << '\t' << NetLobby::HasPeer()

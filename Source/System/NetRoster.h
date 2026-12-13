@@ -44,6 +44,8 @@ namespace RTE {
 		bool SetPlayer(int slot, const std::string& name, const std::string& scheme, bool compatible);
 		bool SetSetup(NetLobby::Setup setup, const GameActivity& activity);
 
+		bool TeamFull(int team, const GameActivity& activity) const;
+
 		/// Guest requests are scoped to the sending session.
 		bool RequestTeam(uint64_t session, int team, const GameActivity& activity);
 		bool RequestTech(uint64_t session, int team, const std::string& tech, const GameActivity& activity);

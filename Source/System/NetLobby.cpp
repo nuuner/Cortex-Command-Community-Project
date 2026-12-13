@@ -177,7 +177,9 @@ namespace {
 	using Channel = NetLinks::Channel;
 	NetRoster s_Roster;
 	std::vector<std::string> s_LobbyChat;
+	constexpr auto c_ChatInterval = std::chrono::milliseconds(300);
 	std::array<Clock::time_point, 4> s_LastChat{};
+	bool s_AwaitingChatEcho = false;
 	std::optional<NetLinks> s_Links; // Owns s_GameSocket from admission through handoff.
 	int s_LocalPlayer = 0;
 	uint64_t s_JoinNonce = 0;
@@ -465,6 +467,7 @@ namespace {
 	std::string s_ServerStatus;
 	int s_ListSocket = -1; //!< The socket that the server's list is asked for on, while browsing.
 	Clock::time_point s_LastListing; //!< When the list was last asked for.
+	bool s_HasOnlineListing = false;
 	int s_ListingPage = -1; //!< The page of the list that is waited for, or -1.
 	std::vector<NetLobby::Game> s_Listing; //!< The games on the pages of the list that came in so far.
 
@@ -813,6 +816,10 @@ bool NetLobby::Setup::HasPlayersOnTeams() const {
 	return activity && TeamError(*activity).empty();
 }
 
+bool NetLobby::HasOnlineListing() {
+	return s_HasOnlineListing;
+}
+
 void NetLobby::StartBrowsing() {
 	if (s_State != State::Idle) {
 		return;
@@ -1024,6 +1031,7 @@ bool NetLobby::JoinByCode(const std::string& typedCode) {
 void NetLobby::Leave() {
 	s_LobbyChat.clear();
 	s_LastChat = {};
+	s_AwaitingChatEcho = false;
 	if (s_Links) {
 		for (int slot = 0; slot < 4; ++slot) {
 			if (slot != s_LocalPlayer && (s_Roster.occupied & (1 << slot))) {
@@ -1055,6 +1063,7 @@ void NetLobby::Leave() {
 	s_ServerLookupFailed = false;
 	s_ServerStatus.clear();
 	s_ListingPage = -1;
+	s_HasOnlineListing = false;
 	s_HostedReach = Reach::LAN;
 	s_HostedCode.clear();
 	s_Introductions.clear();
@@ -1106,7 +1115,7 @@ namespace {
 			return false;
 		}
 		const auto now = Clock::now();
-		if (now - s_LastChat[slot] < std::chrono::milliseconds(300)) {
+		if (now - s_LastChat[slot] < c_ChatInterval) {
 			return false;
 		}
 		s_LastChat[slot] = now;
@@ -1125,11 +1134,29 @@ const std::vector<std::string>& NetLobby::ChatLines() {
 	return s_LobbyChat;
 }
 
-bool NetLobby::SendChat(const std::string& text) {
-	if (s_Starting || !ValidChat(text)) {
+bool NetLobby::CanSendChat(std::string_view text) {
+	if (s_Starting || (!IsHosting() && !IsJoined()) || !ValidChat(text)) {
 		return false;
 	}
-	return IsHosting() ? RelayChat(0, text) : IsJoined() && SendLobby(0, "chat " + text);
+	const auto elapsed = Clock::now() - s_LastChat[s_LocalPlayer];
+	// Wait for the host's echo before counting down, so jitter cannot
+	// bunch two sends together. Older hosts may never echo lobby chat.
+	return elapsed >= (s_AwaitingChatEcho ? c_Timeout : c_ChatInterval);
+}
+
+bool NetLobby::SendChat(const std::string& text) {
+	if (!CanSendChat(text)) {
+		return false;
+	}
+	if (IsHosting()) {
+		return RelayChat(0, text);
+	}
+	if (!SendLobby(0, "chat " + text)) {
+		return false;
+	}
+	s_LastChat[s_LocalPlayer] = Clock::now();
+	s_AwaitingChatEcho = true;
+	return true;
 }
 
 void NetLobby::SendRequest(const std::string& request) {
@@ -1448,6 +1475,7 @@ void NetLobby::RemoveGuest(int slot) {
 	s_Links->Unbind(slot);
 	Revoke(s_Guests[slot].nonce, s_Guests[slot].token);
 	s_Guests[slot] = {};
+	s_LastChat[slot] = {};
 	s_Roster.Leave(slot);
 	s_LastAnnouncement = {};
 	if (s_Starting) {
@@ -1508,6 +1536,10 @@ void NetLobby::HandleJoinerSide(const std::string& message) {
 		const int slot = message[5] - '0';
 		const auto text = std::string_view(message).substr(7);
 		if (slot >= 0 && slot < 4 && (s_Roster.occupied & (1 << slot)) && ValidChat(text)) {
+			if (slot == s_LocalPlayer) {
+				s_LastChat[slot] = Clock::now();
+				s_AwaitingChatEcho = false;
+			}
 			AppendChat(slot, text);
 		}
 	} else if (message == "too long") {
@@ -1694,6 +1726,7 @@ void NetLobby::HandleServerMessage(std::string_view datagram, const sockaddr_in&
 		}
 		// The whole list is in, and the online games that it doesn't have are gone.
 		s_ListingPage = -1;
+		s_HasOnlineListing = true;
 		auto firstOnline = std::find_if(s_Games.begin(), s_Games.end(), [](const Game& game) { return game.Online; });
 		s_GamesLastHeardFrom.resize(static_cast<size_t>(firstOnline - s_Games.begin()));
 		s_Games.erase(firstOnline, s_Games.end());

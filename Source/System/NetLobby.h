@@ -84,6 +84,7 @@ namespace RTE {
 
 		/// Starts listening for the games that are being hosted on the network, and asking the lobby server for its list if there is one. Does nothing if already listening.
 		static void StartBrowsing();
+		static bool HasOnlineListing();
 
 		/// Gets the games that are being hosted right now: the ones on the network, then the online ones.
 		static const std::vector<Game>& GetGames() { return s_Games; }
@@ -146,6 +147,7 @@ namespace RTE {
 		static void SendRequest(const std::string& request);
 
 		/// Lobby-only chat, independent of match input and setup revisions.
+		static bool CanSendChat(std::string_view text);
 		static bool SendChat(const std::string& text);
 		static const std::vector<std::string>& ChatLines();
 

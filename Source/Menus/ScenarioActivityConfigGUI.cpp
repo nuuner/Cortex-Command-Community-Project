@@ -140,7 +140,11 @@ void ScenarioActivityConfigGUI::SetEnabled(bool enable, const Activity* selected
 	m_ConfirmReach = -2;
 	m_ConfirmKick = 0;
 	m_Copied = false;
-	m_ChatInput->SetText("");
+	m_HostError.clear();
+	// A site change refreshes the guest's existing lobby in place.
+	if (!enable || !IsEnabled()) {
+		m_ChatInput->SetText("");
+	}
 	m_LANLook = -1;
 	m_CompatibleScenes = scenes;
 	m_CanHost = enable && selectedActivity && CanBeHosted(*selectedActivity);
@@ -368,6 +372,9 @@ std::string ScenarioActivityConfigGUI::GetLANGameStatus(bool& canStart) {
 }
 
 bool ScenarioActivityConfigGUI::CanPlace(int player, int row) const {
+	if ((NetLobby::IsHosting() || NetLobby::IsJoined()) && player != PlayerCPU && row != DisabledTeam && NetLobby::GetRoster().TeamFull(row, *m_SelectedActivity)) {
+		return false;
+	}
 	return (row == TeamRows::DisabledTeam || m_SelectedActivity->TeamActive(row)) && row != m_LockedCPUTeam && (m_LockedCPUTeam == Activity::Teams::NoTeam || player != PlayerColumns::PlayerCPU);
 }
 
@@ -486,6 +493,7 @@ bool ScenarioActivityConfigGUI::StartHostingGame(NetLobby::Reach reach) {
 	if (!m_CanHost) {
 		return false;
 	}
+	m_HostError.clear();
 	m_MultiplayerComboBox->SetSelectedIndex(static_cast<int>(reach) + 1);
 	// Online the game goes by the player's name, so it waits for them to set one.
 	if (reach != NetLobby::Reach::LAN && !NetLobby::HasPlayerName()) {
@@ -493,6 +501,7 @@ bool ScenarioActivityConfigGUI::StartHostingGame(NetLobby::Reach reach) {
 		return false;
 	}
 	if (!NetLobby::StartHosting(reach)) {
+		m_HostError = NetLobby::GetError() + " Select a mode to retry.";
 		m_MultiplayerComboBox->SetSelectedIndex(0);
 		return false;
 	}
@@ -609,7 +618,7 @@ void ScenarioActivityConfigGUI::UpdateLobbyDetails() {
 		m_PreviewScene = m_SelectedScene;
 		ShowScenePreview(m_LobbyPreview, m_SelectedScene);
 	}
-	m_SendButton->SetEnabled(!NetLobby::IsStarting() && !m_ChatInput->GetText().empty());
+	m_SendButton->SetEnabled(NetLobby::CanSendChat(m_ChatInput->GetText()));
 	m_ChatInput->SetEnabled(!NetLobby::IsStarting());
 	const auto& lines = NetLobby::ChatLines();
 	auto* font = m_GUIControlManager->GetSkin()->GetFont("FontSmall.png");
@@ -955,7 +964,10 @@ bool ScenarioActivityConfigGUI::Update(int mouseX, int mouseY) {
 	}
 
 	bool canStart = errorMessage.empty();
-	if (IsAskingForName()) {
+	if (!m_HostError.empty()) {
+		errorMessage = m_HostError;
+		canStart = false;
+	} else if (IsAskingForName()) {
 		errorMessage = "Set your name first, on the line below.";
 		canStart = false;
 	}
@@ -1177,6 +1189,7 @@ bool ScenarioActivityConfigGUI::HandleInputEvents() {
 			}
 			if (guiEvent.GetControl() == m_MultiplayerComboBox && guiEvent.GetMsg() == GUIComboBox::Closed) {
 				// Picking what is already hosted changes nothing.
+				m_HostError.clear();
 				const int pickedReach = GetPickedReach();
 				const int currentReach = NetLobby::IsHosting() ? static_cast<int>(NetLobby::GetHostedReach()) : -1;
 				const auto& roster = NetLobby::GetRoster();

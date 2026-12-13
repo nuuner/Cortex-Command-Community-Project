@@ -5,7 +5,8 @@ Run from the worktree with python3 Tools/duel_lan_test.py --exe build/CortexComm
 Pass --output PATH to keep isolated settings, console logs and screenshots.
 Pass --online list|code|relay|mixed to play through a local lobby server instead of the LAN.
 Pass --server-delay-ms 50 with --online to have the lobby server 50 ms further away each way, through a proxy.
-Pass --chat to have the players send chat lines in the first match, one while it runs with a key held and one while it is paused.
+Pass --host-menu to test the private hosting shortcut and return to local setup.
+Pass --chat to check lobby chat, then chat in the running and paused match.
 With --group --force-desync 300, P3 diverges. Add --stats to check local reports, or omit it to check the reporting opt-out.
 Pass --group to launch four people through the LAN menu, including a cancelled launch and retry. Add --chat to exercise session controls and rematches.
 Pass --change-setup to have the host go back to the planet with the joiner in its lobby, and pick another Duel site there before the first match.
@@ -330,8 +331,29 @@ def scripts(online, server_delay_ms=0, chat=False, change_setup=False, disband=N
     if chat:
         # Exercise the lobby control channel separately from in-match chat. A message
         # from either side must not change the setup revision or clear Ready.
-        host = host.replace("waitlan ready 2", "waitlan ready 2\nwaitlan lobbychat 1\nclick 290 443\ntype Welcome\nclick 548 443\nwaitlan lobbychat 2\nwaitlan ready 2\nshot lobbychat", 1)
-        joiner = joiner.replace("touch JOINED", "click 290 443\ntype Hello\nkey 40\ntouch JOINED\nwaitlan lobbychat 2\nshot lobbychat", 1)
+        host = host.replace("waitlan ready 2", """waitlan ready 2
+waitlan lobbychat 1
+click 290 443
+type Welcome
+click 548 443
+waitlan lobbychat 3
+waitlan ready 2
+shot lobbychat
+waitfile DRAFT""", 1)
+        joiner = joiner.replace("touch JOINED", """click 290 443
+type Hello
+key 40
+touch JOINED
+waitlan lobbychat 2
+wait 400
+testchatburst
+waitlan lobbychat 3
+shot lobbychat
+type Draft
+touch DRAFT""", 1)
+        # Send the guest's unsent draft after the host switches scenes.
+        joiner = joiner.replace("shot changed", "shot changed\nclick 548 443\nwaitlan lobbychat 4\nshot draft", 1)
+        host = host.replace("touch CHANGED", "touch CHANGED\nwaitlan lobbychat 4\nshot draft", 1)
         # The host chats in the running game, the joiner while the host has the game paused; the existing pause and resume follow.
         host = host.replace("shot game\nwaitlan paused 0", "shot game\n" + HOST_CHAT + "waitlan paused 0", 1)
         joiner = joiner.replace("shot paused\nkey 41", "shot paused\n" + JOINER_CHAT + "key 41", 1)
@@ -468,6 +490,12 @@ def verify(run, role, long_agreement=False, online=None, force_resync=None, chat
     address = re.search(r".*\b\d{1,3}(\.\d{1,3}){3}\b.*", re.sub(r".*Lockstep: the stats server is \S+, found in .*", "", sent_log + console))
     assert not address, (role, address[0])
     if chat:
+        transcript = "P2 Testjoin: Hello | P1 Testhost: Welcome | P2 Testjoin: Burst"
+        check("lobbychat", chat=transcript, ready_mask="2")
+        check("draft", chat=transcript + " | P2 Testjoin: Draft")
+        if role == "join":
+            assert "Lobby burst: 1 0" in log
+            assert checks["lobbychat"]["revision"] == checks["ready_before_change"]["revision"]
         # Both machines apply both lines, the cleaned one that the host typed and the one that went out in the paused game.
         assert f"Lockstep chat: opened, released {1 if role == 'host' else 0} keys." in sent_log, sent_log[-3500:]
         assert f"Lockstep chat: player 1: {CHAT_EXPECTED}\n" in sent_log, sent_log[-3500:]
@@ -510,7 +538,7 @@ def verify(run, role, long_agreement=False, online=None, force_resync=None, chat
         check("back", joined="0", active="0")
         check("keyboard", controls="Keyboard", fire="17")
         check("restored", controls="Mouse + Keys", fire="17")
-        check("sameteam", joined="1", ready="0", team1="0", team2="0")
+        check("sameteam", joined="1", ready="0", team1="0", team2="-1")
         check("ready_before_change", ready="1")
         check("changed", joined="1", peer="1", ready="0", team1="0", team2="1")
         assert change_setup or checks["joined"]["scene"] != checks["changed"]["scene"]
@@ -800,6 +828,50 @@ wait 2400
 shot disconnected
 quit"""
     return host, guest
+
+
+def check_host_menu(exe, output):
+    """Host a private game through Multiplayer, then return to local setup."""
+    run = output / "host"
+    run.mkdir()
+    stage(Path.cwd(), run, """wait 5700
+click 480 178
+wait 2300
+shot empty
+click 313 177
+type Rook
+key 40
+wait 300
+click 652 177
+wait 2400
+click 100 72
+shot visibility
+click 100 118
+click 604 160
+wait 500
+shot picked
+click 848 190
+wait 1800
+shot hosted
+click 320 53
+click 320 70
+wait 600
+shot local
+quit""")
+    server, address = start_lobby_server(output)
+    try:
+        env = dict(os.environ, CCCP_UI_SCRIPT=str(run / "steps"), CCCP_LOBBY_SERVER=address,
+                   CCCP_SETTINGSPATH=str(run / "Userdata/Settings.ini"))
+        with (run / "process.log").open("w") as log:
+            subprocess.run([exe, *MACOS_ARGS, "-net-no-stats"], cwd=run, env=env, stdout=log,
+                           stderr=subprocess.STDOUT, check=True, timeout=60)
+        hosted = check_roles(output, {"host": {"hosted": dict(hosting="1", online="1", activity="Base.rte/Skirmish Defense"),
+                                               "local": dict(hosting="0", online="0", code="")}})["host"]["hosted"]
+        assert len(hosted["code"]) == 6 and hosted["hosting_text"].startswith("Code: " + hosted["code"]), hosted
+        print("Host Game, private visibility and return to local setup passed")
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
 
 
 def test(exe, output, long_agreement=False, online=None, force_resync=None, server_delay_ms=0, chat=False, force_desync=None, fog=False, stats=None, change_setup=False, disband=None, leave_during_load=False):
@@ -1540,11 +1612,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, default=Path("build/CortexCommand"))
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--host-menu", action="store_true", help="test the Multiplayer host shortcut and return to local setup")
     parser.add_argument("--group", nargs="?", const=4, type=int, choices=(3, 4), help="three or four players, load timeout and retry")
     parser.add_argument("--long-agreement", action="store_true", help="pad the agreement text so lobby messages need splitting")
     parser.add_argument("--online", choices=("list", "code", "relay", "mixed"),
                         help="play through a local lobby server: join from its list, by code, or force the relay for all clients or only P3 (mixed)")
-    parser.add_argument("--chat", action="store_true", help="have both players send a chat line in the first match, one of them while the game is paused")
+    parser.add_argument("--chat", action="store_true", help="verify chat in the lobby and in the running and paused match")
     parser.add_argument("--force-resync", type=int, metavar="UPDATE",
                         help="have the host rebuild both games from its own at this sim update of the first match, as it does when the joiner can't be corrected with less")
     parser.add_argument("--force-desync", type=int, metavar="UPDATE",
@@ -1568,7 +1641,9 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as scratch:
         output = (args.output or Path(scratch)).resolve()
         output.mkdir(parents=True, exist_ok=True)
-        if args.group:
+        if args.host_menu:
+            check_host_menu(args.exe.resolve(), output)
+        elif args.group:
             check_group(args.exe.resolve(), output, args.group, args.chat, args.online, args.stats, args.force_desync)
             if not args.online:
                 test(args.exe.resolve(), output, leave_during_load=True)

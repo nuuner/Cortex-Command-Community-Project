@@ -89,9 +89,9 @@ LANGamesGUI::LANGamesGUI(AllegroScreen* guiScreen, GUIInputWrapper* guiInput) {
 }
 
 namespace {
-	/// Gets what tells a game apart from the others in the list: its address on the network, or its code online.
+	/// LAN announcements can reuse an address and port under a different host name.
 	std::string GetGameKey(const NetLobby::Game& game) {
-		return game.Online ? game.Code : game.Address + ":" + std::to_string(game.Port);
+		return game.Online ? game.Code : std::format("{}:{}:{}", game.Address, game.Port, game.HostName);
 	}
 } // namespace
 
@@ -117,7 +117,9 @@ void LANGamesGUI::UpdateGamesList() {
 		m_ListedGames = listedGames;
 		m_GamesListBox->ClearList();
 		int row = 0;
-		int selected = 0;
+		// Only auto-select on first discovery. A disappearing host must
+		// never redirect an in-progress Join click to another game.
+		int selected = m_SelectedGame.empty() ? 0 : -1;
 		auto* font = m_GUIControlManager->GetSkin()->GetFont("FontLarge.png");
 		for (int i = 0; i < static_cast<int>(games.size()); ++i) {
 			const auto& game = games[i];
@@ -176,8 +178,10 @@ void LANGamesGUI::UpdateGamesList() {
 		m_GamesStatusLabel->SetText(NetLockstep::GetLastGameEnding());
 	} else if (m_Filter != Filter::LAN && !NetLobby::GetServerStatus().empty() && noLANGames) {
 		m_GamesStatusLabel->SetText(NetLobby::GetServerStatus());
+	} else if (!game && !m_GamesListBox->GetItemList()->empty()) {
+		m_GamesStatusLabel->SetText("Select a game to join.");
 	} else if (!game && m_Filter != Filter::LAN && !NetLobby::GetServerAddressText().empty()) {
-		m_GamesStatusLabel->SetText("Looking for online games...");
+		m_GamesStatusLabel->SetText(NetLobby::HasOnlineListing() ? "No online games found. Host a game or join by code." : "Looking for online games...");
 	} else if (!game) {
 		m_GamesStatusLabel->SetText("Looking for games...");
 	} else {

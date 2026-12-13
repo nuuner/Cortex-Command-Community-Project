@@ -264,11 +264,17 @@ void GUITextPanel::OnKeyPress(int KeyCode, int Modifier) {
 
 	// ModKey-V (Paste)
 	if (KeyCode == 'v' && ModKey) {
+		std::string text;
+		GUIUtil::GetClipboardText(&text);
+		// Respect the same limits as typing in bounded fields. Keep bulk
+		// insertion for unrestricted fields, which may contain long text.
+		if (m_MaxTextLength > 0) {
+			OnTextInput(text);
+			return;
+		}
 		RemoveSelectionText();
-		std::string Text = "";
-		GUIUtil::GetClipboardText(&Text);
-		m_Text.insert(m_CursorIndex, Text);
-		m_CursorIndex += Text.size();
+		m_Text.insert(m_CursorIndex, text);
+		m_CursorIndex += text.size();
 		UpdateText(true, true);
 		SendSignal(Changed, 0);
 		return;
