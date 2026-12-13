@@ -994,6 +994,8 @@ static bool CheckMatchWaits() {
 	expect("received", links.LastHeard(1) > silentSince);
 	NetMatch match(std::move(links), 7, 0, 0);
 	match.Loaded(42);
+	match.ConfirmTerrain();
+	expect("premature confirmation ignored", !match.ReleasedForPlay());
 	const auto start = silentSince - 130s;
 	expect("live links can stall", match.WaitStatus(start, Clock::now(), 10s).stalled);
 	match.Pump();
@@ -1002,6 +1004,10 @@ static bool CheckMatchWaits() {
 	const auto quiet = match.WaitStatus(start, silentSince + 10s + 1ms, 10s);
 	expect("P2 cannot mask silent P3", quiet.silent && quiet.slot == 2 && !quiet.stalled);
 	expect("loading grace", !match.WaitStatus(start, silentSince + 11s, 120s).silent);
+
+	match.DropGuest(2, "gone");
+	match.ConfirmTerrain();
+	expect("departure cancels launch", !match.Error().empty() && !match.ReleasedForPlay());
 
 	// The input and control channels may overtake each other. Hold just the
 	// start release, then consume P1's first input without returning P2's.
@@ -1040,6 +1046,12 @@ static bool CheckMatchWaits() {
 			expect("different load cancels", !host.ReleasedForPlay() && !host.Error().empty() && !player.ReleasedForPlay());
 			continue;
 		}
+		expect("loaded waits for terrain", host.LaunchAgreementComplete() && player.LaunchAgreementComplete() && !host.ReleasedForPlay() && release.empty());
+		player.ConfirmTerrain();
+		host.Pump();
+		expect("lost terrain acknowledgment holds roster", !host.ReleasedForPlay());
+		host.ConfirmTerrain();
+		host.Pump();
 		expect("release before Submit", host.ReleasedForPlay() && !release.empty() && !player.ReleasedForPlay());
 		host.Submit(1, {"host"}, 1, 77, false);
 		host.Pump();
@@ -1174,6 +1186,9 @@ static bool CheckGroupLaunch() {
 			for (auto& match: matches) {
 				if (match) {
 					match->Pump();
+					if (match->LaunchAgreementComplete()) {
+						match->ConfirmTerrain();
+					}
 					if (test == Launch::CancelLate && !crossed && matches[0]->ReleasedForPlay()) {
 						crossed = matches[1]->RequestLoadCancellation();
 					}
@@ -2298,6 +2313,8 @@ static bool CheckLinks() {
 	for (int i = 0; i < 10 && !p3.ReleasedForPlay(); ++i) {
 		p1.Pump();
 		p3.Pump();
+		p3.ConfirmTerrain();
+		p1.ConfirmTerrain();
 	}
 	for (auto* match: {&p1, &p3}) {
 		match->Submit(1, {}, 1, 23, false);
@@ -2511,7 +2528,7 @@ bool SecurityCheck::CheckLobbyServerMessages() {
 	using Kind = Reply::Kind;
 	const std::string token = "0123456789abcdef";
 	const std::string key = "fedcba9876543210";
-	expect("online admission: simulation 23", NetLobby::c_SimVersion == 23);
+	expect("online admission: simulation 24", NetLobby::c_SimVersion == 24);
 	expect("online admission: rejects old service", Parse("CCO2 mismatch\nK7M2QX").What == Kind::None);
 	const std::string pair = "CCO3 pair\nf123456789abcdef\n42\n00000000000000ab\n3\n" + token + "\n" + key + "\n8.8.4.4:5000\n192.168.1.5:5000";
 	const Reply offer = Parse(pair);

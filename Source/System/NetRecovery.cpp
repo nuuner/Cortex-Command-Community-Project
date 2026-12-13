@@ -132,6 +132,9 @@ std::optional<int> NetRecovery::Pump(NetLinks& links, bool host, int bandwidthKB
 		}
 	}
 	while (auto packet = links.Take(NetLinks::Channel::Recovery)) {
+		if (host ? !(Guests() & (1 << packet->slot)) : packet->slot != 0) {
+			return packet->slot;
+		}
 		auto& link = m_Transfers[packet->slot];
 		std::string_view part = packet->payload;
 		if (part.size() <= c_Header || link.sending || (host && !link.awaiting)) {

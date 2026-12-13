@@ -325,6 +325,7 @@ def main():
     parser.add_argument("--trace-dir", type=Path, help="where to keep the inputs and traces, instead of a temporary directory")
     parser.add_argument("--timeout", type=int, default=600, help="how many seconds the group can take (default: %(default)s)")
     parser.add_argument("--attack", choices=ATTACKS, help="have the host attack the joiner through a correction, as a modified game could, and check that the attack leaves no file behind instead of comparing the traces")
+    parser.add_argument("--terrain-case", metavar="PHASE:LAYER:SLOT", help="change one terrain pixel during launch or live play")
     options = parser.parse_args()
     explicit_roster = options.players is not None or options.teams is not None or bool(options.drop)
     if options.mesh_case:
@@ -342,6 +343,12 @@ def main():
         if options.mesh_case == "lone-host":
             options.drop = [(2, 600)]
     options.players = options.players or 2
+    terrain_slot = None
+    if options.terrain_case:
+        case = re.fullmatch(r"(launch|live):(material|foreground|background):([1-4])", options.terrain_case)
+        if not case or int(case[3]) > options.players:
+            parser.error("expected launch|live:material|foreground|background:participating slot")
+        terrain_slot = int(case[3])
     options.teams = options.teams or list(range(1, options.players + 1))
     if options.two_cpus and (not explicit_roster or options.activity[1] != "Skirmish Defense" or
                              not options.force_resync or max(options.teams) > 2):
@@ -485,6 +492,9 @@ def main():
             reports.append(cleanup.enter_context((trace_dir / f"{name}.stderr").open("w+", errors="replace")))
             env = dict(os.environ, CCCP_SETTINGSPATH=str(settings), CCCP_LOBBY_SERVER="-")
             env.pop("CCCP_NET_TEST_MESH", None)
+            env.pop("CCCP_NET_TEST_TERRAIN", None)
+            if slot == terrain_slot:
+                env["CCCP_NET_TEST_TERRAIN"] = options.terrain_case.rsplit(":", 1)[0]
             process = subprocess.Popen(args, stderr=reports[-1], env={**env, **net_log})
             processes.append(process)
             cleanup.callback(stop_process, process)
@@ -571,10 +581,24 @@ def main():
         # Players send these in when something goes wrong, so each machine has to have written its own, with this game last in it.
         host_samples = None
         group_logs = []
+        launch_hashes = set()
+        verified = []
+        dispatched = []
         for name, log in logs.items():
             log_bytes = log.read_bytes() if log.exists() else b""
             # The game starts a log over once it is past 5 MB, and then all of it is this run's.
             last_game = log_bytes[log_starts[name] if len(log_bytes) >= log_starts[name] else 0:].decode(errors="replace")
+            slot = names.index(name) + 1
+            if options.terrain_case or (not options.drop and not options.mesh_case):
+                result = re.search(rf"Launch terrain P{slot}: ((?:[0-9a-f]{{16}} ){{3}})received (\d+) verified (\d+)", last_game)
+                first = re.search(r"First input dispatch (\d+)", last_game)
+                assert result and first and result.end() < first.start(), f"{name} missing verification before input"
+                launch_hashes.add(result[1])
+                verified.append(int(result[3]))
+                dispatched.append(int(first[1]))
+                changed = options.terrain_case and options.terrain_case.startswith("launch:")
+                expected = int(bool(changed and slot != 1 and terrain_slot in (1, slot)))
+                assert int(result[2]) == expected, f"P{slot} received {result[2]} tiles, expected {expected}"
             if explicit_roster and f"playing as player {names.index(name) + 1}." not in last_game:
                 print(f"{name} did not play its assigned slot.")
                 failed = True
@@ -661,6 +685,10 @@ def main():
                 else:
                     print(f"The {name}'s largest datagram was {sizes[-1][0]} bytes, {sizes[-1][1]} messages split.")
 
+        if verified:
+            assert len(launch_hashes) == 1, "Launch terrain differs"
+            assert max(verified) <= min(dispatched), "A player dispatched while another was verifying"
+            print("Launch terrain verified before input on all players.")
         if explicit_roster and not failed and not stopped:
             paths = delivery_times(group_logs)
             expected = {(origin, destination) for origin in range(1, options.players + 1)

@@ -184,6 +184,88 @@ namespace RTE::TerrainSync {
 		return Apply(Groups(&layers, 1), bytes, count);
 	}
 
+	std::string LaunchScope(uint64_t match, int epoch, int guest) {
+		return "T " + std::to_string(match) + " " + std::to_string(epoch) + " " + std::to_string(guest) + " ";
+	}
+
+	std::string LaunchDigest(Layers layers, uint64_t state) {
+		auto bytes = Layout(Groups(&layers, 1));
+		bytes.append(reinterpret_cast<const char*>(&state), sizeof(state));
+		for (const auto& layer: Measure(layers)) {
+			bytes.append(reinterpret_cast<const char*>(&layer.hash), sizeof(layer.hash));
+		}
+		return bytes;
+	}
+
+	bool Compatible(std::string_view local, std::string_view remote) {
+		constexpr size_t prefix = 3 * 8 + sizeof(uint64_t); // Layout and non-terrain state.
+		return local.size() == prefix + 3 * sizeof(uint64_t) && remote.size() == local.size() &&
+		       remote.substr(0, prefix) == local.substr(0, prefix);
+	}
+
+	std::string LaunchHashes(std::span<const uint64_t> hashes, size_t offset) {
+		std::string bytes = "H";
+		Append(bytes, static_cast<uint32_t>(offset));
+		auto batch = hashes.subspan(offset, std::min(c_LaunchBatch, hashes.size() - offset));
+		bytes.append(reinterpret_cast<const char*>(batch.data()), batch.size_bytes());
+		return bytes;
+	}
+
+	std::string LaunchGuest::Answer(std::string_view request, uint64_t state) {
+		if (m_Verified || !request.starts_with(m_Scope) || request.size() <= m_Scope.size()) {
+			return {};
+		}
+		const char kind = request[m_Scope.size()];
+		request.remove_prefix(m_Scope.size() + 1);
+		if (m_Target.empty()) {
+			if (kind != 'D' || !Compatible(m_Initial, request)) {
+				return {};
+			}
+			m_Target = request;
+			if (m_Target != m_Initial) {
+				m_Hashes = Tiles(m_Layers);
+			}
+			return m_Scope + "D" + m_Initial;
+		}
+		if (!m_Wanted.empty()) {
+			// Reject even a valid tile if this batch didn't request it.
+			auto header = Layout(Groups(&m_Layers, 1));
+			Append(header, static_cast<uint32_t>(m_Wanted.size()));
+			for (auto tile: m_Wanted) {
+				Append(header, tile);
+			}
+			if (kind != 'P' || !request.starts_with(header) || !Apply(m_Layers, request)) {
+				return {};
+			}
+			m_Received += m_Wanted.size();
+			m_Wanted.clear();
+			return m_Scope + "P";
+		}
+		if (m_Offset < m_Hashes.size()) {
+			const auto count = std::min(c_LaunchBatch, m_Hashes.size() - m_Offset);
+			if (kind != 'H' || request.size() != 4 + count * sizeof(uint64_t) || Read(request) != m_Offset) {
+				return {};
+			}
+			std::string reply = m_Scope + "H";
+			for (size_t i = 0; i < count; ++i, ++m_Offset) {
+				uint64_t hash;
+				std::memcpy(&hash, request.data(), sizeof(hash));
+				request.remove_prefix(sizeof(hash));
+				bool different = hash != m_Hashes[m_Offset];
+				reply += different ? '1' : '0';
+				if (different) {
+					m_Wanted.push_back(static_cast<uint32_t>(m_Offset));
+				}
+			}
+			return reply;
+		}
+		if ((kind != 'F' && (kind != 'V' || m_Received)) || request != m_Target || LaunchDigest(m_Layers, state) != m_Target) {
+			return {};
+		}
+		m_Verified = true;
+		return m_Scope + "V" + m_Target;
+	}
+
 	bool Check() {
 		// Different row padding catches both flat scans and writes past a clipped edge.
 		std::vector<std::unique_ptr<BITMAP, decltype(&destroy_bitmap)>> storage;
@@ -202,6 +284,32 @@ namespace RTE::TerrainSync {
 		};
 		auto source = makeLayers(1);
 		auto copy = makeLayers(2);
+		// A stale request, a different sender or a premature verify cannot
+		// open the barrier. A failed final check cannot become an ACK.
+		const auto scope = LaunchScope(42, 0, 2);
+		const auto initial = LaunchDigest(source, 77);
+		for (auto bad: {LaunchScope(41, 0, 2) + "D" + initial, LaunchScope(42, 1, 2) + "D" + initial,
+		                LaunchScope(42, 0, 1) + "D" + initial, scope + "V" + initial, scope + "D" + LaunchDigest(source, 78)}) {
+			LaunchGuest guest(copy, scope, initial);
+			if (!guest.Answer(bad, 77).empty() || guest.Verified()) {
+				return false;
+			}
+		}
+		auto wrongLayout = source;
+		wrongLayout[2] = nullptr;
+		LaunchGuest guest(copy, scope, initial);
+		if (!guest.Answer(scope + "D" + LaunchDigest(wrongLayout, 77), 77).empty()) {
+			return false;
+		}
+		LaunchGuest changed(copy, scope, initial);
+		if (changed.Answer(scope + "D" + initial, 77) != scope + "D" + initial) {
+			return false;
+		}
+		copy[1]->line[66][64] ^= 1;
+		if (!changed.Answer(scope + "V" + initial, 77).empty() || changed.Verified()) {
+			return false;
+		}
+		copy[1]->line[66][64] ^= 1;
 		for (int i = 0; i < 3; ++i) {
 			const auto before = Measure(copy);
 			if (before != Measure(source) || !before[i].present || before[i].width != 65 || before[i].height != 67) {

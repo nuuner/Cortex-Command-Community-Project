@@ -193,6 +193,10 @@ namespace {
 	std::string s_ControlSchemeTexts[c_PlayerCount]; //!< The control scheme that each player's machine asked for, as text. Empty for mouse and keyboard.
 	bool s_ControlSchemesAreTakenOver = false; //!< Whether the control schemes are the game's, and the players' own are to be put back.
 	Clock::time_point s_LastHeardFrom; //!< When something last arrived from the other machine.
+	uint64_t s_LaunchAgreement = 0;
+	std::string s_PairLaunchReply;
+	bool s_AligningPair = false;
+	bool s_SentStart = false;
 	uint64_t s_LaunchSceneHash = 0; //!< Full qualified scene agreement for both launch transports.
 	bool s_PeerIsGone = false; //!< Whether the other machine has disconnected.
 	std::atomic<bool> s_SendWasRefused = false; //!< Whether the other machine refused something that it was sent, which a machine does when the game on it is no longer there.
@@ -1527,6 +1531,228 @@ void NetLockstep::DropGuest(int slot, std::string_view reason) {
 	}
 }
 
+bool NetLockstep::AlignLaunchTerrain() {
+	using namespace TerrainSync;
+	const bool host = s_LocalPlayer == 0;
+	auto layers = TerrainLayers();
+	if (const char* test = std::getenv("CCCP_NET_TEST_TERRAIN"); test && !s_StartedFromMenus) {
+		constexpr std::array names{"launch:material", "launch:foreground", "launch:background"};
+		for (size_t i = 0; i < names.size(); ++i) {
+			if (auto* bitmap = layers[i]; bitmap && std::string_view(test) == names[i]) {
+				bitmap->line[bitmap->h - 1][bitmap->w - 1] ^= 1;
+			}
+		}
+	}
+	const auto state = [] {
+		StateHasher digest;
+		digest.Add(s_LaunchAgreement);
+		digest.Add(GetStateHash());
+		return digest.GetHash();
+	};
+	const auto initialState = state();
+	const auto initial = LaunchDigest(layers, initialState);
+	auto start = Clock::now();
+	auto progress = start;
+	Clock::time_point draw{};
+	NetRecovery transfer(s_Epoch);
+	transfer.Begin(0, s_Participants, 0);
+	auto fail = [](std::string reason) {
+		s_Desynced = true;
+		EndGame(reason, "desync");
+		return false;
+	};
+	auto pump = [&] {
+		if (s_Match) {
+			if (host && s_StartedFromMenus) {
+				NetLobby::MaintainCode(s_Match->Links().Socket());
+			}
+			s_Match->Pump();
+			if (!s_Match->Error().empty()) {
+				const auto reason = s_Match->Error();
+				s_PeerIsGone = s_Match->Disconnected();
+				s_Desynced = !s_PeerIsGone || !s_StartedFromMenus;
+				EndGame(reason, s_PeerIsGone ? "left" : "desync");
+				return false;
+			}
+			const auto before = transfer.Bytes();
+			if (transfer.Pump(s_Match->Links(), host, s_ArtificialBandwidthKBps)) {
+				return fail("Invalid terrain launch message.");
+			}
+			if (before != transfer.Bytes()) {
+				s_Match->NoteProgress();
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		} else {
+			NetSocket::WaitToReceive(s_Socket, 1);
+			Receive();
+		}
+		if (Clock::now() - start > std::chrono::seconds(c_WaitTimeoutS) || transfer.Stalled() >= 0) {
+			return fail("Timed out verifying launch terrain.");
+		}
+		return KeepWaiting(start, draw, progress);
+	};
+	auto log = [&](size_t received, std::string_view verified) {
+		std::array<uint64_t, 3> hashes{};
+		std::memcpy(hashes.data(), verified.data() + verified.size() - sizeof(hashes), sizeof(hashes));
+		s_Log << std::format("Launch terrain P{}: {:016x} {:016x} {:016x} received {} verified {}", s_LocalPlayer + 1,
+		                     hashes[0], hashes[1], hashes[2], received, GetClockUS()) << std::endl;
+	};
+	if (host) {
+		auto exchange = [&](int slot, std::string request, std::string& answer) {
+			const auto scope = LaunchScope(s_MatchID, s_Epoch, slot);
+			request = scope + request;
+			if (s_Match) {
+				NetRecovery::Replies replies;
+				if (!transfer.Request(1 << slot, std::make_shared<const std::string>(std::move(request)))) {
+					return fail("Could not send launch terrain.");
+				}
+				if (!transfer.Collect(1 << slot, replies, pump)) {
+					return false;
+				}
+				answer = std::move(replies[slot]);
+			} else {
+				s_PairLaunchReply.clear();
+				if (!SendBlob(request)) {
+					return fail("Lost the connection while sending launch terrain.");
+				}
+				while (s_PairLaunchReply.empty()) {
+					if (!pump()) {
+						return false;
+					}
+				}
+				answer = std::exchange(s_PairLaunchReply, {});
+			}
+			if (!answer.starts_with(scope)) {
+				return fail("Invalid launch terrain reply.");
+			}
+			answer.erase(0, scope.size());
+			return true;
+		};
+		// Check every layout before allowing any peer to change pixels.
+		Mask different = 0;
+		std::string answer;
+		for (int slot = 1; slot < 4; ++slot) {
+			if (!(s_Participants & (1 << slot))) {
+				continue;
+			}
+			if (!exchange(slot, "D" + initial, answer)) {
+				return false;
+			}
+			if (!answer.starts_with("D") || !Compatible(initial, std::string_view(answer).substr(1))) {
+				return fail("Different terrain layout, game settings, content or initial state.");
+			}
+			if (answer != "D" + initial) {
+				different |= 1 << slot;
+			}
+		}
+		if (different) {
+			const auto tiles = Tiles(layers);
+			for (int slot = 1; slot < 4; ++slot) {
+				if (!(different & (1 << slot))) {
+					continue;
+				}
+				for (size_t i = 0; i < tiles.size(); i += c_LaunchBatch) {
+					if (!exchange(slot, LaunchHashes(tiles, i), answer)) {
+						return false;
+					}
+					if (!answer.starts_with("H") || answer.size() != 1 + std::min(c_LaunchBatch, tiles.size() - i) ||
+					    answer.find_first_not_of("01", 1) != answer.npos) {
+						return fail("Invalid launch tile request.");
+					}
+					std::vector<uint32_t> wanted;
+					for (size_t j = 1; j < answer.size(); ++j) {
+						if (answer[j] == '1') {
+							wanted.push_back(static_cast<uint32_t>(i + j - 1));
+						}
+					}
+					if (!wanted.empty()) {
+						if (!exchange(slot, "P" + Encode(layers, wanted), answer)) {
+							return false;
+						}
+						if (answer != "P") {
+							return fail("Launch terrain transfer failed.");
+						}
+					}
+				}
+			}
+		}
+		// All peers rebuild material-dependent costs on the same boundary,
+		// including those whose terrain required no pixel transfer.
+		if (different) {
+			g_SceneMan.GetScene()->RefreshSyncedTerrain();
+		}
+		if (LaunchDigest(layers, state()) != initial) {
+			return fail("Host terrain or state changed during launch.");
+		}
+		for (int slot = 1; slot < 4; ++slot) {
+			if (s_Participants & (1 << slot)) {
+				if (!exchange(slot, (different ? "F" : "V") + initial, answer)) {
+					return false;
+				}
+				if (answer != "V" + initial) {
+					return fail("Launch terrain verification failed.");
+				}
+			}
+		}
+		log(0, initial);
+		if (!s_Match && !SendBlob(LaunchScope(s_MatchID, s_Epoch, 1) + "R")) {
+			return fail("Lost the connection while releasing launch.");
+		}
+	} else {
+		const auto scope = LaunchScope(s_MatchID, s_Epoch, s_LocalPlayer);
+		LaunchGuest guest(layers, scope, initial);
+		std::string repeat;
+		Clock::time_point sent{};
+		while (true) {
+			if (!pump()) {
+				return false;
+			}
+			auto request = s_Match ? transfer.Take(0) : std::exchange(s_ReceivedBlob, {});
+			if (request.empty()) {
+				if (!repeat.empty() && Clock::now() - sent >= std::chrono::milliseconds(50)) {
+					SendToPeer(repeat);
+					sent = Clock::now();
+				}
+				continue;
+			}
+			if (!s_Match && guest.Verified() && request == scope + "R") {
+				break;
+			}
+			const bool refresh = request.starts_with(scope + "F");
+			const bool verify = refresh || request.starts_with(scope + "V");
+			if (refresh) {
+				g_SceneMan.GetScene()->RefreshSyncedTerrain();
+			}
+			auto answer = guest.Answer(request, verify ? state() : initialState);
+			if (answer.empty()) {
+				return fail("Different terrain layout, game settings, content or initial state, or launch verification failed.");
+			}
+			if (guest.Verified()) {
+				log(guest.Received(), answer);
+			}
+			if (s_Match) {
+				if (!transfer.Reply(std::move(answer))) {
+					return fail("Could not answer launch terrain request.");
+				}
+				if (guest.Verified()) {
+					s_Match->ConfirmTerrain();
+					while (!s_Match->ReleasedForPlay()) {
+						if (!pump()) {
+							return false;
+						}
+					}
+					break;
+				}
+			} else {
+				repeat = std::format("A {} ", s_LastBlobID) + answer;
+				SendToPeer(repeat);
+				sent = Clock::now();
+			}
+		}
+	}
+	return true;
+}
+
 bool NetLockstep::AwaitLaunch() {
 	auto start = Clock::now();
 	auto progress = start;
@@ -1534,7 +1760,14 @@ bool NetLockstep::AwaitLaunch() {
 	// Include the completed mod hashes, never the temporary loading marker.
 	std::string agreement = NetLobby::GetAgreementText();
 	while (agreement.find("checking mod files\tyes\n") != std::string::npos) {
-		s_Match->Pump();
+		if (s_Match) {
+			s_Match->Pump();
+			if (s_StartedFromMenus && !s_LocalPlayer) {
+				NetLobby::MaintainCode(s_Match->Links().Socket());
+			}
+		} else {
+			Receive();
+		}
 		if (!KeepWaiting(start, draw, progress)) {
 			return false;
 		}
@@ -1551,7 +1784,11 @@ bool NetLockstep::AwaitLaunch() {
 	digest.Add(g_SceneMan.GetScene()->GetPresetName());
 	digest.Add(s_LaunchSceneHash);
 	digest.Add(GetStateHash());
-	s_Match->Loaded(digest.GetHash());
+	s_LaunchAgreement = digest.GetHash();
+	if (!s_Match) {
+		return MeetAtStart();
+	}
+	s_Match->Loaded(s_LaunchAgreement);
 	s_Match->OnMismatch([](int slot, Tick tick, uint64_t local, uint64_t peer) {
 		OpenEvidenceCapture();
 		++s_Report.Desyncs;
@@ -1605,7 +1842,20 @@ bool NetLockstep::AwaitLaunch() {
 		});
 	}
 	s_Match->SetTarget(s_InputDelayIsFixed ? s_InputDelay : InputDelayRule::c_StartupDelay);
+	bool aligned = false;
 	while (!s_Match->ReleasedForPlay()) {
+		if (!aligned && s_Match->LaunchAgreementComplete()) {
+			if (!AlignLaunchTerrain()) {
+				return false;
+			}
+			aligned = true;
+			start = Clock::now();
+			s_Match->ConfirmTerrain();
+			continue;
+		}
+		if (aligned) {
+			s_Match->ConfirmTerrain();
+		}
 		if (s_StartedFromMenus && !s_LocalPlayer) {
 			NetLobby::MaintainCode(s_Match->Links().Socket());
 		}
@@ -1918,9 +2168,14 @@ void NetLockstep::BeginSimUpdate() {
 			return;
 		}
 		s_LaunchSceneHash = *hash;
-		if (!(s_Match ? AwaitLaunch() : MeetAtStart())) {
+		s_AligningPair = !s_Match;
+		s_SentStart = false;
+		s_PairLaunchReply.clear();
+		if (!AwaitLaunch()) {
+			s_AligningPair = false;
 			return;
 		}
+		s_Log << "First input dispatch " << GetClockUS() << std::endl;
 	}
 	std::string extraLines = AdaptInputDelay();
 	s_Report.LargestDelay = std::max(s_Report.LargestDelay, s_InputDelay);
@@ -2363,6 +2618,11 @@ bool NetLockstep::KeepWaiting(Clock::time_point waitStart, Clock::time_point& la
 }
 
 bool NetLockstep::MeetAtStart() {
+	if (!AlignLaunchTerrain()) {
+		return false;
+	}
+	s_AligningPair = false;
+	s_StartLineReceived = false;
 	// The machine that loads first would otherwise send its first input long before the other one is there to get it, so the other one would start as soon as it loaded, ahead by the time a message takes.
 	// Instead, both measure the ping while they wait for each other, and the host says when to send the first input: right away for the other machine, and after half the ping for itself, so that both get there at about the same moment.
 	// The wait for that first input then puts the machines in step, even when messages take longer one way than the other.
@@ -2372,7 +2632,6 @@ bool NetLockstep::MeetAtStart() {
 	Clock::time_point lastPing{};
 	std::optional<Clock::time_point> firstAnswerAt;
 	std::optional<Clock::time_point> startAt;
-	bool startedOnInput = false;
 	s_MeetingAtStart = true;
 	while (true) {
 		if (!KeepWaiting(waitStart, lastWaitDraw, lastProgressLog)) {
@@ -2391,7 +2650,7 @@ bool NetLockstep::MeetAtStart() {
 		}
 		if (s_LocalPlayer == 0) {
 			if (!startAt && firstAnswerAt && (s_PingSamplesMS.size() >= c_StartPingCount || Clock::now() - *firstAnswerAt > std::chrono::milliseconds(c_StartPingTimeoutMS))) {
-				// It is sent more than once, since the other machine would otherwise only start once this one's input gets there.
+				s_SentStart = true;
 				for (int repeat = 0; repeat < 3; ++repeat) {
 					SendToPeer(std::format("{} s\n", s_SimUpdate));
 				}
@@ -2404,18 +2663,12 @@ bool NetLockstep::MeetAtStart() {
 			}
 		} else if (s_StartLineReceived) {
 			break;
-		} else if (s_RemoteCompleteThrough >= 1) {
-			startedOnInput = true;
-			break;
 		}
 	}
 	s_MeetingAtStart = false;
 	if (!s_WaitText.empty()) {
 		s_ConfirmAction.reset();
 		s_WaitText.clear();
-	}
-	if (startedOnInput) {
-		s_Log << "Lockstep start: the host's start line didn't come, starting on its first input." << std::endl;
 	}
 	if (s_StartedFromMenus) {
 		std::unique_lock<std::mutex> lock(s_SendMutex);
@@ -3169,7 +3422,12 @@ void NetLockstep::HandleDatagram(const std::string& text) {
 		}
 	} else if (text.starts_with("S ") || text.starts_with("K ")) {
 		HandleBlobPart(text);
-	} else if (!text.starts_with("welcome")) {
+	} else if (text.starts_with("A ")) {
+		const auto prefix = std::format("A {} ", s_LastBlobID);
+		if (s_AligningPair && !s_LocalPlayer && text.starts_with(prefix) && text.size() < 801) {
+			s_PairLaunchReply = text.substr(prefix.size());
+		}
+	} else if (!s_AligningPair && !text.starts_with("welcome")) {
 		HandleMessage(text);
 	}
 }
@@ -3241,6 +3499,9 @@ void NetLockstep::HandleMessage(const std::string& text) {
 				CompareStateHashes(simUpdate);
 			}
 		} else if (content.starts_with("p ")) {
+			if (s_SentStart && !s_LocalPlayer && simUpdate == 1) {
+				SendToPeer("1 s\n");
+			}
 			// Send the other machine's clock reading straight back, for it to tell how long that took.
 			SendToPeer(std::format("{} P {}\n", s_SimUpdate, std::atoll(content.c_str() + 2)));
 		} else if (content == "s") {
@@ -4072,7 +4333,9 @@ bool NetLockstep::RebuildGame(std::string_view packed) {
 
 bool NetLockstep::SendBlob(const std::string& blob) {
 	++s_LastBlobID;
-	s_Report.RepairBytes += static_cast<long long>(blob.size());
+	if (!s_AligningPair) {
+		s_Report.RepairBytes += static_cast<long long>(blob.size());
+	}
 	s_Blob = blob;
 	size_t partCount = (s_Blob.size() + c_BlobPartSize - 1) / c_BlobPartSize;
 	s_BlobPartsDone.assign(partCount, false);
@@ -4111,7 +4374,7 @@ bool NetLockstep::SendBlob(const std::string& blob) {
 			}
 		}
 		// A slow connection can take a long while, which is fine for as long as parts keep getting through.
-		if (s_PeerIsGone || now - lastConfirmation > std::chrono::seconds(c_SilenceTimeoutS)) {
+		if (s_PeerIsGone || now - lastConfirmation > std::chrono::seconds(s_AligningPair ? c_WaitTimeoutS : c_SilenceTimeoutS)) {
 			return false;
 		}
 		// A part is sent again when the other machine has had the time to confirm it and hasn't. What is sent can wait along the way, which makes the round trip longer than the pings from before.
@@ -4130,7 +4393,7 @@ bool NetLockstep::SendBlob(const std::string& blob) {
 		for (size_t part = 0; part < partCount && partsToSend >= 1.0; ++part) {
 			if (!s_BlobPartsDone[part] && now - partLastSent[part] > resendAfter) {
 				partsWereLost = partsWereLost || partLastSent[part] != Clock::time_point{};
-				SendToPeer(std::format("S {} {} {}\n", s_LastBlobID, part, s_Blob.size()) + s_Blob.substr(part * c_BlobPartSize, c_BlobPartSize));
+				SendToPeer(std::format("S {} {} {} {} {}\n", s_LastBlobID, part, s_MatchID, s_Epoch, s_Blob.size()) + s_Blob.substr(part * c_BlobPartSize, c_BlobPartSize));
 				partLastSent[part] = now;
 				++partSendCount[part];
 				partsToSend -= 1.0;
@@ -4149,8 +4412,12 @@ void NetLockstep::HandleBlobPart(const std::string& text) {
 	char kind = 0;
 	int blobID = -1;
 	long long part = -1;
-	header >> kind >> blobID >> part;
-	if (header.fail() || part < 0) {
+	uint64_t match{};
+	int epoch{};
+	header >> kind >> blobID >> part >> match >> epoch;
+	// A completed rebuild may still owe its last ACK in the previous epoch.
+	const bool retry = kind == 'S' && s_LocalPlayer && blobID == s_LastBlobID && epoch == s_Epoch - 1;
+	if (header.fail() || part < 0 || match != s_MatchID || (epoch != s_Epoch && !retry)) {
 		return;
 	}
 
@@ -4167,7 +4434,7 @@ void NetLockstep::HandleBlobPart(const std::string& text) {
 	}
 	if (blobID <= s_LastBlobID) {
 		// This machine already has all of this, but its confirmation of this part got lost.
-		SendToPeer(std::format("K {} {}\n", blobID, part));
+		SendToPeer(std::format("K {} {} {} {}\n", blobID, part, s_MatchID, epoch));
 		return;
 	}
 	size_t blobSize = 0;
@@ -4180,6 +4447,9 @@ void NetLockstep::HandleBlobPart(const std::string& text) {
 		return;
 	}
 
+	if (s_AligningPair && (blobID != s_LastBlobID + 1 || !s_ReceivedBlob.empty())) {
+		return;
+	}
 	if (blobID != s_IncomingBlobID || s_Blob.size() != blobSize) {
 		s_IncomingBlobID = blobID;
 		s_Blob.assign(blobSize, '\0');
@@ -4191,12 +4461,14 @@ void NetLockstep::HandleBlobPart(const std::string& text) {
 		s_BlobPartsDone[part] = true;
 		--s_BlobPartsLeft;
 	}
-	SendToPeer(std::format("K {} {}\n", blobID, part));
+	SendToPeer(std::format("K {} {} {} {}\n", blobID, part, s_MatchID, epoch));
 
 	if (s_BlobPartsLeft == 0) {
 		s_LastBlobID = blobID;
 		s_ReceivedBlob = std::move(s_Blob);
-		s_Report.RepairBytes += static_cast<long long>(s_ReceivedBlob.size());
+		if (!s_AligningPair) {
+			s_Report.RepairBytes += static_cast<long long>(s_ReceivedBlob.size());
+		}
 		s_Blob.clear();
 		s_BlobPartsDone.clear();
 	}

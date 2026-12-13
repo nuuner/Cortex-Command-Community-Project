@@ -19,6 +19,8 @@ namespace RTE {
 
 		/// Called once after loading. The host checks all agreements before committing any frame.
 		void Loaded(uint64_t agreement);
+		bool LaunchAgreementComplete() const;
+		void ConfirmTerrain();
 		bool ReleasedForPlay() const { return m_InitialDelay != 0; }
 		NetMesh& Mesh() { return m_Mesh; }
 		Mask Ready() const { return m_Mesh.Ready(); }
@@ -93,6 +95,7 @@ namespace RTE {
 		Tick m_InitialDelay = 0;
 		std::array<std::string, 4> m_Reasons;
 		Mask m_Loaded = 0;
+		bool m_TerrainConfirmed = false;
 		std::optional<NetLinks::Clock::time_point> m_CancelRequestedAt;
 		Mask m_Finished = 0;
 		std::array<uint64_t, 4> m_FinalDigest{};

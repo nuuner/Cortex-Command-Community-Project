@@ -312,6 +312,7 @@ namespace RTE {
 
 		/// Waits for and installs the host's decision. Pending visual feedback stays separate.
 		static bool AwaitLaunch();
+		static bool AlignLaunchTerrain();
 		static bool AwaitFrame(Tick inputUpdate, std::vector<std::string> lines);
 
 		/// Measures the ping while the two machines wait for each other at the start of a game, sets the first input delay from it, and has both send their first input at about the same moment, so that they start in step.

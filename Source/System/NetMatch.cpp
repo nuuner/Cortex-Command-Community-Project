@@ -156,6 +156,16 @@ void NetMatch::Loaded(uint64_t agreement) {
 	}
 }
 
+bool NetMatch::LaunchAgreementComplete() const {
+	return !m_Agreement.empty() && m_Error.empty() && m_Loaded == m_ControlPeers && m_Mesh.Confirmed();
+}
+
+void NetMatch::ConfirmTerrain() {
+	if (LaunchAgreementComplete()) {
+		m_TerrainConfirmed = true;
+	}
+}
+
 void NetMatch::Start(Tick delay) {
 	if (delay < 1 || delay > 30 || (m_InitialDelay && delay != m_InitialDelay)) {
 		m_Error = "Invalid initial input delay.";
@@ -719,7 +729,7 @@ void NetMatch::Control(const NetLinks::Packet& packet) {
 	}
 	if (m_Local && text.starts_with("start ")) {
 		const auto roster = m_InputPeers | (1 << m_Local);
-		if (text.size() != 10 || !text.starts_with(std::format("start {:x} ", roster)) ||
+		if (!m_TerrainConfirmed || text.size() != 10 || !text.starts_with(std::format("start {:x} ", roster)) ||
 		    text[8] < '0' || text[8] > '3' || text[9] < '0' || text[9] > '9') {
 			m_Error = "Invalid launch release.";
 		} else {
@@ -905,7 +915,7 @@ void NetMatch::Pump() {
 		AdvanceStop();
 		Repair();
 	}
-	if (!m_Local && !ReleasedForPlay() && m_Error.empty() && m_Loaded == m_ControlPeers && m_Mesh.Confirmed()) {
+	if (!m_Local && !ReleasedForPlay() && m_TerrainConfirmed && LaunchAgreementComplete()) {
 		Start(m_Wanted);
 	}
 	FlushOutgoing();
