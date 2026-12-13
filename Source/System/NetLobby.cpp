@@ -24,6 +24,7 @@
 #include "WindowMan.h"
 #include "DeterminismChecker.h"
 #include "Reader.h"
+#include "System.h"
 
 #include <algorithm>
 #include <chrono>
@@ -217,8 +218,126 @@ namespace {
 		return dynamic_cast<const GameActivity*>(g_PresetMan.GetEntityPreset(setup.ActivityClass, setup.ActivityPreset));
 	}
 
+	bool AcceptsVersion(int version) {
+		return version == NetLobby::c_SimVersion;
+	}
+
+	using SceneHash = std::optional<uint64_t>;
+	using Source = std::shared_ptr<const Reader::Source>;
+
+	// Resolve through the registered preset even when the running scene is a clone.
+	// Only the main thread touches PresetMan. The worker gets retained sources.
+	// Empty means the mod agreement covers the scene. A null entry is unresolved.
+	std::vector<Source> SceneSources(const Scene& scene) {
+		const int module = scene.GetModuleID();
+		if (module < 0) {
+			return {nullptr};
+		}
+		const auto* preset = g_PresetMan.GetEntityPreset("Scene", scene.GetPresetName(), module);
+		if (!preset || preset->GetModuleID() != module) {
+			return {nullptr};
+		}
+		const auto* data = g_PresetMan.GetDataModule(module);
+		if (!data->IsUserdata()) {
+			// The ordinary mod agreement covers these files.
+			return {};
+		}
+		auto source = data->GetSource(*preset);
+		const auto path = g_PresetMan.GetEntityDataLocation("Scene", scene.GetPresetName(), module);
+		return {source && source->Path == path ? source : nullptr};
+	}
+
+	SceneHash HashSceneSources(const std::string& scene, std::vector<Source> pending) {
+		StateHasher digest;
+		digest.AddBytes(scene.c_str(), scene.size() + 1);
+		std::map<std::string, Source> files;
+		std::set<const Reader::Source*> visited;
+		while (!pending.empty()) {
+			auto source = pending.back();
+			pending.pop_back();
+			if (!source || !source->LoadedHash) {
+				return std::nullopt;
+			}
+			if (!visited.insert(source.get()).second) {
+				continue;
+			}
+			auto [it, added] = files.emplace(source->Name, source);
+			if (!added && it->second->LoadedHash != source->LoadedHash) {
+				return std::nullopt;
+			}
+			pending.insert(pending.end(), source->Dependencies.begin(), source->Dependencies.end());
+		}
+		for (const auto& [name, source]: files) {
+			if (source->Hash() != source->LoadedHash) {
+				return std::nullopt;
+			}
+			digest.AddBytes(name.c_str(), name.size() + 1);
+			digest.Add(*source->LoadedHash);
+		}
+		return digest.GetHash();
+	}
+
+	struct SceneBinding {
+		std::string Name;
+		uint64_t Revision;
+		uint64_t Generation;
+
+		bool Matches(const NetLobby::Setup& setup, uint64_t generation) const {
+			return Name == setup.ScenePreset && Revision == setup.Revision && Generation == generation;
+		}
+	};
+
+	std::string SceneLine(const std::string& scene, SceneHash hash) {
+		return "scene\t" + scene + "\n" + (hash ? std::format("scene copy\t{:016x}\n", *hash) : "invalid scene\tyes\n");
+	}
+
+	struct SceneCheck {
+		uint64_t generation = 0;
+		std::map<std::string, SceneHash> cache;
+		SceneBinding request{};
+		std::future<SceneHash> pending;
+
+		std::string Poll(const NetLobby::Setup& setup) {
+			const auto current = DataModule::SceneGeneration();
+			if (generation != current) {
+				generation = current;
+				cache.clear();
+			}
+			const auto& name = setup.ScenePreset;
+			if (pending.valid() && pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+				auto hash = pending.get();
+				if (request.Matches(setup, generation)) {
+					cache.emplace(name, hash);
+				}
+			}
+			if (auto entry = cache.find(name); entry != cache.end()) {
+				return SceneLine(name, entry->second);
+			}
+			// Never destroy a running async future on the menu thread. A change
+			// while hashing discards the old result before starting the next read.
+			if (!pending.valid()) {
+				const auto* scene = dynamic_cast<const Scene*>(g_PresetMan.GetEntityPreset("Scene", name));
+				if (!scene || scene->GetModuleAndPresetName() != name) {
+					return SceneLine(name, std::nullopt);
+				}
+				auto sources = SceneSources(*scene);
+				if (sources.empty() || !sources.front()) {
+					const auto hash = HashSceneSources(name, sources);
+					cache.emplace(name, hash);
+					return SceneLine(name, hash);
+				}
+				request = {name, setup.Revision, generation};
+				pending = std::async(std::launch::async, HashSceneSources, name, std::move(sources));
+			}
+			return "checking scene\tyes\n";
+		}
+	};
+	SceneCheck s_SceneCheck;
+	uint64_t s_ReadyGeneration = 0;
+
 	bool Agrees(const std::string& own, const std::string& other) {
-		return own == other && own.find("checking mod files\tyes\n") == std::string::npos;
+		return own == other && own.find("checking mod files\tyes\n") == std::string::npos &&
+		       own.find("checking scene\tyes\n") == std::string::npos && own.find("invalid scene\tyes\n") == std::string::npos;
 	}
 
 	bool SendLobby(int slot, std::string_view text) {
@@ -835,7 +954,7 @@ bool NetLobby::Join(const Game& game) {
 		return isJoining;
 	}
 	Leave();
-	if (game.Version != c_SimVersion) {
+	if (!AcceptsVersion(game.Version)) {
 		s_Error = "This host uses a different multiplayer version.";
 		return false;
 	}
@@ -1194,7 +1313,7 @@ void NetLobby::HandleHostSide(const std::string& received, const sockaddr_in& se
 	auto answer = [&](const std::string& message) {
 		SendOnGameSocket(header + std::format("L reply\n{}\n{}", nonce, message), &sender);
 	};
-	if (version != c_SimVersion) {
+	if (!AcceptsVersion(version)) {
 		answer("version");
 		if (!token.empty() && std::ranges::find(s_Guests, token, &Guest::token) == s_Guests.end()) {
 			Revoke(nonce, token);
@@ -1366,6 +1485,20 @@ void NetLobby::HandleJoinerSide(const std::string& message) {
 }
 
 void NetLobby::UpdateRoster() {
+	if (s_ReadyGeneration != DataModule::SceneGeneration()) {
+		s_ReadyGeneration = DataModule::SceneGeneration();
+		if (s_Ready) {
+			SetReady(false);
+			s_Ready = false;
+		}
+		s_RestartUntil = {};
+		if (s_Starting) {
+			CancelStart("Map content changed. Ready again.");
+		} else if (IsHosting()) {
+			s_Roster.ResetReady();
+			s_Setup = s_Roster.GetSetup();
+		}
+	}
 	// After "load", any subsequent controls (including pair introductions)
 	// belong to NetMatch even if the menu gets another update first.
 	if (!s_Links || (IsJoined() && s_GameIsToStart)) {
@@ -1835,8 +1968,24 @@ void NetLobby::Update() {
 	}
 }
 
+std::optional<uint64_t> NetLobby::SceneAgreement(const Scene& scene) {
+	const auto name = scene.GetModuleAndPresetName();
+	const auto hash = HashSceneSources(name, SceneSources(scene));
+	if (s_State == State::Playing) {
+		const auto found = s_SceneCheck.cache.find(name);
+		if (name != s_Setup.ScenePreset || s_ReadyGeneration != DataModule::SceneGeneration() ||
+		    found == s_SceneCheck.cache.end() || found->second != hash) {
+			return std::nullopt;
+		}
+	}
+	return hash;
+}
+
 std::string NetLobby::GetAgreementText() {
 	std::ostringstream text;
+	if ((IsJoined() || IsHosting()) && !s_Setup.ScenePreset.empty()) {
+		text << s_SceneCheck.Poll(s_Setup);
+	}
 	text << "game version\t" << c_VersionString << "\n";
 	text << "multiplayer version\t" << c_SimVersion << "\n";
 	// Windows builds use a different math runtime.
@@ -1923,6 +2072,87 @@ bool NetLobby::CheckModFilesAgreement() {
 	expect("line endings left out", HashModFiles(Utf8Path(folder), filesRead) == original);
 	write("Index.ini", "DataModule\n\tModuleName = Changed\n");
 	expect("loaded INI counted", HashModFiles(Utf8Path(folder), filesRead) != original);
+	// Parse a tiny real module. This check runs before the usual managers are
+	// constructed and exits before normal game startup.
+	PresetMan::Construct();
+	TimerMan::Construct();
+	const auto cwd = std::filesystem::current_path();
+	const auto caseSensitive = System::FilePathsCaseSensitive();
+	System::EnableFilePathCaseSensitivity(false);
+	std::filesystem::current_path(folder);
+	std::filesystem::create_directories("Userdata/UserScenes.rte");
+	const std::string scene = "UserScenes.rte/Cliffs";
+	write("Userdata/UserScenes.rte/Index.ini", "DataModule\n\tIncludeFile = UserScenes.rte/Base.ini\n\tIncludeFile = UserScenes.rte/Object.ini\n\tIncludeFile = UserScenes.rte/Derived.ini\n");
+	write("Userdata/UserScenes.rte/Base.ini", "AddScene = Scene\n\tPresetName = Hills\n\tTerrain = SLTerrain\n\t\tBackgroundTexture = ContentFile\n\t\t\tFilePath = UserScenes.rte/ground.png\n");
+	write("Userdata/UserScenes.rte/Object.ini", "AddTerrainObject = TerrainObject\n\tPresetName = Wall\n\tGoldValue = 2\n");
+	const char* definition = "AddScene = Scene\n\tCopyOf = Hills\n\tPresetName = Cliffs\n\tPlaceSceneObject = TerrainObject\n\t\tCopyOf = Wall\nIncludeFile = UserScenes.rte/Shared.ini\n";
+	write("Userdata/UserScenes.rte/Derived.ini", definition);
+	write("Userdata/UserScenes.rte/Shared.ini", "ModuleName = Sample\n");
+	write("Userdata/UserScenes.rte/ground.png", "pixels");
+	auto fingerprint = [&]() -> SceneHash {
+		g_PresetMan.Destroy();
+		expect("load scene module", g_PresetMan.LoadDataModule(c_UserScenesModuleName, false, true));
+		auto derived = dynamic_cast<const Scene*>(g_PresetMan.GetEntityPreset("Scene", scene));
+		expect("parsed derived scene", derived != nullptr);
+		return derived ? SceneAgreement(*derived) : std::nullopt;
+	};
+	const auto first = fingerprint();
+	write("Userdata/UserScenes.rte/Other.ini", "AddScene = Scene\n");
+	const auto unrelatedEdit = fingerprint();
+	write("Userdata/UserScenes.rte/Derived.ini", "AddScene = Scene\r\n\tCopyOf = Hills\r\n\tPresetName = Cliffs\r\n\tPlaceSceneObject = TerrainObject\r\n\t\tCopyOf = Wall\r\nIncludeFile = UserScenes.rte/Shared.ini\r\n");
+	expect("scope", first && first == unrelatedEdit && first == fingerprint());
+	auto changed = [&] {
+		const auto edited = fingerprint();
+		return edited && edited != first;
+	};
+	write("Userdata/UserScenes.rte/Derived.ini", ("// new version\n" + std::string(definition)).c_str());
+	expect("defining INI", changed());
+	write("Userdata/UserScenes.rte/Derived.ini", definition);
+	write("Userdata/UserScenes.rte/Shared.ini", "ModuleName = Changed\n");
+	expect("included INI", changed());
+	write("Userdata/UserScenes.rte/Shared.ini", "ModuleName = Sample\n");
+	auto derived = dynamic_cast<const Scene*>(g_PresetMan.GetEntityPreset("Scene", scene));
+	expect("loaded include changed on disk", derived && !SceneAgreement(*derived));
+	write("Userdata/UserScenes.rte/ground.png", "pixels\r");
+	expect("inherited raw image", changed());
+	write("Userdata/UserScenes.rte/ground.png", "pixels");
+	write("Userdata/UserScenes.rte/Object.ini", "AddTerrainObject = TerrainObject\n\tPresetName = Wall\n\tGoldValue = 3\n");
+	const auto placed = fingerprint();
+	expect("placed terrain", placed && placed != first);
+	SceneCheck check;
+	Setup selection;
+	selection.ScenePreset = scene;
+	auto pending = check.Poll(selection);
+	expect("pending", !Agrees(pending, pending) && check.pending.valid());
+	if (check.pending.valid()) {
+		check.pending.wait();
+		++selection.Revision;
+		expect("old result discarded", check.Poll(selection) == pending);
+		if (check.pending.valid()) {
+			check.pending.wait();
+		}
+		expect("ready after check", check.Poll(selection) == SceneLine(scene, placed));
+	}
+	std::filesystem::remove("Userdata/UserScenes.rte/ground.png");
+	const auto missingA = fingerprint(), missingB = fingerprint();
+	const auto failed = SceneLine(scene, missingA);
+	expect("missing", !missingA && !missingB && !Agrees(failed, failed));
+	expect("reload invalidates ready", check.Poll(selection) == pending);
+	if (check.pending.valid()) {
+		check.pending.wait();
+		expect("reload failed", check.Poll(selection) == failed);
+	}
+	expect("named scene", DescribeDisagreement(SceneLine(scene, first), SceneLine(scene, 42), "Host").find("Cliffs") != std::string::npos);
+	NetRoster roster;
+	roster.Join(123, 2);
+	const auto previous = roster.GetSetup();
+	expect("ready", roster.Ready(123, previous.Revision, true));
+	roster.ResetReady();
+	expect("stale revision", !roster.ready && !roster.Ready(123, previous.Revision, true) && !MatchesReadySetup(previous, roster.GetSetup()));
+	expect("protocol", !AcceptsVersion(23) && AcceptsVersion(24));
+	g_PresetMan.Destroy();
+	System::EnableFilePathCaseSensitivity(caseSensitive);
+	std::filesystem::current_path(cwd);
 	std::filesystem::remove_all(folder);
 
 	std::string ownText = "mod Mappack.rte\tversion 1, copy 00a1b2\n";
@@ -1936,7 +2166,7 @@ bool NetLobby::CheckModFilesAgreement() {
 }
 
 std::string NetLobby::DescribeDisagreement(const std::string& ownText, const std::string& peerText, const std::string& peerName) {
-	if (ownText == peerText) {
+	if (Agrees(ownText, peerText)) {
 		return "";
 	}
 	auto readValues = [](const std::string& text) {
@@ -1952,6 +2182,18 @@ std::string NetLobby::DescribeDisagreement(const std::string& ownText, const std
 	std::map<std::string, std::string> peerValues = readValues(peerText);
 	if (peerValues.empty()) {
 		return peerName + " has a version of the game that can't play with yours.";
+	}
+	if (ownValues.contains("checking scene") || peerValues.contains("checking scene")) {
+		return "Checking the selected map.";
+	}
+	if (ownValues.contains("scene") &&
+	    (ownValues.contains("invalid scene") || peerValues.contains("invalid scene") ||
+	     ownValues["scene copy"] != peerValues["scene copy"] || ownValues["scene"] != peerValues["scene"])) {
+		const auto map = ShortPresetName(ownValues["scene"]).substr(0, 80);
+		if (ownValues.contains("invalid scene")) {
+			return "Cannot verify " + map + ". Install the same map version.";
+		}
+		return map + (IsHosting() ? " differs from " + peerName + "'s copy." : " differs from the host’s copy.") + " Install the same map version.";
 	}
 	if (ownValues.contains(c_CheckingModFilesLine)) {
 		return "Checking your mods' files.";
@@ -2093,7 +2335,7 @@ bool NetLobby::HasContentFor(const Setup& setup) {
 bool NetLobby::LaunchGame() {
 	const GameActivity* activityPreset = dynamic_cast<const GameActivity*>(g_PresetMan.GetEntityPreset(s_Setup.ActivityClass, s_Setup.ActivityPreset));
 	const Scene* scene = dynamic_cast<const Scene*>(g_PresetMan.GetEntityPreset("Scene", s_Setup.ScenePreset));
-	if (!s_GameIsToStart || !activityPreset || !scene || !s_Roster.CanStart(*activityPreset) ||
+	if (!s_GameIsToStart || s_ReadyGeneration != DataModule::SceneGeneration() || !activityPreset || !scene || !s_Roster.CanStart(*activityPreset) ||
 	    !MatchesReadySetup(s_Roster.GetSetup(), s_Setup) || !GetDisagreement().empty()) {
 		return false;
 	}

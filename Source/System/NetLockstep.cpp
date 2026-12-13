@@ -192,6 +192,7 @@ namespace {
 	std::string s_ControlSchemeTexts[c_PlayerCount]; //!< The control scheme that each player's machine asked for, as text. Empty for mouse and keyboard.
 	bool s_ControlSchemesAreTakenOver = false; //!< Whether the control schemes are the game's, and the players' own are to be put back.
 	Clock::time_point s_LastHeardFrom; //!< When something last arrived from the other machine.
+	uint64_t s_LaunchSceneHash = 0; //!< Full qualified scene agreement for both launch transports.
 	bool s_PeerIsGone = false; //!< Whether the other machine has disconnected.
 	std::atomic<bool> s_SendWasRefused = false; //!< Whether the other machine refused something that it was sent, which a machine does when the game on it is no longer there.
 	std::string s_PeerName = c_NoPeerName; //!< What the other machine's player is called.
@@ -1567,6 +1568,7 @@ bool NetLockstep::AwaitLaunch() {
 	}
 	digest.Add(g_ActivityMan.GetActivity()->GetPresetName());
 	digest.Add(g_SceneMan.GetScene()->GetPresetName());
+	digest.Add(s_LaunchSceneHash);
 	digest.Add(GetStateHash());
 	s_Match->Loaded(digest.GetHash());
 	s_Match->OnMismatch([](int slot, Tick tick, uint64_t local, uint64_t peer) {
@@ -1926,8 +1928,18 @@ void NetLockstep::BeginSimUpdate() {
 		}
 	}
 
-	if (s_SimUpdate == 1 && !s_Epoch && !(s_Match ? AwaitLaunch() : MeetAtStart())) {
-		return;
+	if (s_SimUpdate == 1 && !s_Epoch) {
+		const Scene* scene = g_SceneMan.GetScene();
+		const auto hash = scene ? NetLobby::SceneAgreement(*scene) : std::nullopt;
+		if (!hash) {
+			s_Desynced = true;
+			EndGame("Cannot verify " + (scene ? scene->GetPresetName() : std::string("the selected map")) + ". Install the same map version.", "desync");
+			return;
+		}
+		s_LaunchSceneHash = *hash;
+		if (!(s_Match ? AwaitLaunch() : MeetAtStart())) {
+			return;
+		}
 	}
 	std::string extraLines = AdaptInputDelay();
 	s_Report.LargestDelay = std::max(s_Report.LargestDelay, s_InputDelay);

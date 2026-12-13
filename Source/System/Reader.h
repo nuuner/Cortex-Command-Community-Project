@@ -4,11 +4,15 @@
 #include <string>
 #include <memory>
 #include <set>
+#include <optional>
+#include <vector>
 #include <stack>
 #include <istream>
 #include <string_view>
 
 namespace RTE {
+
+	class Entity;
 
 	using ProgressCallback = std::function<void(std::string, bool)>; //!< Convenient name definition for the progress report callback function.
 
@@ -19,6 +23,21 @@ namespace RTE {
 		/// Gets every module file that a Reader has opened so far: the INI that the game actually loaded, as opposed to whatever else is in a mod's folder.
 		/// @return The paths, from the working directory with forward slashes.
 		static std::set<std::string> GetModuleFilesRead();
+
+		/// One loaded definition or asset. Preserve the exact dependencies seen by
+		/// this read, even when a later reload replaces a referenced preset.
+		struct Source {
+			std::string Path;
+			std::string Name;
+			bool Text;
+			std::optional<uint64_t> LoadedHash;
+			std::vector<std::shared_ptr<const Source>> Dependencies;
+
+			static std::shared_ptr<Source> Open(const std::string& path, const std::string& name, bool text);
+			std::optional<uint64_t> Hash() const;
+		};
+		static std::shared_ptr<const Source> LoadedSource(const std::string& path);
+		void NotePresetDependency(const Entity& preset);
 
 #pragma region Creation
 		/// Constructor method used to instantiate a Reader object in system memory. Create() should be called before using the object.
@@ -295,6 +314,8 @@ namespace RTE {
 			int PreviousIndent; //!< Count of tabs encountered on the last line DiscardEmptySpace() discarded.
 		};
 
+		std::shared_ptr<Source> m_Source;
+		std::stack<std::shared_ptr<Source>> m_SourceStack;
 		std::unique_ptr<std::istream> m_Stream; //!< Currently used stream, is not on the StreamStack until a new stream is opened.
 		std::stack<StreamInfo> m_StreamStack; //!< Stack of open streams in this Reader, each one representing a file opened to read from within another.
 		bool m_EndOfStreams; //!< All streams have been depleted.

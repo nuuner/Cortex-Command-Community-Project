@@ -8,8 +8,22 @@
 #include <System/Semver200/semver200.h>
 
 #include <set>
+#include <atomic>
 
 using namespace RTE;
+
+namespace {
+	std::atomic<uint64_t> s_SceneGeneration{0};
+}
+
+uint64_t DataModule::SceneGeneration() {
+	return s_SceneGeneration.load();
+}
+
+std::shared_ptr<const Reader::Source> DataModule::GetSource(const Entity& preset) const {
+	auto it = m_Sources.find(&preset);
+	return it == m_Sources.end() ? nullptr : it->second;
+}
 
 const std::string DataModule::c_ClassName = "DataModule";
 
@@ -37,6 +51,10 @@ void DataModule::Clear() {
 	m_ModuleID = -1;
 	m_IconFile.Reset();
 	m_Icon = nullptr;
+	if (!m_Sources.empty()) {
+		m_Sources.clear();
+		++s_SceneGeneration;
+	}
 	m_PresetList.clear();
 	m_EntityList.clear();
 	m_TypeMap.clear();
@@ -282,6 +300,12 @@ bool DataModule::AddEntityPreset(Entity* entityToAdd, bool overwriteSame, const 
 	if (entityToAdd->GetPresetName() == "None" || entityToAdd->GetPresetName().empty() || !entityToAdd->IsOriginalPreset()) {
 		return false;
 	}
+	auto recordSource = [&](Entity* preset) {
+		if (m_FileName == c_UserScenesModuleName) {
+			m_Sources[preset] = Reader::LoadedSource(readFromFile);
+			++s_SceneGeneration;
+		}
+	};
 	bool entityAdded = false;
 
 	if (Entity* existingEntity = GetEntityIfExactType(entityToAdd->GetClassName(), entityToAdd->GetPresetName())) {
@@ -292,6 +316,7 @@ bool DataModule::AddEntityPreset(Entity* entityToAdd, bool overwriteSame, const 
 			entityToAdd->Clone(existingEntity);
 			// Make sure the existing one is still marked as the Original Preset
 			existingEntity->m_IsOriginalPreset = true;
+			recordSource(existingEntity);
 			// Alter the instance entry to reflect the data file location of the new definition
 			if (readFromFile != "Same") {
 				std::list<PresetEntry>::iterator itr = m_PresetList.begin();
@@ -321,6 +346,7 @@ bool DataModule::AddEntityPreset(Entity* entityToAdd, bool overwriteSame, const 
 		m_PresetList.push_back(PresetEntry(entityClone, readFromFile != "Same" ? readFromFile : m_PresetList.back().m_FileReadFrom));
 		m_EntityList.push_back(entityClone);
 		entityAdded = AddToTypeMap(entityClone);
+		recordSource(entityClone);
 		RTEAssert(entityAdded, "Unexpected problem while adding Entity instance \"" + entityToAdd->GetPresetName() + "\" to the type map of data module: " + m_FileName);
 	}
 	return entityAdded;

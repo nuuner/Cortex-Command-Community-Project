@@ -1,10 +1,15 @@
 #include "Reader.h"
+#include "DataModule.h"
+#include "DeterminismChecker.h"
+#include "Entity.h"
+#include "RTETools.h"
 #include "ConsoleMan.h"
 #include "PresetMan.h"
 #include "SettingsMan.h"
 #include "System.h"
 #include "UntrustedInput.h"
 
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <mutex>
@@ -15,11 +20,81 @@ namespace {
 	std::mutex s_ModuleFilesReadMutex;
 	std::set<std::string> s_ModuleFilesRead; //!< Every module file a Reader opened, for the lobby to hash what the game loaded.
 
+	// Presets are registered on the parser's thread. A weak reference lets
+	// DataModule bind the source even if the last line popped the include.
+	thread_local std::unordered_map<std::string, std::weak_ptr<Reader::Source>> s_LoadedSources;
+
+	std::shared_ptr<Reader::Source> TrackSource(const std::string& path) {
+		const auto name = path.substr(path.find('/') + 1);
+		auto source = Reader::Source::Open(path, name, true);
+		s_LoadedSources[path] = source;
+		return source;
+	}
+
 	void NoteModuleFileRead(const std::string& filePath) {
 		std::lock_guard<std::mutex> lock(s_ModuleFilesReadMutex);
 		s_ModuleFilesRead.insert(filePath);
 	}
 } // namespace
+
+std::shared_ptr<Reader::Source> Reader::Source::Open(const std::string& path, const std::string& name, bool text) {
+	auto source = std::make_shared<Source>();
+	source->Path = path;
+	source->Name = name;
+	source->Text = text;
+	source->LoadedHash = source->Hash();
+	return source;
+}
+
+std::optional<uint64_t> Reader::Source::Hash() const {
+	try {
+		if (!std::filesystem::is_regular_file(Path)) {
+			return std::nullopt;
+		}
+		std::ifstream stream(Path, std::ios::binary);
+		if (!stream) {
+			return std::nullopt;
+		}
+		StateHasher digest;
+		char block[16384];
+		do {
+			stream.read(block, sizeof(block));
+			auto end = block + stream.gcount();
+			if (Text) {
+				end = std::remove(block, end, '\r');
+			}
+			digest.AddBytes(block, end - block);
+		} while (stream);
+		if (stream.eof() && !stream.bad()) {
+			return digest.GetHash();
+		}
+	} catch (const std::exception&) {
+		// An unreadable source has no identity.
+	}
+	return std::nullopt;
+}
+
+std::shared_ptr<const Reader::Source> Reader::LoadedSource(const std::string& path) {
+	auto it = s_LoadedSources.find(path);
+	return it == s_LoadedSources.end() ? nullptr : it->second.lock();
+}
+
+void Reader::NotePresetDependency(const Entity& preset) {
+	if (!m_Source) {
+		return;
+	}
+	if (preset.GetModuleID() < 0) {
+		m_Source->LoadedHash.reset();
+		return;
+	}
+	const auto* module = g_PresetMan.GetDataModule(preset.GetModuleID());
+	if (module && module->IsUserdata()) {
+		auto dependency = module->GetSource(preset);
+		if (dependency != m_Source) {
+			m_Source->Dependencies.push_back(dependency);
+		}
+	}
+}
 
 std::set<std::string> Reader::GetModuleFilesRead() {
 	std::lock_guard<std::mutex> lock(s_ModuleFilesReadMutex);
@@ -27,6 +102,7 @@ std::set<std::string> Reader::GetModuleFilesRead() {
 }
 
 void Reader::Clear() {
+	m_Source.reset();
 	m_Stream = nullptr;
 	m_FilePath.clear();
 	m_CurrentLine = 1;
@@ -78,6 +154,7 @@ int Reader::Create(const std::string& fileName, bool overwrites, const ProgressC
 	int result = Create(std::make_unique<std::ifstream>(m_FilePath), fileName, overwrites, progressCallback, failOK);
 	if (result == 0 && !m_NonModulePath) {
 		NoteModuleFileRead(m_FilePath);
+		m_Source = m_DataModuleName == c_UserScenesModuleName ? TrackSource(m_FilePath) : nullptr;
 	}
 	return result;
 }
@@ -359,6 +436,9 @@ void Reader::ReportError(const std::string& errorDesc) const {
 		}
 		return;
 	}
+	if (m_Source) {
+		m_Source->LoadedHash.reset();
+	}
 	if (!m_CanFail) {
 		RTEAbort(errorDesc + "\nError happened in " + m_FilePath + " at line " + std::to_string(m_CurrentLine) + "!");
 	} else {
@@ -387,6 +467,17 @@ bool Reader::CheckStrictNumber(double value, double limit) {
 }
 
 bool Reader::CheckPath(const std::string& path, std::string_view requiredExtension) {
+	if (m_Source) {
+		auto full = g_PresetMan.GetFullModulePath(path);
+		const auto extension = std::filesystem::path(full).extension().string();
+		if (StringsEqualCaseInsensitive(extension, ".png") || StringsEqualCaseInsensitive(extension, ".bmp")) {
+			const auto id = g_PresetMan.GetModuleIDFromPath(full);
+			if (id < 0 || g_PresetMan.GetDataModule(id)->IsUserdata()) {
+				const auto name = full.substr(full.find('/') + 1);
+				m_Source->Dependencies.push_back(Source::Open(full, name, false));
+			}
+		}
+	}
 	if (m_Strict && !UntrustedInput::IsSafeModulePath(path, requiredExtension)) {
 		ReportError("The path \"" + path.substr(0, 128) + "\" isn't a " + (requiredExtension.empty() ? "file" : std::string(requiredExtension)) + " inside a loaded module");
 		return false;
@@ -440,6 +531,12 @@ bool Reader::StartIncludeFile() {
 	}
 
 	NoteModuleFileRead(m_FilePath);
+	m_SourceStack.push(m_Source);
+	if (m_Source) {
+		auto child = TrackSource(m_FilePath);
+		m_Source->Dependencies.push_back(child);
+		m_Source = std::move(child);
+	}
 
 	// Line counting starts with 1, not 0
 	m_CurrentLine = 1;
@@ -470,6 +567,8 @@ bool Reader::EndIncludeFile() {
 		return false;
 	}
 
+	m_Source = m_SourceStack.top();
+	m_SourceStack.pop();
 	// Replace the current included stream with the parent one
 	m_Stream.reset(m_StreamStack.top().Stream);
 	m_FilePath = m_StreamStack.top().FilePath;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ContentFile.h"
+#include "Reader.h"
 #include "Constants.h"
 
 #include <array>
@@ -26,6 +27,10 @@ namespace RTE {
 		friend struct SystemLuaBindings;
 
 	public:
+		/// Changes whenever loaded user scene content is replaced or extended.
+		static uint64_t SceneGeneration();
+		std::shared_ptr<const Reader::Source> GetSource(const Entity& preset) const;
+
 		SerializableClassNameGetter;
 		SerializableOverrideMethods;
 
@@ -275,6 +280,7 @@ namespace RTE {
 		/// Ordered list of all owned Entity instances, ordered by the sequence of their reading - really now with overwriting?.
 		/// This is used to be able to write back all of them in proper order into their respective files in the DataModule when writing this.
 		/// The Entity instances ARE owned by this list.
+		std::unordered_map<const Entity*, std::shared_ptr<const Reader::Source>> m_Sources;
 		std::list<PresetEntry> m_PresetList;
 
 		/// Map of class names and map of instance template names and actual Entity instances that were read for this DataModule.
