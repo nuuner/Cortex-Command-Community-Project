@@ -1252,19 +1252,18 @@ void ScenarioActivityConfigGUI::DrawLobbyGrid() {
 	// Preserve the native 30x25 device artwork and hit targets. Give each
 	// occupied slot its team colour, including the host's CPU assignments.
 	auto* buffer = g_FrameMan.GetBackBuffer32();
-	const std::array teamColors{makecol(139, 51, 61), makecol(80, 107, 30), makecol(40, 84, 132), makecol(130, 102, 29), c_GUIColorBlue};
+	const std::array teamColors{makecol(139, 51, 61), makecol(80, 107, 30), makecol(40, 84, 132), makecol(130, 102, 29)};
 	for (int slot = 0; slot < PlayerColumns::PlayerColumnCount; ++slot) {
 		for (int team = 0; team < TeamRows::TeamRowCount; ++team) {
 			auto* cell = m_PlayerBoxes[slot][team];
-			if (team != DisabledTeam && (!m_SelectedActivity->TeamActive(team) || (team == m_LockedCPUTeam && slot != PlayerCPU))) {
+			if (team == DisabledTeam || !m_SelectedActivity->TeamActive(team) || (team == m_LockedCPUTeam && slot != PlayerCPU)) {
 				continue;
 			}
-			const int x = cell->GetXPos();
-			const int y = cell->GetYPos();
-			const bool occupied = cell->GetDrawType() == GUICollectionBox::Image;
-			const int color = occupied ? teamColors[team] : cell->GetDrawColor() == c_GUIColorLightBlue ? c_GUIColorLightBlue : c_GUIColorDarkBlue;
-			rectfill(buffer, x - 1, y + 1, x + 30, y + 24, color);
-			if (occupied) {
+			// Leave empty cells and hover feedback to the single-player grid.
+			if (cell->GetDrawType() == GUICollectionBox::Image) {
+				const int x = cell->GetXPos();
+				const int y = cell->GetYPos();
+				rectfill(buffer, x - 1, y + 1, x + 30, y + 24, teamColors[team]);
 				cell->Draw(m_GUIControlManager->GetScreen());
 			}
 		}
