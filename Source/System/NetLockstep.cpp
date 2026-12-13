@@ -2263,7 +2263,7 @@ void NetLockstep::BeginSimUpdate() {
 		const auto hash = scene ? NetLobby::SceneAgreement(*scene) : std::nullopt;
 		if (!hash) {
 			s_Desynced = true;
-			EndGame("Cannot verify " + (scene ? scene->GetPresetName() : std::string("the selected map")) + ". Install the same map version.", "desync");
+			EndGame("Cannot verify " + (scene ? scene->GetPresetName() : std::string("the selected map")) + ". Reload the game after saving or installing the map.", "desync");
 			return;
 		}
 		s_LaunchSceneHash = *hash;

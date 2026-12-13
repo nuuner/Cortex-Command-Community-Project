@@ -68,11 +68,11 @@ namespace {
 	}
 } // namespace
 
-std::shared_ptr<Reader::Source> Reader::Source::Open(const std::string& path, const std::string& name, bool text) {
+std::shared_ptr<Reader::Source> Reader::Source::Bitmap(const std::string& path) {
 	auto source = std::make_shared<Source>();
 	source->Path = path;
-	source->Name = name;
-	source->Text = text;
+	source->Name = path.substr(path.find('/') + 1);
+	source->Text = false;
 	source->LoadedHash = source->Hash();
 	return source;
 }
@@ -110,7 +110,7 @@ void Reader::NotePresetDependency(const Entity& preset) {
 	if (module && module->IsUserdata()) {
 		auto dependency = module->GetSource(preset);
 		if (dependency != m_Source) {
-			m_Source->Dependencies.push_back(dependency);
+			m_Source->Presets.push_back(dependency);
 		}
 	}
 }
@@ -487,18 +487,21 @@ bool Reader::CheckStrictNumber(double value, double limit) {
 	return !m_Stream->fail();
 }
 
-bool Reader::CheckPath(const std::string& path, std::string_view requiredExtension) {
-	if (m_Source) {
-		auto full = g_PresetMan.GetFullModulePath(path);
-		const auto extension = std::filesystem::path(full).extension().string();
-		if (StringsEqualCaseInsensitive(extension, ".png") || StringsEqualCaseInsensitive(extension, ".bmp")) {
-			const auto id = g_PresetMan.GetModuleIDFromPath(full);
-			if (id < 0 || g_PresetMan.GetDataModule(id)->IsUserdata()) {
-				const auto name = full.substr(full.find('/') + 1);
-				m_Source->Dependencies.push_back(Source::Open(full, name, false));
-			}
-		}
+std::weak_ptr<Reader::Source::Frames> Reader::NoteBitmap(const std::string& path) {
+	if (!m_Source) {
+		return {};
 	}
+	const auto id = g_PresetMan.GetModuleIDFromPath(path);
+	if (id >= 0 && !g_PresetMan.GetDataModule(id)->IsUserdata()) {
+		return {};
+	}
+	auto frames = std::make_shared<Source::Frames>();
+	frames->push_back(Source::Bitmap(path));
+	m_Source->Images.push_back(frames);
+	return frames;
+}
+
+bool Reader::CheckPath(const std::string& path, std::string_view requiredExtension) {
 	if (m_Strict && !UntrustedInput::IsSafeModulePath(path, requiredExtension)) {
 		ReportError("The path \"" + path.substr(0, 128) + "\" isn't a " + (requiredExtension.empty() ? "file" : std::string(requiredExtension)) + " inside a loaded module");
 		return false;

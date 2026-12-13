@@ -25,6 +25,7 @@ std::unordered_map<std::string, FMOD::Sound*> ContentFile::s_LoadedSamples;
 std::unordered_map<size_t, std::string> ContentFile::s_PathHashes;
 
 void ContentFile::Clear() {
+	m_ParsedFrames.reset();
 	m_DataPath.clear();
 	m_DataPathExtension.clear();
 	m_DataPathWithoutExtension.clear();
@@ -69,6 +70,16 @@ void ContentFile::FreeAllLoadedSounds() {
 	s_LoadedSamples.clear();
 }
 
+namespace {
+	std::string ResolveBitmapPath(const std::string& path, const std::string& extension) {
+		if (!System::PathExistsCaseSensitive(path)) {
+			const auto alternate = path.substr(0, path.size() - extension.size()) + (extension == ".png" ? ".bmp" : ".png");
+			return System::PathExistsCaseSensitive(alternate) ? alternate : std::string{};
+		}
+		return path;
+	}
+}
+
 int ContentFile::ReadProperty(const std::string_view& propName, Reader& reader) {
 	StartPropertyList(return Serializable::ReadProperty(propName, reader));
 
@@ -77,6 +88,11 @@ int ContentFile::ReadProperty(const std::string_view& propName, Reader& reader) 
 		std::string dataPath = reader.ReadPropValue();
 		if (reader.CheckPath(dataPath)) {
 			SetDataPath(dataPath);
+			m_ParsedFrames.reset();
+			if (reader.TracksSource() && (StringsEqualCaseInsensitive(m_DataPathExtension, ".png") || StringsEqualCaseInsensitive(m_DataPathExtension, ".bmp"))) {
+				const auto resolved = ResolveBitmapPath(m_DataPath, m_DataPathExtension);
+				m_ParsedFrames = reader.NoteBitmap(resolved.empty() ? m_DataPath : resolved);
+			}
 		}
 	});
 	MatchProperty("IsMemoryPNG", { reader >> m_IsMemoryPNG; });
@@ -242,6 +258,10 @@ void ContentFile::ReloadAllBitmaps() {
 }
 
 BITMAP* ContentFile::GetAsBitmap(int conversionMode, bool storeBitmap, const std::string& dataPathToSpecificFrame) {
+	return LoadFrame(conversionMode, storeBitmap, dataPathToSpecificFrame, nullptr);
+}
+
+BITMAP* ContentFile::LoadFrame(int conversionMode, bool storeBitmap, const std::string& dataPathToSpecificFrame, Reader::Source::Frames* frames) {
 	if (m_DataPath.empty()) {
 		return nullptr;
 	}
@@ -271,17 +291,14 @@ BITMAP* ContentFile::GetAsBitmap(int conversionMode, bool storeBitmap, const std
 	}
 
 	if (returnBitmap == nullptr) {
-		if (!System::PathExistsCaseSensitive(dataPathToLoad)) {
-			const std::string dataPathWithoutExtension = dataPathToLoad.substr(0, dataPathToLoad.length() - m_DataPathExtension.length());
-			const std::string altFileExtension = (m_DataPathExtension == ".png") ? ".bmp" : ".png";
-
-			if (System::PathExistsCaseSensitive(dataPathWithoutExtension + altFileExtension)) {
-				g_ConsoleMan.AddLoadWarningLogExtensionMismatchEntry(m_DataPath, m_FormattedReaderPosition, altFileExtension);
-				SetDataPath(m_DataPathWithoutExtension + altFileExtension);
-				dataPathToLoad = dataPathWithoutExtension + altFileExtension;
-			} else {
-				RTEAbort("Failed to find image file with following path and name:\n\n" + dataPathToLoad + " or " + altFileExtension + "\n" + m_FormattedReaderPosition);
-			}
+		const auto resolved = ResolveBitmapPath(dataPathToLoad, m_DataPathExtension);
+		if (resolved.empty()) {
+			RTEAbort("Failed to find image file with following path and name:\n\n" + dataPathToLoad + "\n" + m_FormattedReaderPosition);
+		} else if (resolved != dataPathToLoad) {
+			const auto extension = std::filesystem::path(resolved).extension().string();
+			g_ConsoleMan.AddLoadWarningLogExtensionMismatchEntry(m_DataPath, m_FormattedReaderPosition, extension);
+			SetDataPath(m_DataPathWithoutExtension + extension);
+			dataPathToLoad = resolved;
 		}
 		returnBitmap = LoadAndReleaseBitmap(conversionMode, dataPathToLoad); // NOTE: This takes ownership of the bitmap file
 
@@ -291,6 +308,9 @@ BITMAP* ContentFile::GetAsBitmap(int conversionMode, bool storeBitmap, const std
 		}
 	}
 
+	if (frames) {
+		frames->push_back(Reader::Source::Bitmap(dataPathToLoad));
+	}
 	return returnBitmap;
 }
 
@@ -299,6 +319,11 @@ void ContentFile::GetAsAnimation(std::vector<BITMAP*>& vectorToFill, int frameCo
 		return;
 	}
 	vectorToFill.reserve(frameCount);
+	auto frames = m_ParsedFrames.lock();
+	m_ParsedFrames.reset();
+	if (frames) {
+		frames->clear();
+	}
 
 	if (frameCount == 1) {
 		// Check for 000 in the file name in case it is part of an animation but the FrameCount was set to 1. Do not warn about this because it's normal operation, but warn about incorrect extension.
@@ -312,12 +337,12 @@ void ContentFile::GetAsAnimation(std::vector<BITMAP*>& vectorToFill, int frameCo
 				SetDataPath(m_DataPathWithoutExtension + "000" + altFileExtension);
 			}
 		}
-		vectorToFill.emplace_back(GetAsBitmap(conversionMode));
+		vectorToFill.emplace_back(LoadFrame(conversionMode, true, {}, frames.get()));
 	} else {
 		char framePath[1024];
 		for (int frameNum = 0; frameNum < frameCount; ++frameNum) {
 			std::snprintf(framePath, sizeof(framePath), "%s%03i%s", m_DataPathWithoutExtension.c_str(), frameNum, m_DataPathExtension.c_str());
-			vectorToFill.emplace_back(GetAsBitmap(conversionMode, true, framePath));
+			vectorToFill.emplace_back(LoadFrame(conversionMode, true, framePath, frames.get()));
 		}
 	}
 }

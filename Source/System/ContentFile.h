@@ -186,6 +186,11 @@ namespace RTE {
 		static std::unordered_map<std::string, SDL_Surface*> s_MemoryPNGs; //!< Static map containing in-memory PNG files for save/load
 		static std::unordered_map<std::string, FMOD::Sound*> s_LoadedSamples; //!< Static map containing all the already loaded FSOUND_SAMPLEs and their paths.
 
+		// During preset creation the animation loader replaces the provisional
+		// single-image dependency with the actual frame paths.
+		std::weak_ptr<Reader::Source::Frames> m_ParsedFrames;
+		BITMAP* LoadFrame(int conversionMode, bool storeBitmap, const std::string& path, Reader::Source::Frames* frames);
+
 		std::string m_DataPath; //!< The path to this ContentFile's data file. In the case of an animation, this filename/name will be appended with 000, 001, 002 etc.
 		std::string m_DataPathExtension; //!< The extension of the data file of this ContentFile's path.
 		std::string m_DataPathWithoutExtension; //!< The path to this ContentFile's data file without the file's extension.

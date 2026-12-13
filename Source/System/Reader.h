@@ -33,10 +33,17 @@ namespace RTE {
 			std::optional<uint64_t> LoadedHash;
 			std::vector<std::shared_ptr<const Source>> Dependencies;
 
-			static std::shared_ptr<Source> Open(const std::string& path, const std::string& name, bool text);
+			// DataModule owns referenced presets. A child INI can copy a preset
+			// from its parent without keeping the whole include tree alive.
+			std::vector<std::weak_ptr<const Source>> Presets;
+			using Frames = std::vector<std::shared_ptr<const Source>>;
+			std::vector<std::shared_ptr<const Frames>> Images;
+			static std::shared_ptr<Source> Bitmap(const std::string& path);
 			std::optional<uint64_t> Hash() const;
 		};
 		static std::shared_ptr<const Source> LoadedSource(const std::string& path);
+		bool TracksSource() const { return bool(m_Source); }
+		std::weak_ptr<Source::Frames> NoteBitmap(const std::string& path);
 		void NotePresetDependency(const Entity& preset);
 
 #pragma region Creation

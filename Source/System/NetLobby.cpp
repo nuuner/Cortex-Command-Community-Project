@@ -26,6 +26,7 @@
 #include "Reader.h"
 #include "System.h"
 
+#include <SDL3/SDL.h>
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
@@ -266,6 +267,12 @@ namespace {
 				return std::nullopt;
 			}
 			pending.insert(pending.end(), source->Dependencies.begin(), source->Dependencies.end());
+			for (const auto& preset: source->Presets) {
+				pending.push_back(preset.lock());
+			}
+			for (const auto& frames: source->Images) {
+				pending.insert(pending.end(), frames->begin(), frames->end());
+			}
 		}
 		for (const auto& [name, source]: files) {
 			if (source->Hash() != source->LoadedHash) {
@@ -293,25 +300,31 @@ namespace {
 
 	struct SceneCheck {
 		uint64_t generation = 0;
-		std::map<std::string, SceneHash> cache;
+		std::string selected;
+		std::optional<SceneHash> result; // No result, failed verification or a verified hash.
 		SceneBinding request{};
 		std::future<SceneHash> pending;
 
 		std::string Poll(const NetLobby::Setup& setup) {
 			const auto current = DataModule::SceneGeneration();
-			if (generation != current) {
+			if (generation != current || selected != setup.ScenePreset) {
+				selected = setup.ScenePreset;
+				request = {};
 				generation = current;
-				cache.clear();
+				result.reset();
 			}
 			const auto& name = setup.ScenePreset;
 			if (pending.valid() && pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
 				auto hash = pending.get();
 				if (request.Matches(setup, generation)) {
-					cache.emplace(name, hash);
+					result.emplace(hash);
 				}
 			}
-			if (auto entry = cache.find(name); entry != cache.end()) {
-				return SceneLine(name, entry->second);
+			if (name.empty()) {
+				return {};
+			}
+			if (result) {
+				return SceneLine(name, *result);
 			}
 			// Never destroy a running async future on the menu thread. A change
 			// while hashing discards the old result before starting the next read.
@@ -323,7 +336,7 @@ namespace {
 				auto sources = SceneSources(*scene);
 				if (sources.empty() || !sources.front()) {
 					const auto hash = HashSceneSources(name, sources);
-					cache.emplace(name, hash);
+					result.emplace(hash);
 					return SceneLine(name, hash);
 				}
 				request = {name, setup.Revision, generation};
@@ -1972,9 +1985,8 @@ std::optional<uint64_t> NetLobby::SceneAgreement(const Scene& scene) {
 	const auto name = scene.GetModuleAndPresetName();
 	const auto hash = HashSceneSources(name, SceneSources(scene));
 	if (s_State == State::Playing) {
-		const auto found = s_SceneCheck.cache.find(name);
 		if (name != s_Setup.ScenePreset || s_ReadyGeneration != DataModule::SceneGeneration() ||
-		    found == s_SceneCheck.cache.end() || found->second != hash) {
+		    s_SceneCheck.selected != name || !s_SceneCheck.result || *s_SceneCheck.result != hash) {
 			return std::nullopt;
 		}
 	}
@@ -1983,7 +1995,7 @@ std::optional<uint64_t> NetLobby::SceneAgreement(const Scene& scene) {
 
 std::string NetLobby::GetAgreementText() {
 	std::ostringstream text;
-	if ((IsJoined() || IsHosting()) && !s_Setup.ScenePreset.empty()) {
+	if (IsJoined() || IsHosting()) {
 		text << s_SceneCheck.Poll(s_Setup);
 	}
 	text << "game version\t" << c_VersionString << "\n";
@@ -2146,6 +2158,23 @@ bool NetLobby::CheckModFilesAgreement() {
 		}
 		expect("ready after check", check.Poll(selection) == SceneLine(scene, placed));
 	}
+	auto select = [&](const std::string& name) {
+		selection.ScenePreset = name;
+		++selection.Revision;
+		auto line = check.Poll(selection);
+		while (check.pending.valid()) {
+			check.pending.wait();
+			line = check.Poll(selection);
+		}
+		return line;
+	};
+	select("UserScenes.rte/Hills");
+	std::filesystem::remove("Userdata/UserScenes.rte/ground.png");
+	expect("reselect deleted asset", select(scene) == SceneLine(scene, std::nullopt));
+	select("UserScenes.rte/Hills");
+	write("Userdata/UserScenes.rte/ground.png", "pixels");
+	expect("reselect restored asset", select(scene) == SceneLine(scene, placed));
+	expect("reload guidance", DescribeDisagreement(SceneLine(scene, std::nullopt), SceneLine(scene, placed), "Host").find("Reload") != std::string::npos);
 	std::filesystem::remove("Userdata/UserScenes.rte/ground.png");
 	const auto missingA = fingerprint(), missingB = fingerprint();
 	const auto failed = SceneLine(scene, missingA);
@@ -2155,6 +2184,28 @@ bool NetLobby::CheckModFilesAgreement() {
 		check.pending.wait();
 		expect("reload failed", check.Poll(selection) == failed);
 	}
+	write("Userdata/UserScenes.rte/ground.bmp", "alternate");
+	const auto fallback = fingerprint();
+	write("Userdata/UserScenes.rte/ground.bmp", "changed");
+	const auto newFallback = fingerprint();
+	expect("alternate extension", fallback && newFallback && newFallback != fallback);
+	// A real indexed bitmap lets TerrainDebris exercise the frame loader
+	// before any renderer or palette manager has been constructed.
+	auto frame = SDL_CreateSurface(2, 2, SDL_PIXELFORMAT_INDEX8);
+	SDL_CreateSurfacePalette(frame);
+	SDL_FillSurfaceRect(frame, nullptr, 1);
+	expect("first frame", SDL_SaveBMP(frame, "Userdata/UserScenes.rte/rock000.bmp"));
+	expect("second frame", SDL_SaveBMP(frame, "Userdata/UserScenes.rte/rock001.bmp"));
+	SDL_DestroySurface(frame);
+	write("Userdata/UserScenes.rte/Base.ini", "AddScene = Scene\n\tPresetName = Hills\n\tTerrain = SLTerrain\n\t\tAddTerrainDebris = TerrainDebris\n\t\t\tDebrisFile = ContentFile\n\t\t\t\tFilePath = UserScenes.rte/rock.bmp\n\t\t\tDebrisPieceCount = 2\n");
+	const auto numbered = fingerprint();
+	expect("numbered only", numbered.has_value());
+	write("Userdata/UserScenes.rte/rock.bmp", "unused");
+	const auto withLiteral = fingerprint();
+	expect("unused literal", withLiteral && withLiteral == numbered);
+	std::ofstream("Userdata/UserScenes.rte/rock001.bmp", std::ios::app) << "extra";
+	const auto newFrame = fingerprint();
+	expect("second frame counted", newFrame && newFrame != withLiteral);
 	expect("named scene", DescribeDisagreement(SceneLine(scene, first), SceneLine(scene, 42), "Host").find("Cliffs") != std::string::npos);
 	NetRoster roster;
 	roster.Join(123, 2);
@@ -2204,7 +2255,7 @@ std::string NetLobby::DescribeDisagreement(const std::string& ownText, const std
 	     ownValues["scene copy"] != peerValues["scene copy"] || ownValues["scene"] != peerValues["scene"])) {
 		const auto map = ShortPresetName(ownValues["scene"]).substr(0, 80);
 		if (ownValues.contains("invalid scene")) {
-			return "Cannot verify " + map + ". Install the same map version.";
+			return "Cannot verify " + map + ". Reload the game after saving or installing the map.";
 		}
 		return map + (IsHosting() ? " differs from " + peerName + "'s copy." : " differs from the host’s copy.") + " Install the same map version.";
 	}
