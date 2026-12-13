@@ -11,6 +11,7 @@
 #include "ContentFile.h"
 #include "SLTerrain.h"
 #include "PathFinder.h"
+#include "TerrainSync.h"
 #include "MovableObject.h"
 #include "TerrainObject.h"
 #include "Deployment.h"
@@ -2369,6 +2370,64 @@ int Scene::SetOwnerOfAllDoors(int team, int player) {
 	return changedCount;
 }
 
+namespace {
+	template <typename OverrideDoors, typename RecalculateTeam>
+	void RecalculateTeamCosts(BITMAP* syncedMaterial, int teams, OverrideDoors overrideDoors, RecalculateTeam recalculate) {
+		std::vector<unsigned char> original;
+		if (syncedMaterial) {
+			original.reserve(static_cast<size_t>(syncedMaterial->w) * syncedMaterial->h);
+			for (int y = 0; y < syncedMaterial->h; ++y) {
+				original.insert(original.end(), syncedMaterial->line[y], syncedMaterial->line[y] + syncedMaterial->w);
+			}
+		}
+		for (int team = Activity::TeamOne; team < teams; ++team) {
+			overrideDoors(true, team);
+			recalculate(static_cast<Activity::Teams>(team));
+			overrideDoors(false, team);
+			// A redraw can cover damaged pixels. Each team must start with
+			// exactly the same material, including after the final redraw.
+			if (syncedMaterial) {
+				for (int y = 0; y < syncedMaterial->h; ++y) {
+					std::copy_n(original.data() + static_cast<size_t>(y) * syncedMaterial->w, syncedMaterial->w, syncedMaterial->line[y]);
+				}
+			}
+		}
+	}
+
+	void ResetCosts(Scene& scene, BITMAP* syncedMaterial) {
+		scene.GetPathFinder(Activity::NoTeam).RecalculateAllCosts();
+		RecalculateTeamCosts(syncedMaterial, Activity::MaxTeamCount,
+		    [](bool erase, int team) { g_MovableMan.OverrideMaterialDoors(erase, team); },
+		    [&](Activity::Teams team) { scene.GetPathFinder(team).RecalculateAllCosts(); });
+	}
+}
+
+bool TerrainSync::CheckDoorCosts() {
+	// Two door pixels, one destroyed. Redrawing the door fills both, but
+	// the other team must see only the intact pixel when calculating costs.
+	std::unique_ptr<BITMAP, decltype(&destroy_bitmap)> material(create_bitmap_ex(8, 2, 2), destroy_bitmap);
+	auto* row = material->line[1];
+	row[0] = 9;
+	row[1] = 0;
+	bool ownDoorErased = false;
+	bool otherTeamSawDamage = false;
+	auto overrideDoors = [&](bool erase, int team) {
+		if (team == Activity::TeamOne) {
+			row[0] = row[1] = erase ? 0 : 9;
+		} else if (!erase) {
+			row[0] = 7; // Also require restoration after the final team.
+		}
+	};
+	RecalculateTeamCosts(material.get(), 2, overrideDoors, [&](Activity::Teams team) {
+		if (team == Activity::TeamOne) {
+			ownDoorErased = row[0] == 0 && row[1] == 0;
+		} else {
+			otherTeamSawDamage = row[0] == 9 && row[1] == 0;
+		}
+	});
+	return ownDoorErased && otherTeamSawDamage && row[0] == 9 && row[1] == 0;
+}
+
 void Scene::RefreshSyncedTerrain() {
 	m_pTerrain->SetUpdated();
 	m_pTerrain->GetFGSceneLayer()->SetUpdated();
@@ -2380,29 +2439,14 @@ void Scene::RefreshSyncedTerrain() {
 	}
 	if (m_pPathFinders[0]) {
 		BlockUntilAllPathingRequestsComplete();
-		// ResetPathFinding temporarily erases and redraws team doors. Restore
-		// the authoritative material even if a door overlaps damaged pixels.
-		auto* material = m_pTerrain->GetMaterialBitmap();
-		std::vector<unsigned char> original;
-		original.reserve(static_cast<size_t>(material->w) * material->h);
-		for (int y = 0; y < material->h; ++y) {
-			original.insert(original.end(), material->line[y], material->line[y] + material->w);
-		}
-		ResetPathFinding();
-		for (int y = 0; y < material->h; ++y) {
-			std::copy_n(original.data() + static_cast<size_t>(y) * material->w, material->w, material->line[y]);
-		}
+		ResetCosts(*this, m_pTerrain->GetMaterialBitmap());
+		// All team costs now reflect the synchronized material.
 		m_pTerrain->GetUpdatedMaterialAreas().clear();
 	}
 }
 
 void Scene::ResetPathFinding() {
-	GetPathFinder(Activity::Teams::NoTeam).RecalculateAllCosts();
-	for (int team = Activity::Teams::TeamOne; team < Activity::Teams::MaxTeamCount; ++team) {
-		g_MovableMan.OverrideMaterialDoors(true, team);
-		GetPathFinder(static_cast<Activity::Teams>(team)).RecalculateAllCosts();
-		g_MovableMan.OverrideMaterialDoors(false, team);
-	}
+	ResetCosts(*this, nullptr);
 }
 
 void Scene::BlockUntilAllPathingRequestsComplete() {

@@ -29,5 +29,6 @@ namespace RTE::TerrainSync {
 	std::vector<uint64_t> Tiles(Groups groups);
 	std::string Encode(Groups groups, std::span<const uint32_t> indices);
 	bool Apply(Groups groups, std::string_view bytes, uint32_t& count);
+	bool CheckDoorCosts();
 	bool Check();
 }

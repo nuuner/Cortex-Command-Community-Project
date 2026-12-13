@@ -265,6 +265,10 @@ namespace RTE::TerrainSync {
 				}
 			}
 		}
+		if (!CheckDoorCosts()) {
+			std::cerr << "Terrain check failed: team two saw redrawn door material over damaged pixels." << std::endl;
+			return false;
+		}
 		if (!RebuildPacket::Check()) {
 			return false;
 		}
