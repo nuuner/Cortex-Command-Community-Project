@@ -1,18 +1,41 @@
 A test build of LAN and online multiplayer for the Cortex Command Community Project. Expect bugs.
 
-## New in Alpha 25
+## What changed from Alpha 24 to Alpha 25
 
-**All players need Alpha 25** (simulation version 24). Alpha 24 players cannot join. Online games still use the CCO3 lobby server. LAN works offline.
+**Everyone needs Alpha 25.** Update together and create a new lobby. Alpha 25 uses simulation version 24, so Alpha 24 clients cannot join. Online games still use the same CCO3 lobby service. LAN games work offline.
 
-- **Custom maps** — The lobby checks the selected scene and its terrain files before players can ready up. Everyone needs the same map installed.
-- **Before play** — If the same map generates different terrain, the host sends the affected tiles to the players who need them. Everyone waits until the terrain matches. This can add a little time to loading.
-- **During play** — The game checks the material, foreground and background of the terrain over 60 simulation updates, about one second at full speed. A mismatch can briefly pause the match while the host repairs it. Reports now identify which layer differed.
+### Find or host a game
 
-Some activities and mods can still desync for other reasons. Please include the scene, activity and player logs when reporting a problem.
+- Open **Multiplayer** to enter your name, choose controls, browse games or host. Filter by **All Games**, **LAN** or **Online**, or refresh the list. The browser now tells you when an online search has finished with no games.
+- Select a game to see its scene preview when available, activity, host and open slots. Full games and incompatible versions have joining disabled. If the selected host disappears, choose another game explicitly.
+- **Host Game** opens the familiar planet screen with activities that support multiplayer. Choose LAN, a public listing or a private code before picking a site. The picker remembers the previous activity and site when available. You can still host from **Scenario Battle**.
+- Use **Copy** in the lobby to share the six-character invite code. If hosting fails, the setup screen explains how to retry.
+
+### Set up a match together
+
+- The lobby uses the single-player team grid, device icons, difficulty and starting gold sliders, activity options, CPU controls, technology and AI skill settings. Guests see the host's settings and can change the choices they own.
+- Hosts can cycle through compatible sites with **Scene**. The lobby shows the scene preview, player count, names, open and closed slots, and each player's status. Your column is highlighted. Use **Join** or **Clear** to change your team. Empty cells use the single-player background. Team limits now apply when you choose a team, so Duel blocks a second player from joining an occupied team. Activities that allow teammates still support shared teams.
+- Guests can ready up or cancel Ready. The lobby explains what is holding up the start. Hosts can remove a guest by clicking their name and confirming.
+- **Lobby chat** lets you coordinate before launch. Press **Enter** or click **Send** in the lobby chat box. Messages support up to 80 printable ASCII characters. Sending a message keeps everyone ready, and a guest's draft survives a map change. Rapid repeat sends keep the draft for retry. Pasting into length-limited fields now follows the same rules as typing.
+
+### Custom maps and terrain
+
+- **Before Ready**, the game checks the selected custom scene and the files it uses, including included definitions, inherited presets and image frames. Reselecting a scene checks it again. A missing, unreadable or different copy blocks Ready and identifies the map. Install the same files on every machine.
+- **During loading**, the host compares the terrain layout and all three layers before play starts. If compatible copies generate different pixels, only players who need repairs receive the affected tiles. Everyone verifies the result before the first update. Incompatible layouts or starting states stop the launch.
+- **During play**, the game checks the terrain's material, foreground and background over 60 simulation updates, about one second at full speed. A persistent difference can briefly pause the match for repair. If a repair needs a full rebuild, it now includes all three terrain layers. The game checks the result, including fog, before play continues. Repairs affect the running match and leave installed files alone.
+- Recalculating paths for different teams now preserves damage to doors. Players retry missing state comparisons after packet loss so a later matching update cannot hide a missed terrain or fog check. Recovery retries missing acknowledgements, checks who sent each repair and rejects malformed tiles or extra compressed data.
+
+### Diagnostics and testing
+
+- Player logs and desync reports now distinguish launch problems from differences during play. They identify affected terrain layers, tile transfers by player and whether verification, repair or a rebuild succeeded. The log comparison and reporting tools read these details. The reporting opt-out also covers launch diagnostics. Use `-net-no-stats` to opt out.
+- New tests cover the hosting shortcut, team limits, lobby chat, map dependencies, lost messages, invalid terrain data and recovery. The multiplayer test tools now use simulation version 24 for listings, relay checks and match reports. A new benchmark measures startup time, simulation work and network traffic. The extra terrain check can increase loading time.
+- [Full Alpha 24 to Alpha 25 code comparison](https://github.com/nuuner/Cortex-Command-Community-Project/compare/multiplayer-alpha-24...multiplayer-alpha-25)
+
+Some activities and mods can still desync. When reporting a problem, include the activity, scene and each player's log.
 
 ## Install
 
-Unzip the zip for your system into a new folder. It holds the whole game.
+Extract the download for your system into a new folder. Each package includes the full game.
 
 - **Windows:** run `Cortex Command.exe`.
 - **macOS (Apple silicon):** open the `.tar` inside to get `Cortex Command.app`, and keep it next to `Data`. If macOS refuses to open it, click Open Anyway in System Settings > Privacy & Security.
@@ -30,7 +53,7 @@ There is no Intel Mac build.
 
 ## Start a game
 
-1. **Host** — Main menu > Scenario Battle. Choose an activity and scene, then Start Here. Set Multiplayer to LAN, Online or Online (code only). Share the code shown in the title for a private game.
+1. **Host** — **Multiplayer → Host Game**. Choose an activity and visibility, select a site on the planet and click **Start Here**. For a private game, choose **Online (code only)** and share the code using **Copy**.
 2. **Guests** — Main menu > Multiplayer. Check the player count and capacity, select a game and click Join Game, or use Join by code. P1 hosts. Each guest gets the lowest free slot from P2 to P4.
 3. **Everyone** — Pick your own team. Each computer uses its own Player 1 controls and view. Use Controls for mouse and keyboard, keyboard only or gamepad. The host sets the game options and CPU teams. The lowest-numbered player on each human team chooses its tech where available.
 4. **Guests** — Click Ready. A player joining or leaving, a setup change or a controls change clears readiness. Check your team and ready up again.
@@ -40,7 +63,7 @@ There is no Intel Mac build.
 
 The list shows the largest group that can fit. A particular setup can still need changes. Humans cannot join a CPU team. The host can move optional CPUs. Locked CPU teams stay in place. To change the scene or activity, press Esc in the host lobby and pick again on the planet. Choose an activity that fits everyone or use Disband Lobby.
 
-If guests are connected, click **Confirm** to disband. To change the Multiplayer setting, select the new mode twice within five seconds. Returning to the main menu or resuming a local game also needs a second press. Waiting five seconds cancels the prompt. After a match ends or a launch is cancelled, the private invite code remains in the lobby title and on the planet screen.
+If guests are connected, click **Confirm** to disband. To change the Multiplayer setting, select the new mode twice within five seconds. Returning to the main menu or resuming a local game also needs a second press. Waiting five seconds cancels the prompt. After a match ends or a launch is cancelled, the private invite code remains in the lobby and on the planet screen.
 
 If a join request expires while the host changes activities, try joining the same code again. The host can keep the players already connected.
 
@@ -62,7 +85,7 @@ Press **Enter** for chat. Anyone can pause with **Esc**. The host or the player 
 | Host | F9 | Restart with the remaining group if the setup is still valid |
 | Host | F10 | End the match and return everyone still connected to the lobby |
 
-In the lobby the host can click **Kick P2**, **Kick P3** or **Kick P4**, then **Confirm**. A kicked player can manually rejoin an open lobby. There are no spectators, mid-match joins, reconnections or host transfers.
+In the lobby, the host can click a guest's name, then **Confirm** within four seconds. A kicked player can manually rejoin an open lobby. There are no spectators, mid-match joins, reconnections or host transfers.
 
 When a guest leaves, gets kicked or times out, the other players keep their slots. Teammates keep the team's units, brains and funds. A team losing its last human is eliminated and its deliveries are cancelled. CPU teams stay in play. The activity decides when the match is over. When it finishes, connected players return to the lobby and guests can ready up for a rematch. Losing the host ends the session.
 

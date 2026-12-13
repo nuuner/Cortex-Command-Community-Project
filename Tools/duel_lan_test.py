@@ -39,6 +39,7 @@ from compare_lockstep_logs import compare
 from lockstep_test import MACOS_ARGS
 from telemetry_report import is_desync, rebuild_desyncs, report_desyncs
 
+SIM_VERSION = 24  # NetLobby::c_SimVersion
 MATCHES = 4  # Ended by the host, won, restarted by the host, and lost when the host freezes the joiner.
 
 HOST = """wait 5500
@@ -732,7 +733,7 @@ def start_delay_proxy(server_address, delay, stop, drop_once=None, race=None, re
                                 addr = b"127.0.0.1:%d" % pending.getsockname()[1]
                                 peer = b"\n".join((b"CCO3 peer", b"host", code, stale, b"e" * 16, addr, addr, b"x"))
                                 heapq.heappush(due, (time.monotonic() + 0.1, next(order), front, peer, key.data))
-                                heapq.heappush(due, (time.monotonic() + 0.2, next(order), pending, b"L hello\n23\n987\n" + stale, key.data))
+                                heapq.heappush(due, (time.monotonic() + 0.2, next(order), pending, f"L hello\n{SIM_VERSION}\n987\n".encode() + stale, key.data))
                             if frozen and int(rev) == frozen:
                                 race.add("dropped frozen")
                                 continue
@@ -795,7 +796,7 @@ def check_full(address, code):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.bind(("127.0.0.1", 0))
         sock.settimeout(3)
-        for version, reason in ((22, "mismatch"), (23, "full")):
+        for version, reason in ((SIM_VERSION - 1, "mismatch"), (SIM_VERSION, "full")):
             request = f"CCO3 join\n{code}\n127.0.0.1:{sock.getsockname()[1]}\n{version}"
             sock.sendto(request.encode().ljust(300), (host, int(port)))
             assert sock.recv(1201) == f"CCO3 {reason}\n{code}".encode()
@@ -1280,7 +1281,7 @@ def check_listing(address, code, count=None):
         sock.settimeout(0.5)
         lines = []
         for _ in range(20):
-            sock.sendto(b"CCO3 list\n23\n0".ljust(1200), (host, int(port)))
+            sock.sendto(f"CCO3 list\n{SIM_VERSION}\n0".encode().ljust(1200), (host, int(port)))
             try:
                 lines = sock.recv(1201).decode().split("\n")
             except TimeoutError:
@@ -1359,7 +1360,7 @@ def check_group_stats(output, launched, stats, force_desync):
     for record in finals:
         slot = int(record["player"])
         state = launched[slot - 1]
-        assert record["ver"] == "23" and int(record["updates"]) >= int(state["tick"]), record
+        assert record["ver"] == str(SIM_VERSION) and int(record["updates"]) >= int(state["tick"]), record
         assert int(record["delay_max"]) >= int(record["delay_now"]), record
         assert record["link"] == ("relay" if state["route"] == "relay" else "direct"), record
         assert record["sent"] == sent[slot] and record["lost"] == "0", record
