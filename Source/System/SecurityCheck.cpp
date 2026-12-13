@@ -12,6 +12,7 @@
 #include "NetFrames.h"
 #include "NetMatch.h"
 #include "NetRecovery.h"
+#include "TerrainSync.h"
 #include "UInputMan.h"
 #include "LuaMan.h"
 #include "MovableObject.h"
@@ -1018,9 +1019,15 @@ static bool CheckMatchWaits() {
 		expect("Duel bind", hostLink.Bind(1, address, 11, 42) && guestLink.Bind(0, address, 11, 42));
 		NetMatch host(std::move(hostLink), 3, 0, 42), player(std::move(guestLink), 3, 1, 42);
 		std::string release;
+		int releases = 0;
+		int verificationAttempts = 0;
+		const auto scope = TerrainSync::LaunchScope(42, 0, 1);
+		const auto initial = TerrainSync::LaunchDigest({}, 77);
+		const auto verification = scope + "V" + initial;
 		bool hold = true;
 		host.Links().SetSender([&](int, const sockaddr_in&, std::string_view wire) {
 			if (hold && wire.ends_with("start 3 05")) {
+				++releases;
 				release = wire;
 			} else {
 				player.Links().Accept(0, wire);
@@ -1028,6 +1035,10 @@ static bool CheckMatchWaits() {
 			return true;
 		});
 		player.Links().SetSender([&](int, const sockaddr_in&, std::string_view wire) {
+			if (wire.starts_with("CCL2") && wire[6] == static_cast<char>(NetLinks::Channel::Recovery) &&
+			    wire.ends_with(verification) && ++verificationAttempts == 1) {
+				return true; // Simulate network loss after a successful local send.
+			}
 			// Suppress the whole normal input stream. Only exact repairs on
 			// the control channel can get P1 through this stop.
 			if (fault != Fault::Boundary || !wire.starts_with("CCL2") || wire[6] != 0) {
@@ -1047,11 +1058,48 @@ static bool CheckMatchWaits() {
 			continue;
 		}
 		expect("loaded waits for terrain", host.LaunchAgreementComplete() && player.LaunchAgreementComplete() && !host.ReleasedForPlay() && release.empty());
-		player.ConfirmTerrain();
+		if (fault == Fault::Hash) {
+			NetRecovery sender(0), receiver(0);
+			sender.Begin(0, 3, 0);
+			receiver.Begin(0, 3, 0);
+			TerrainSync::LaunchGuest guest({}, scope, initial);
+			const auto descriptor = scope + "D" + initial;
+			expect("terrain descriptor", guest.Answer(descriptor, 77) == descriptor);
+			expect("request verification", sender.Request(2, std::make_shared<const std::string>(verification)) &&
+			       !sender.Pump(host.Links(), true));
+			host.Pump();
+			player.Pump();
+			expect("receive verification", !receiver.Pump(player.Links(), false));
+			const auto reply = guest.Answer(receiver.Take(0), 77);
+			expect("send verification", guest.Verified() && reply == verification && receiver.Reply(reply) &&
+			       !receiver.Pump(player.Links(), false));
+			player.ConfirmTerrain();
+			player.Pump();
+			host.Pump();
+			expect("lost terrain acknowledgment holds roster", verificationAttempts == 1 && !sender.Pump(host.Links(), true) &&
+			       sender.Take(1).empty() && !host.ReleasedForPlay() && !player.ReleasedForPlay() && !releases);
+			// Only NetLinks retries. Do not issue another application request.
+			const auto until = Clock::now() + 2s;
+			std::string retried;
+			while (retried.empty() && Clock::now() < until) {
+				std::this_thread::sleep_for(1ms);
+				player.Pump();
+				host.Pump();
+				if (sender.Pump(host.Links(), true)) {
+					break;
+				}
+				retried = sender.Take(1);
+			}
+			expect("retransmitted verification", verificationAttempts == 2 && retried == verification && !releases);
+			if (retried == verification) {
+				host.ConfirmTerrain();
+			}
+		} else {
+			player.ConfirmTerrain();
+			host.ConfirmTerrain();
+		}
 		host.Pump();
-		expect("lost terrain acknowledgment holds roster", !host.ReleasedForPlay());
-		host.ConfirmTerrain();
-		host.Pump();
+		expect("single launch release", releases == 1);
 		expect("release before Submit", host.ReleasedForPlay() && !release.empty() && !player.ReleasedForPlay());
 		host.Submit(1, {"host"}, 1, 77, false);
 		host.Pump();
@@ -1925,6 +1973,21 @@ static bool CheckLinks() {
 		packet += bytes;
 		return packet;
 	};
+	// Guest-to-guest NetLinks normally filters recovery even earlier. Use
+	// a host endpoint to admit an otherwise well-formed P2 packet, then
+	// exercise the guest-side sender check inside NetRecovery itself.
+	{
+		NetLinks endpoint;
+		NetRecovery receiver(3);
+		receiver.Begin(0, 7, 0);
+		const auto request = TerrainSync::LaunchScope(42, 3, 2) + "D" + TerrainSync::LaunchDigest({}, 77);
+		uint32_t header[] = {1, static_cast<uint32_t>(request.size())};
+		const std::string payload(reinterpret_cast<const char*>(header), sizeof(header));
+		expect("non-host launch packet admitted", endpoint.Bind(1, a, 11, 42, 3) &&
+		       endpoint.Accept(1, wire(1, 11, 1, 0, 1, payload + request, Channel::Recovery)));
+		expect("reject non-host terrain sender", receiver.Pump(endpoint, false) == 1 &&
+		       receiver.Take(0).empty() && receiver.Take(1).empty());
+	}
 	// A fast ACK from P2 must not let it consume every refill of the
 	// shared upload budget while P3 and P4 have full recovery windows.
 	{
