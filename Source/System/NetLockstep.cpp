@@ -117,7 +117,8 @@ namespace {
 	std::array<std::string, 4> s_PlayerNames;
 	std::optional<NetMatch> s_Match;
 	std::optional<NetMatch> s_PendingMatch;
-	constexpr long long c_HashInterval = 1; //!< How many simulation updates there are between the state hashes that get compared. Every one, so that a desync outside the fog names the update it started at; one only in the fog is found up to c_FogHashSlices - 1 updates late.
+	constexpr long long c_HashInterval = 1; //!< Compare every simulation update so neither sweep skips slices.
+	constexpr int c_TerrainHashSlices = 60;
 	constexpr int c_FogHashSlices = 60; //!< How many slices of rows the fog is hashed in, one slice an update, so that all of it is compared once a second. All of it every update took about 7 ms on the biggest modded scenes, which slowed the game down.
 	constexpr size_t c_ResentHashCount = 3; //!< How many of the latest state hashes each message repeats.
 	constexpr long long c_StallNoticeInterval = 30; //!< The fewest simulation updates there are between this machine's notices to the other one that it waited for its input.
@@ -235,6 +236,8 @@ namespace {
 	std::map<long long, uint64_t> s_StateHashes[c_PlayerCount]; //!< The state hashes of each machine that haven't been compared yet, by simulation update.
 	/// What a state hash is made from, the objects' hash and the next random number, with more of the state beside it that a desync's log line tells.
 	struct StateHashParts {
+		TerrainSync::Descriptor Terrain{};
+		int TerrainSlice = -1;
 		uint64_t Objects = 0;
 		uint32_t RandomNumber = 0;
 		uint32_t MasterLuaRandomNumber = 0;
@@ -429,7 +432,8 @@ namespace {
 	/// Gets the hash of the simulation state that the machines compare.
 	/// @param parts Where to put what the hash is made from, and more of the state that a desync's log line tells, if anywhere.
 	/// @param fogSlice Which of the c_FogHashSlices slices of the fog's rows to hash, or -1 for all of it.
-	uint64_t GetStateHash(StateHashParts* parts = nullptr, int fogSlice = -1) {
+	/// @param terrainSlice Live terrain slice, or -1 when launch or verification measures terrain separately.
+	uint64_t GetStateHash(StateHashParts* parts = nullptr, int fogSlice = -1, int terrainSlice = -1) {
 		StateHasher hasher;
 		g_MovableMan.HashState(hasher);
 		// The objects can stay the same for a good while after the random numbers have stopped matching, so those are compared too.
@@ -460,6 +464,19 @@ namespace {
 				for (int y = firstRow; y < endRow; ++y) {
 					hasher.AddBytes(fog->line[y], static_cast<size_t>(fog->w));
 				}
+			}
+		}
+		if (terrainSlice >= 0) {
+			const auto terrain = TerrainSync::Measure(TerrainLayers(), terrainSlice);
+			for (const auto& layer: terrain) {
+				hasher.Add(layer.present);
+				hasher.Add(layer.width);
+				hasher.Add(layer.height);
+				hasher.Add(layer.hash);
+			}
+			if (parts) {
+				parts->Terrain = terrain;
+				parts->TerrainSlice = terrainSlice;
 			}
 		}
 		return hasher.GetHash();
@@ -732,6 +749,32 @@ namespace {
 	LogBuffer s_DetailLogBuffer(std::getenv("CCCP_NET_LOG") != nullptr);
 	std::ostream s_Log(&s_LogBuffer); //!< Where what happens in a game is told: stderr, and the log file.
 	std::ostream s_DetailLog(&s_DetailLogBuffer); //!< Where the details of a game go, like its timings once a second: the log file, and stderr too with CCCP_NET_LOG.
+
+	// The first pixel is in the quiet top row of slice zero. Change it just
+	// after sampling so a purely visual difference must wait a whole sweep.
+	void InjectLiveTerrainFault() {
+		if (s_SimUpdate != 120 || s_StartedFromMenus) {
+			return;
+		}
+		if (const char* test = std::getenv("CCCP_NET_TEST_TERRAIN")) {
+			constexpr std::array names{"live:material", "live:foreground", "live:background"};
+			for (size_t i = 0; i < names.size(); ++i) {
+				if (std::string_view(test) == names[i]) {
+					if (auto* bitmap = TerrainLayers()[i]) {
+						bitmap->line[0][0] ^= 1;
+						s_Log << "Injected " << test << " after sample " << s_SimUpdate << std::endl;
+					}
+				}
+			}
+		}
+	}
+
+	uint64_t LiveStateHash() {
+		static_assert(c_HashInterval == 1, "The fog and terrain sweeps require a sample every update.");
+		const auto hash = GetStateHash(&s_StateHashParts[s_SimUpdate], static_cast<int>(s_SimUpdate % c_FogHashSlices), static_cast<int>(s_SimUpdate % c_TerrainHashSlices));
+		InjectLiveTerrainFault();
+		return hash;
+	}
 
 	/// Writes this machine's Actors to the log, once per simulation update that a correction happens at. Both machines do it at the same update, so their logs can be compared to tell which Actors differed and how.
 	void DumpActorsForCorrection() {
@@ -1910,7 +1953,7 @@ bool NetLockstep::AwaitFrame(Tick inputUpdate, Lines lines) {
 	}
 	DeterminismChecker::StartHistoryUpdate(s_SimUpdate);
 	s_StateHashParts.erase(s_StateHashParts.begin(), s_StateHashParts.upper_bound(std::max(s_Match->Compared(s_LocalPlayer), s_SimUpdate - c_MaxUpdatesAhead - 1)));
-	const auto hash = GetStateHash(&s_StateHashParts[s_SimUpdate], static_cast<int>(s_SimUpdate % c_FogHashSlices));
+	const auto hash = LiveStateHash();
 	const bool conflict = s_Group.meshCase == "conflict" && s_LocalPlayer == 1 && s_SimUpdate == 120;
 	if (conflict) {
 		s_Match->FaultNextSubmission(NetMatch::TestFault::ConflictingChat);
@@ -2205,10 +2248,8 @@ void NetLockstep::BeginSimUpdate() {
 
 		// The checkpoints from here on are made during this update, after its hash.
 		DeterminismChecker::StartHistoryUpdate(s_SimUpdate);
-		static_assert(c_HashInterval == 1, "The fog slice is picked by s_SimUpdate % c_FogHashSlices, which skips slices if hashes aren't made every update.");
 		if (s_SimUpdate % c_HashInterval == 0) {
-			// The fog is compared a slice an update, the same slice on both machines, so a difference in it is found within a second instead of at once.
-			uint64_t stateHash = GetStateHash(&s_StateHashParts[s_SimUpdate], static_cast<int>(s_SimUpdate % c_FogHashSlices));
+			uint64_t stateHash = LiveStateHash();
 			s_StateHashes[s_LocalPlayer][s_SimUpdate] = stateHash;
 			s_LatestStateHashes.emplace_back(s_SimUpdate, stateHash);
 			if (s_LatestStateHashes.size() > c_ResentHashCount) {

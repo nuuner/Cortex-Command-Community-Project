@@ -224,7 +224,7 @@ def check_recovery(options, logs, records, stopped):
     if not options.force_resync:
         divergent = {int(p) for p in re.findall(r"Lockstep mismatch: P(\d)", logs[0])}
         assert divergent == set(options.desync_slots), f"Unexpected divergent guests {divergent}"
-    fault = options.force_desync or options.force_fog_desync or options.force_gold_desync or options.force_resync
+    fault = 120 if options.live_terrain else options.force_desync or options.force_fog_desync or options.force_gold_desync or options.force_resync
     assert int(boundary) >= fault
 
     def before(trace):
@@ -343,12 +343,17 @@ def main():
         if options.mesh_case == "lone-host":
             options.drop = [(2, 600)]
     options.players = options.players or 2
+    options.live_terrain = None
     terrain_slot = None
     if options.terrain_case:
         case = re.fullmatch(r"(launch|live):(material|foreground|background):([1-4])", options.terrain_case)
         if not case or int(case[3]) > options.players:
             parser.error("expected launch|live:material|foreground|background:participating slot")
         terrain_slot = int(case[3])
+        if case[1] == "live":
+            options.live_terrain = case[2]
+            if options.desync_slots or options.force_resync or options.force_desync or options.force_fog_desync or options.force_gold_desync:
+                parser.error("use the live terrain slot as the only fault")
     options.teams = options.teams or list(range(1, options.players + 1))
     if options.two_cpus and (not explicit_roster or options.activity[1] != "Skirmish Defense" or
                              not options.force_resync or max(options.teams) > 2):
@@ -363,7 +368,7 @@ def main():
         options.input_seeds = [slot + 1 for slot in range(options.players)]
     if len(options.teams) != options.players or len(options.input_seeds) != options.players:
         parser.error("give one team and one input seed per player")
-    recovery = bool(options.force_resync or options.force_desync or options.force_fog_desync or options.force_gold_desync)
+    recovery = bool(options.live_terrain or options.force_resync or options.force_desync or options.force_fog_desync or options.force_gold_desync)
     if options.malformed_reply and not options.fail_rebuild:
         parser.error("--malformed-reply requires --fail-rebuild SLOT")
     if any(not options.force_resync or not 1 < guest <= options.players for guest in options.fail_rebuild):
@@ -377,13 +382,15 @@ def main():
     if options.desync_slots or options.drop_during_rebuild is not None or options.fail_rebuild or options.fail_correction or options.fail_host_verification:
         if not explicit_roster or not recovery:
             parser.error("group recovery tests require --players and a forced fault")
-    options.desync_slots = options.desync_slots or [2]
     guests = set(range(2, options.players + 1))
+    if options.live_terrain:
+        options.desync_slots = sorted(guests) if terrain_slot == 1 else [terrain_slot]
+    options.desync_slots = options.desync_slots or [2]
     if not set(options.desync_slots) <= guests or (options.drop_during_rebuild is not None and
             (options.drop_during_rebuild not in guests or options.drop_during_rebuild in drops)):
         parser.error("choose active guests")
-    if options.fail_correction and not (options.force_desync or options.force_fog_desync):
-        parser.error("--fail-correction requires an object or fog fault")
+    if options.fail_correction and not (options.live_terrain or options.force_desync or options.force_fog_desync):
+        parser.error("--fail-correction requires an object, fog or live terrain fault")
     if options.drop_during_rebuild and not (options.force_resync or options.force_gold_desync or options.fail_correction):
         parser.error("--drop-during-rebuild requires a rebuild")
     if options.force_fog_desync:
@@ -547,7 +554,7 @@ def main():
         if group_abort or conflict:
             assert not timed_out and stopped == ({options.drop_during_rebuild} if options.drop_during_rebuild else set())
             # Compare the actual deterministic prefix before the forced fault.
-            fault = 120 if conflict else options.force_resync or options.force_desync or options.force_gold_desync or options.force_fog_desync
+            fault = 120 if conflict or options.live_terrain else options.force_resync or options.force_desync or options.force_gold_desync or options.force_fog_desync
             prefix = None
             for slot, (name, log) in enumerate(logs.items(), 1):
                 game = log.read_bytes()[log_starts[name]:]
@@ -602,8 +609,8 @@ def main():
             if explicit_roster and f"playing as player {names.index(name) + 1}." not in last_game:
                 print(f"{name} did not play its assigned slot.")
                 failed = True
+            group_logs.append(last_game)
             if explicit_roster:
-                group_logs.append(last_game)
                 assert not re.search(rf"Lockstep receive: \d+ \d+ P{names.index(name) + 1} ", last_game), "Received own input"
                 received = re.findall(r"Lockstep receive: (\d+) (\d+) P(\d)", last_game)
                 assert len(received) == len(set(received)), f"{name} logged duplicate deliveries"
@@ -708,6 +715,26 @@ def main():
         if using_default_seeds:
             assert options.input_seeds == list(range(1, options.players + 1))
         records = [trace.read_text().splitlines() if trace.exists() else [] for trace in traces]
+        if options.live_terrain:
+            injection = re.search(rf"Injected live:{options.live_terrain} after sample (\d+)", group_logs[terrain_slot - 1])
+            assert injection and int(injection[1]) == 120, "Missing live terrain fault"
+            injected_at = int(injection[1])
+            mismatch = re.search(r"DESYNC! The machines stopped matching by update (\d+)", group_logs[0])
+            assert mismatch, "Missed live terrain difference"
+            first_bad_sample = int(mismatch[1])
+            assert 0 < first_bad_sample - injected_at <= 60, first_bad_sample
+            if options.live_terrain == "background":
+                assert first_bad_sample == 180, first_bad_sample
+            print(f"Injected {options.live_terrain} after sample {injected_at}, first differing sample {first_bad_sample}.")
+            for guest in options.desync_slots:
+                repair = re.search(r"copied [1-9]\d* tiles of terrain and fog at update (\d+)", group_logs[guest - 1])
+                assert repair and int(repair[1]) >= first_bad_sample, f"P{guest} did not verify a tile correction"
+            for log, trace in zip(group_logs, records):
+                assert f"ran {options.updates} updates," in log
+                assert sum(line.endswith(" Lockstep correction") for line in trace) == 1
+            if not explicit_roster:
+                prefixes = [[line for line in trace if int(line.split()[0]) < injected_at] for trace in records]
+                assert prefixes[0] and prefixes[0] == prefixes[1], "Diverged before terrain fault"
         if options.mesh_case == "switch":
             switch = re.search(r"Lockstep route: P3 (direct to host|host to direct) sequence (\d+) piece 1\.", group_logs[1])
             assert switch, "P2 did not change paths during the fragmented input"
