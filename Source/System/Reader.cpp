@@ -13,6 +13,7 @@
 #include <cmath>
 #include <fstream>
 #include <mutex>
+#include <sstream>
 
 using namespace RTE;
 
@@ -24,9 +25,39 @@ namespace {
 	// DataModule bind the source even if the last line popped the include.
 	thread_local std::unordered_map<std::string, std::weak_ptr<Reader::Source>> s_LoadedSources;
 
-	std::shared_ptr<Reader::Source> TrackSource(const std::string& path) {
-		const auto name = path.substr(path.find('/') + 1);
-		auto source = Reader::Source::Open(path, name, true);
+	std::optional<uint64_t> HashStream(std::istream& stream, bool text, std::string* snapshot = nullptr) {
+		StateHasher digest;
+		char block[16384];
+		do {
+			stream.read(block, sizeof(block));
+			auto end = block + stream.gcount();
+			if (snapshot) {
+				snapshot->append(block, stream.gcount());
+			}
+			if (text) {
+				end = std::remove(block, end, '\r');
+			}
+			digest.AddBytes(block, end - block);
+		} while (stream);
+		if (stream.eof() && !stream.bad()) {
+			return digest.GetHash();
+		}
+		return std::nullopt;
+	}
+
+	// Hash and parse the same snapshot. Reopening the path here could identify
+	// a replacement file while the parser still reads the original handle.
+	std::shared_ptr<Reader::Source> TrackSource(const std::string& path, std::unique_ptr<std::istream>& stream) {
+		auto source = std::make_shared<Reader::Source>();
+		source->Path = path;
+		source->Name = path.substr(path.find('/') + 1);
+		source->Text = true;
+		std::string bytes;
+		source->LoadedHash = HashStream(*stream, true, &bytes);
+		stream = std::make_unique<std::istringstream>(std::move(bytes));
+		if (!source->LoadedHash) {
+			stream->setstate(std::ios::badbit);
+		}
 		s_LoadedSources[path] = source;
 		return source;
 	}
@@ -55,19 +86,7 @@ std::optional<uint64_t> Reader::Source::Hash() const {
 		if (!stream) {
 			return std::nullopt;
 		}
-		StateHasher digest;
-		char block[16384];
-		do {
-			stream.read(block, sizeof(block));
-			auto end = block + stream.gcount();
-			if (Text) {
-				end = std::remove(block, end, '\r');
-			}
-			digest.AddBytes(block, end - block);
-		} while (stream);
-		if (stream.eof() && !stream.bad()) {
-			return digest.GetHash();
-		}
+		return HashStream(stream, Text);
 	} catch (const std::exception&) {
 		// An unreadable source has no identity.
 	}
@@ -151,10 +170,12 @@ int Reader::Create(const std::string& fileName, bool overwrites, const ProgressC
 		m_DataModuleID = g_PresetMan.GetModuleID(m_DataModuleName);
 	}
 	
-	int result = Create(std::make_unique<std::ifstream>(m_FilePath), fileName, overwrites, progressCallback, failOK);
+	const bool track = !m_NonModulePath && m_DataModuleName == c_UserScenesModuleName;
+	std::unique_ptr<std::istream> stream = std::make_unique<std::ifstream>(m_FilePath, track ? std::ios::binary : std::ios::in);
+	m_Source = track && *stream ? TrackSource(m_FilePath, stream) : nullptr;
+	int result = Create(std::move(stream), fileName, overwrites, progressCallback, failOK);
 	if (result == 0 && !m_NonModulePath) {
 		NoteModuleFileRead(m_FilePath);
-		m_Source = m_DataModuleName == c_UserScenesModuleName ? TrackSource(m_FilePath) : nullptr;
 	}
 	return result;
 }
@@ -514,7 +535,8 @@ bool Reader::StartIncludeFile() {
 	m_StreamStack.push(StreamInfo(m_Stream.release(), m_FilePath, m_CurrentLine, m_PreviousIndent));
 
 	m_FilePath = includeFilePath;
-	m_Stream = std::make_unique<std::ifstream>(m_FilePath);
+	m_Stream = std::make_unique<std::ifstream>(m_FilePath, m_Source ? std::ios::binary : std::ios::in);
+	auto child = m_Source && *m_Stream ? TrackSource(m_FilePath, m_Stream) : nullptr;
 
 	if (m_Stream->fail() || !System::PathExistsCaseSensitive(includeFilePath)) {
 		// Backpedal and set up to read the next property in the old stream
@@ -533,7 +555,6 @@ bool Reader::StartIncludeFile() {
 	NoteModuleFileRead(m_FilePath);
 	m_SourceStack.push(m_Source);
 	if (m_Source) {
-		auto child = TrackSource(m_FilePath);
 		m_Source->Dependencies.push_back(child);
 		m_Source = std::move(child);
 	}

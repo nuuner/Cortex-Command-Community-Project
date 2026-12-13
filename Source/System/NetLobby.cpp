@@ -2097,6 +2097,19 @@ bool NetLobby::CheckModFilesAgreement() {
 		return derived ? SceneAgreement(*derived) : std::nullopt;
 	};
 	const auto first = fingerprint();
+	// Replace the path after Reader opened A, before it reads the first property.
+	// Agreement must identify the parsed A and reject the replacement B.
+	{
+		const auto path = "Userdata/UserScenes.rte/Swapped.ini";
+		write(path, "ModuleName = Original\n");
+		write("New.ini", "ModuleName = Replacement\n");
+		Reader reader(path, false, [&](std::string, bool) { std::filesystem::rename("New.ini", path); });
+		const auto source = Reader::LoadedSource(path);
+		expect("replacement after open", reader.ReadPropName() == "ModuleName" && reader.ReadPropValue() == "Original" &&
+		       source && source->LoadedHash && !HashSceneSources(scene, {source}));
+		write(path, "ModuleName = Original\n");
+		expect("restored parsed source", source && HashSceneSources(scene, {source}));
+	}
 	write("Userdata/UserScenes.rte/Other.ini", "AddScene = Scene\n");
 	const auto unrelatedEdit = fingerprint();
 	write("Userdata/UserScenes.rte/Derived.ini", "AddScene = Scene\r\n\tCopyOf = Hills\r\n\tPresetName = Cliffs\r\n\tPlaceSceneObject = TerrainObject\r\n\t\tCopyOf = Wall\r\nIncludeFile = UserScenes.rte/Shared.ini\r\n");
