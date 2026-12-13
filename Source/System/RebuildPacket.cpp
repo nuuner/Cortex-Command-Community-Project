@@ -86,7 +86,8 @@ bool RebuildPacket::Unpack(std::string_view packed, const std::vector<Layer>& ex
 	std::string raw(room, '\0');
 	uLongf rawSize = static_cast<uLongf>(room);
 	// Z_BUF_ERROR when it would inflate past the room, Z_DATA_ERROR when it isn't zlib or is cut short.
-	if (uncompress(reinterpret_cast<Bytef*>(raw.data()), &rawSize, reinterpret_cast<const Bytef*>(packed.data()), static_cast<uLong>(packed.size())) != Z_OK) {
+	uLong consumed = static_cast<uLong>(packed.size());
+	if (uncompress2(reinterpret_cast<Bytef*>(raw.data()), &rawSize, reinterpret_cast<const Bytef*>(packed.data()), &consumed) != Z_OK || consumed != packed.size()) {
 		return false;
 	}
 	FieldReader fields{std::string_view(raw.data(), rawSize)};
@@ -188,17 +189,18 @@ bool RebuildPacket::Check() {
 	};
 
 	const std::string text = "Activity = GAScripted\n";
-	const std::vector<Layer> layers = {{"Mat", 3, 2, "abcdef"}, {"FG", 3, 2, "ghijkl"}};
+	const std::vector<Layer> layers = {{"Mat", 3, 2, "abcdef"}, {"FG", 3, 2, "ghijkl"}, {"BG", 3, 2, "mnopqr"}};
 	std::string outText;
 	std::vector<Layer> outLayers;
 	const std::string packed = Pack(text, layers);
-	expect("rebuild round trip", Unpack(packed, layers, 1024, outText, outLayers) && outText == text && outLayers.size() == 2 && outLayers[1].pixels == layers[1].pixels);
+	expect("rebuild round trip", Unpack(packed, layers, 1024, outText, outLayers) && outText == text && outLayers.size() == 3 && outLayers[0].pixels == layers[0].pixels && outLayers[1].pixels == layers[1].pixels && outLayers[2].pixels == layers[2].pixels);
+	expect("rebuild extra compressed bytes", !Unpack(packed + "x", layers, 1024, outText, outLayers));
 	expect("rebuild cut short", !Unpack(packed.substr(0, packed.empty() ? 0 : packed.size() - 1), layers, 1024, outText, outLayers));
 	expect("rebuild not zlib", !Unpack("not zlib", layers, 1024, outText, outLayers));
 	expect("rebuild text over the cap", !Unpack(packed, layers, text.size() - 1, outText, outLayers));
 	expect("rebuild layer count", !Unpack(packed, {layers[0]}, 1024, outText, outLayers));
-	expect("rebuild wider layer", !Unpack(packed, {layers[0], {"FG", 4, 2, ""}}, 1024, outText, outLayers));
-	expect("rebuild renamed layer", !Unpack(packed, {layers[0], {"BG", 3, 2, ""}}, 1024, outText, outLayers));
+	expect("rebuild wider layer", !Unpack(packed, {layers[0], {"FG", 4, 2, ""}, layers[2]}, 1024, outText, outLayers));
+	expect("rebuild renamed layer", !Unpack(packed, {layers[0], {"BG", 3, 2, ""}, layers[2]}, 1024, outText, outLayers));
 	const std::string inflated = inflate(packed);
 	expect("rebuild inflates", inflated.size() > 8);
 	expect("rebuild byte left over", !Unpack(deflate(inflated + "x"), layers, 1024, outText, outLayers));

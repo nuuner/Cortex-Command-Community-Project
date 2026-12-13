@@ -38,6 +38,7 @@
 #include "SecurityCheck.h"
 #include "System.h"
 #include "RebuildPacket.h"
+#include "TerrainSync.h"
 #include "SceneLayer.h"
 #include "Base64/base64.h"
 
@@ -146,7 +147,6 @@ namespace {
 	constexpr int c_CorrectionTimeoutS = 60; //!< How long correcting the other machine can wait on it for its input or for an answer before it is given up on.
 	constexpr char c_DigestBlob = 'D'; //!< What the host's digest of its objects, for the other machine to find its differences by, starts with.
 	constexpr char c_ObjectsBlob = 'O'; //!< What the host's copies of the objects that the other machine asked for start with.
-	constexpr int c_TileSize = 64; //!< How wide and tall the tiles are that the terrain and the fog are compared and copied in, in pixels of each.
 	constexpr long long c_ObjectCorrectionHoldUpdates = 90; //!< How many simulation updates the machines have to keep matching for after objects were recreated, for the next correction to be tried that way too. Sooner than that, what is off isn't something that recreating objects gets at.
 	constexpr size_t c_MaxWantedSize = 800; //!< How long the other machine's answer about which objects it wants can get, in bytes, since it has to fit in a message. It takes a byte for every four objects and tiles there are.
 	constexpr char c_ReloadBlob = 'L'; //!< What the host's game for both machines to rebuild theirs from starts with.
@@ -164,6 +164,7 @@ namespace {
 	constexpr const char* c_EvidenceLeftOutLine = "Lockstep: the rest of this desync's log was left out.\n"; //!< What the evidence of a desync ends with when some of it was left out for its size.
 
 	int s_Epoch = 0; //!< How many times the machines have been rebuilt from the host's game. Messages say which time they are from, so that ones from before can be told apart.
+	std::string s_RebuildVerification; //!< Expected first input header for the new pair epoch.
 	bool s_CorrectionIsWanted = false; //!< Whether the machines have stopped matching, and the other one is to be corrected from the host's state.
 	bool s_ReloadIsForced = false; //!< Whether the next correction is to rebuild the machines from the host's game, without first trying to do with less.
 	long long s_CorrectionUpdate = 0; //!< The simulation update that the host corrects the other machine at, or 0 if it isn't about to. The host holds its input for it back until then, so that the other machine can't get past it.
@@ -389,32 +390,21 @@ namespace {
 		}
 	}
 
-	/// Goes through the tiles of the terrain and then those of each team's fog, handing over the rows of each one's pixels: the terrain's material and foreground color, and the fog's.
-	// shortcut: the terrain's background color is left out, since it doesn't change how the simulation goes. Add it if a difference in it shows.
-	template <typename RowFunction>
-	void ForEachTile(RowFunction&& onRow) {
-		uint32_t tile = 0;
-		// Numbers on the tiles of bitmaps of one size, each tile with its rows of all of them.
-		auto forEachTileOf = [&tile, &onRow](std::initializer_list<BITMAP*> bitmaps) {
-			BITMAP* first = *bitmaps.begin();
-			for (int tileY = 0; tileY < first->h; tileY += c_TileSize) {
-				for (int tileX = 0; tileX < first->w; tileX += c_TileSize, ++tile) {
-					for (BITMAP* bitmap: bitmaps) {
-						for (int y = tileY; y < std::min(tileY + c_TileSize, bitmap->h); ++y) {
-							onRow(tile, bitmap->line[y] + tileX, static_cast<size_t>(std::min(c_TileSize, bitmap->w - tileX)));
-						}
-					}
-				}
-			}
-		};
-		SLTerrain* terrain = g_SceneMan.GetTerrain();
-		forEachTileOf({terrain->GetMaterialBitmap(), terrain->GetFGColorBitmap()});
-		for (int team = Activity::TeamOne; team < Activity::MaxTeamCount; ++team) {
-			if (BITMAP* fog = GetFogBitmap(team)) {
-				forEachTileOf({fog});
-			}
-		}
+	TerrainSync::Layers TerrainLayers() {
+		auto* terrain = g_SceneMan.GetTerrain();
+		return terrain ? TerrainSync::Layers{terrain->GetMaterialBitmap(), terrain->GetFGColorBitmap(), terrain->GetBGColorBitmap()} : TerrainSync::Layers{};
 	}
+
+	auto RecoveryLayers() {
+		std::array<TerrainSync::Layers, 1 + Activity::MaxTeamCount> groups{};
+		groups[0] = TerrainLayers();
+		for (int team = Activity::TeamOne; team < Activity::MaxTeamCount; ++team) {
+			groups[team + 1][0] = GetFogBitmap(team);
+		}
+		return groups;
+	}
+
+	uint64_t VerificationHash();
 
 	/// Gets a hash of every team's gold. Gold is the Activity's, so recreating objects doesn't set it, and gold that differs means the Activity itself went its own way.
 	uint64_t GetGoldHash() {
@@ -429,16 +419,7 @@ namespace {
 
 	/// Gets a hash of each tile of the terrain and of the fog.
 	std::vector<uint64_t> GetTileHashes() {
-		std::vector<StateHasher> hashers;
-		ForEachTile([&hashers](uint32_t tile, unsigned char* row, size_t size) {
-			hashers.resize(tile + 1);
-			hashers[tile].AddBytes(row, size);
-		});
-		std::vector<uint64_t> hashes;
-		for (const StateHasher& hasher: hashers) {
-			hashes.push_back(hasher.GetHash());
-		}
-		return hashes;
+		return TerrainSync::Tiles(RecoveryLayers());
 	}
 
 	/// Gets the hash of the simulation state that the machines compare.
@@ -3052,7 +3033,11 @@ void NetLockstep::PrepareGameStart() {
 void NetLockstep::SendState(const std::string& extraLines) {
 	// How far this machine has the other one's input, so that the other one can stop repeating it.
 	// Which count of the simulation updates this is about comes first, so that a message from before the machines last loaded the same game can be told apart.
-	std::string message = std::format("{} e\n{} a\n", s_Epoch, s_RemoteCompleteThrough);
+	std::string message = std::format("{} e\n", s_Epoch);
+	if (s_RemoteAckedThrough == 0) {
+		message += s_RebuildVerification;
+	}
+	message += std::format("{} a\n", s_RemoteCompleteThrough);
 
 	// All of this machine's input that the other one may not have, oldest first. What doesn't fit goes in a later message, once the other machine has confirmed having some of this.
 	long long sentThrough = s_RemoteAckedThrough;
@@ -3190,6 +3175,10 @@ void NetLockstep::HandleDatagram(const std::string& text) {
 }
 
 void NetLockstep::HandleMessage(const std::string& text) {
+	// Only accept the first completed input after a pair rebuild with
+	// the same full verification as the host. Resend until acknowledged.
+	const bool verifyReload = !s_RebuildVerification.empty() && s_RemoteCompleteThrough == 0;
+	const bool verified = !verifyReload || text.starts_with(std::format("{} e\n{}", s_Epoch, s_RebuildVerification));
 	int remotePlayer = 1 - s_LocalPlayer;
 	// The input lines of this message, which only count once the message says that they are all there is for their updates.
 	std::map<long long, std::vector<std::string>> messageInput;
@@ -3224,6 +3213,8 @@ void NetLockstep::HandleMessage(const std::string& text) {
 				s_WantedBlobID = static_cast<int>(simUpdate);
 				s_Wanted = content.substr(3);
 			}
+		} else if (content.starts_with("rebuild ")) {
+			continue;
 		} else if (content == "a") {
 			if (simUpdate > s_RemoteAckedThrough && simUpdate <= s_LocalCompleteThrough) {
 				s_RemoteAckedThrough = simUpdate;
@@ -3232,6 +3223,11 @@ void NetLockstep::HandleMessage(const std::string& text) {
 		} else if (content == ".") {
 			// Messages can arrive late or twice, so only what is new in this one is taken from it.
 			if (updateIsNear && simUpdate > s_RemoteCompleteThrough) {
+				if (!verified) {
+					s_Desynced = true;
+					EndGame("The rebuilt games did not match.", "desync");
+					return;
+				}
 				for (auto& [inputUpdate, lines]: messageInput) {
 					if (inputUpdate > s_RemoteCompleteThrough && inputUpdate <= simUpdate) {
 						s_InputLines[remotePlayer][inputUpdate] = std::move(lines);
@@ -3302,6 +3298,7 @@ void NetLockstep::ForgetStateHashes() {
 
 void NetLockstep::StartEpoch(int epoch) {
 	s_Epoch = epoch;
+	s_RebuildVerification.clear();
 	s_CorrectionIsWanted = false;
 	s_ReloadIsForced = false;
 	s_CorrectionUpdate = 0;
@@ -3416,17 +3413,16 @@ std::string NetLockstep::MakeCorrection(const std::string& digest, size_t tileCo
 	DumpSyncTexts(MovableMan::GetWantedUniqueIDs(digest, wantedObjects));
 	std::string objects;
 	g_MovableMan.WriteSyncObjects(wantedObjects, objects);
-	std::string tiles;
-	uint32_t lastTile = UINT32_MAX;
-	ForEachTile([&](uint32_t tile, unsigned char* row, size_t size) {
+	std::vector<uint32_t> indices;
+	for (uint32_t tile = 0; tile < tileCount; ++tile) {
 		if (wanted[tile]) {
-			if (tile != lastTile) {
-				AppendValue(tiles, tile);
-				lastTile = tile;
-			}
-			tiles.append(reinterpret_cast<const char*>(row), size);
+			indices.push_back(tile);
 		}
-	});
+	}
+	const auto tiles = TerrainSync::Encode(RecoveryLayers(), indices);
+	if (tiles.empty()) {
+		return {};
+	}
 
 	// This machine recreates those objects from its copies too, since an object recreated from a copy isn't quite the one that the copy was made of.
 	// The random numbers are started over on both machines rather than passed along, which gets them matching just the same.
@@ -3447,7 +3443,8 @@ std::string NetLockstep::MakeCorrection(const std::string& digest, size_t tileCo
 		for (int64_t uniqueIDCounter: uniqueIDCounters) {
 			AppendValue(objectsBlob, uniqueIDCounter);
 		}
-		AppendValue(objectsBlob, GetStateHash());
+		g_SceneMan.GetScene()->RefreshSyncedTerrain();
+		AppendValue(objectsBlob, VerificationHash());
 		// An attack changes only the copies sent, after this machine has made its own from them.
 		if (!s_Attack.empty() && AddAttackToObjects(objects, s_Attack)) {
 			s_Log << std::format("Lockstep attack: sent {} at update {}.", s_Attack, s_SimUpdate) << std::endl;
@@ -3499,8 +3496,12 @@ namespace {
 	uint64_t VerificationHash() {
 		StateHasher result;
 		result.Add(GetStateHash());
-		for (auto tile: GetTileHashes()) {
-			result.Add(tile);
+		// GetStateHash covers all fog rows. Include each terrain layer in full.
+		for (const auto& layer: TerrainSync::Measure(TerrainLayers())) {
+			result.Add(layer.present);
+			result.Add(layer.width);
+			result.Add(layer.height);
+			result.Add(layer.hash);
 		}
 		const auto& game = *static_cast<const GameActivity*>(g_ActivityMan.GetActivity());
 		result.Add(game.GetActivityState());
@@ -3562,6 +3563,7 @@ namespace {
 		AppendValue(digestBlob, s_SimUpdate);
 		AppendValue(digestBlob, static_cast<uint32_t>(digest.size()));
 		digestBlob += digest;
+		digestBlob += TerrainSync::Layout(RecoveryLayers());
 		std::vector<uint64_t> tileHashes = GetTileHashes();
 		for (uint64_t tileHash: tileHashes) {
 			AppendValue(digestBlob, tileHash);
@@ -3924,6 +3926,11 @@ bool NetLockstep::UseReceivedBlob() {
 		if (readable) {
 			// The tiles go first, since the host knows how many of those there are, and so where the objects start.
 			blob.remove_prefix(digestSize);
+			const auto layout = TerrainSync::Layout(RecoveryLayers());
+			readable = blob.starts_with(layout);
+			if (readable) {
+				blob.remove_prefix(layout.size());
+			}
 			for (uint64_t ownTileHash: GetTileHashes()) {
 				uint64_t hostTileHash = 0;
 				readable = readable && TakeValue(blob, hostTileHash);
@@ -3961,7 +3968,7 @@ bool NetLockstep::UseReceivedBlob() {
 	bool matching = false;
 	int recreatedCount = 0;
 	int removedCount = 0;
-	int tileCount = 0;
+	uint32_t tileCount = 0;
 	std::string changedObjects;
 	uint32_t objectsSize = 0;
 	uint64_t seed = 0;
@@ -3986,24 +3993,10 @@ bool NetLockstep::UseReceivedBlob() {
 			EndGame("The host sent an object that couldn't be read.", "desync");
 			return true;
 		}
-		// What is left are the tiles that this machine asked for, each as its number and then its pixels.
-		blob.remove_prefix(objectsSize);
-		uint32_t hostTile = 0;
-		bool moreTiles = TakeValue(blob, hostTile);
-		ForEachTile([&](uint32_t tile, unsigned char* row, size_t size) {
-			while (moreTiles && hostTile < tile) {
-				// That was all of that tile, so the number of the next one follows.
-				++tileCount;
-				moreTiles = TakeValue(blob, hostTile);
-			}
-			if (moreTiles && tile == hostTile && blob.size() >= size) {
-				std::memcpy(row, blob.data(), size);
-				blob.remove_prefix(size);
-			}
-		});
-		tileCount += moreTiles;
-		// The state hash takes in the fog, which is only the host's once its tiles are copied.
-		matching = applied && GetStateHash() == hostStateHash;
+		if (applied && TerrainSync::Apply(RecoveryLayers(), blob.substr(objectsSize), tileCount)) {
+			g_SceneMan.GetScene()->RefreshSyncedTerrain();
+			matching = VerificationHash() == hostStateHash;
+		}
 	}
 	s_ReceivedBlob.clear();
 	s_VerdictBlobID = s_LastBlobID;
@@ -4053,6 +4046,11 @@ bool NetLockstep::RebuildGame(std::string_view packed) {
 	// Loading sends nothing. The other machine may be done with it first, and in the new count of updates.
 	StartKeepAlive(epoch);
 	bool loaded = unpacked && g_ActivityMan.LaunchGameFromMemory(c_ReloadSaveName, gameText, RebuildPacket::ToSceneLayers(std::move(layers)), true, failure);
+	if (loaded) {
+		g_SceneMan.GetScene()->RefreshSyncedTerrain();
+		const auto terrain = TerrainSync::Measure(TerrainLayers());
+		s_Log << std::format("Lockstep rebuilt terrain: material {:016x} foreground {:016x} background {:016x}", terrain[0].hash, terrain[1].hash, terrain[2].hash) << std::endl;
+	}
 	StopKeepAlive();
 	if (!loaded) {
 		s_Log << std::format("Lockstep: couldn't read the host's game: {}.", failure) << std::endl;
@@ -4064,6 +4062,9 @@ bool NetLockstep::RebuildGame(std::string_view packed) {
 		return loaded;
 	}
 	StartEpoch(epoch);
+	if (loaded) {
+		s_RebuildVerification = std::format("{} rebuild {:016x}\n", epoch, VerificationHash());
+	}
 	DeterminismCheck("Lockstep correction", epoch);
 	s_Report.Repairs += loaded ? 1 : 0;
 	return loaded;

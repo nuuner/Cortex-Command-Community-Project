@@ -2369,6 +2369,33 @@ int Scene::SetOwnerOfAllDoors(int team, int player) {
 	return changedCount;
 }
 
+void Scene::RefreshSyncedTerrain() {
+	m_pTerrain->SetUpdated();
+	m_pTerrain->GetFGSceneLayer()->SetUpdated();
+	m_pTerrain->GetBGSceneLayer()->SetUpdated();
+	for (auto& unseen: m_apUnseenLayer) {
+		if (unseen) {
+			unseen->SetUpdated();
+		}
+	}
+	if (m_pPathFinders[0]) {
+		BlockUntilAllPathingRequestsComplete();
+		// ResetPathFinding temporarily erases and redraws team doors. Restore
+		// the authoritative material even if a door overlaps damaged pixels.
+		auto* material = m_pTerrain->GetMaterialBitmap();
+		std::vector<unsigned char> original;
+		original.reserve(static_cast<size_t>(material->w) * material->h);
+		for (int y = 0; y < material->h; ++y) {
+			original.insert(original.end(), material->line[y], material->line[y] + material->w);
+		}
+		ResetPathFinding();
+		for (int y = 0; y < material->h; ++y) {
+			std::copy_n(original.data() + static_cast<size_t>(y) * material->w, material->w, material->line[y]);
+		}
+		m_pTerrain->GetUpdatedMaterialAreas().clear();
+	}
+}
+
 void Scene::ResetPathFinding() {
 	GetPathFinder(Activity::Teams::NoTeam).RecalculateAllCosts();
 	for (int team = Activity::Teams::TeamOne; team < Activity::Teams::MaxTeamCount; ++team) {

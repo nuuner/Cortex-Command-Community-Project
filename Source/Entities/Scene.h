@@ -639,6 +639,9 @@ namespace RTE {
 		/// do very rarely!
 		void ResetPathFinding();
 
+		/// Refresh all derived terrain state at a frozen multiplayer boundary.
+		void RefreshSyncedTerrain();
+
 		/// Blocks this thread until all pathing requests are completed.
 		void BlockUntilAllPathingRequestsComplete();
 
