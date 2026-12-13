@@ -336,6 +336,7 @@ def main():
     parser.add_argument("--timeout", type=int, default=600, help="how many seconds the group can take (default: %(default)s)")
     parser.add_argument("--attack", choices=ATTACKS, help="have the host attack the joiner through a correction, as a modified game could, and check that the attack leaves no file behind instead of comparing the traces")
     parser.add_argument("--benchmark-baseline", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--terrain-burst", action="store_true", help="drop pair state packets at updates 180-182 on both sides")
     parser.add_argument("--terrain-case", metavar="PHASE:LAYER:SLOT", help="change one terrain pixel during launch or live play")
     options = parser.parse_args()
     explicit_roster = options.players is not None or options.teams is not None or bool(options.drop)
@@ -511,6 +512,8 @@ def main():
             env = dict(os.environ, CCCP_SETTINGSPATH=str(settings), CCCP_LOBBY_SERVER="-")
             env.pop("CCCP_NET_TEST_MESH", None)
             env.pop("CCCP_NET_TEST_TERRAIN", None)
+            if options.terrain_burst:
+                env["CCCP_NET_TEST_TERRAIN_BURST"] = "1"
             if slot == terrain_slot:
                 env["CCCP_NET_TEST_TERRAIN"] = options.terrain_case.rsplit(":", 1)[0]
             process = subprocess.Popen(args, stderr=reports[-1], env={**env, **net_log})
@@ -607,6 +610,8 @@ def main():
             # The game starts a log over once it is past 5 MB, and then all of it is this run's.
             last_game = log_bytes[log_starts[name] if len(log_bytes) >= log_starts[name] else 0:].decode(errors="replace")
             slot = names.index(name) + 1
+            if options.terrain_burst:
+                assert all(f"Dropped pair state {tick}." in last_game for tick in range(180, 183))
             if options.terrain_case:
                 assert "the match's stats are off." in last_game, "Terrain test enabled uploads"
             if options.benchmark_baseline or os.getenv("CCCP_NET_TEST_BENCHMARK"):

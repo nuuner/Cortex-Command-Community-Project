@@ -120,7 +120,7 @@ namespace {
 	constexpr long long c_HashInterval = 1; //!< Compare every simulation update so neither sweep skips slices.
 	constexpr int c_TerrainHashSlices = 60;
 	constexpr int c_FogHashSlices = 60; //!< How many slices of rows the fog is hashed in, one slice an update, so that all of it is compared once a second. All of it every update took about 7 ms on the biggest modded scenes, which slowed the game down.
-	constexpr size_t c_ResentHashCount = 3; //!< How many of the latest state hashes each message repeats.
+	constexpr size_t c_ResentHashCount = 3; //!< Send the current hash and up to two oldest unacknowledged hashes.
 	constexpr long long c_StallNoticeInterval = 30; //!< The fewest simulation updates there are between this machine's notices to the other one that it waited for its input.
 	constexpr long long c_StartSettleUpdates = 60; //!< How many simulation updates at the start of a game the waits aren't told to the other machine for, since the machines are still falling into step then.
 	constexpr long long c_StallAllowanceDuration = 300; //!< How many simulation updates each extra update of input delay that the other machine asked for is kept for.
@@ -247,7 +247,7 @@ namespace {
 		std::vector<MovableMan::ActorDumpValues> Actors; //!< Written out if this is the hash a desync is found at, so the two machines' logs tell which Actors differed then.
 	};
 	std::map<long long, StateHashParts> s_StateHashParts; //!< What this machine's state hashes that haven't been compared yet were made from, and more of the state at the time. The two machines' logs tell which of those stopped matching.
-	std::deque<std::pair<long long, uint64_t>> s_LatestStateHashes; //!< The latest state hashes of this machine, which each message repeats.
+	std::deque<std::pair<long long, uint64_t>> s_UnconfirmedHashes; //!< Local samples awaiting contiguous confirmation, independent of input ACKs.
 	long long s_LastComparedHashUpdate = 0; //!< The latest simulation update that state hashes have been compared for.
 	long long s_MatchedHashCount = 0; //!< How many state hashes have been compared and matched.
 
@@ -2306,13 +2306,10 @@ void NetLockstep::BeginSimUpdate() {
 
 		// The checkpoints from here on are made during this update, after its hash.
 		DeterminismChecker::StartHistoryUpdate(s_SimUpdate);
-		if (s_SimUpdate % c_HashInterval == 0) {
+		if (s_SimUpdate > s_LastComparedHashUpdate) {
 			uint64_t stateHash = LiveStateHash();
 			s_StateHashes[s_LocalPlayer][s_SimUpdate] = stateHash;
-			s_LatestStateHashes.emplace_back(s_SimUpdate, stateHash);
-			if (s_LatestStateHashes.size() > c_ResentHashCount) {
-				s_LatestStateHashes.pop_front();
-			}
+			s_UnconfirmedHashes.emplace_back(s_SimUpdate, stateHash);
 			CompareStateHashes(s_SimUpdate);
 		}
 
@@ -2327,7 +2324,12 @@ void NetLockstep::BeginSimUpdate() {
 		} else {
 			s_LocalCompleteThrough = inputUpdate;
 		}
-		SendState(extraLines);
+		static const bool dropBurst = std::getenv("CCCP_NET_TEST_TERRAIN_BURST") != nullptr;
+		if (dropBurst && s_Epoch == 0 && s_SimUpdate >= 180 && s_SimUpdate <= 182) {
+			s_Log << "Dropped pair state " << s_SimUpdate << "." << std::endl;
+		} else {
+			SendState(extraLines);
+		}
 
 		waitStart = Clock::now();
 		auto lastSend = waitStart;
@@ -2337,7 +2339,11 @@ void NetLockstep::BeginSimUpdate() {
 		}
 		Clock::time_point lastWaitDraw{};
 		Clock::time_point lastProgressLog = waitStart;
-		while (s_RemoteCompleteThrough < s_SimUpdate && !s_Desynced) {
+		// Keep both windows within updateIsNear even if the peer sends input
+		// without hashes or acknowledgements. Continue pumping input while full.
+		while (!s_Desynced && (s_RemoteCompleteThrough < s_SimUpdate ||
+		                       s_SimUpdate - s_LastComparedHashUpdate >= c_MaxUpdatesAhead - 1 ||
+		                       s_UnconfirmedHashes.size() >= c_MaxUpdatesAhead - 1)) {
 			if (!KeepWaiting(waitStart, lastWaitDraw, lastProgressLog)) {
 				return;
 			}
@@ -3416,7 +3422,9 @@ void NetLockstep::SendState(const std::string& extraLines) {
 		message += std::format("{} .\n", sentThrough);
 	}
 
-	for (const auto& [simUpdate, hash]: s_LatestStateHashes) {
+	message += std::format("{} H\n", s_LastComparedHashUpdate);
+	for (size_t i = 0; i < std::min(c_ResentHashCount, s_UnconfirmedHashes.size()); ++i) {
+		const auto& [simUpdate, hash] = i == c_ResentHashCount - 1 ? s_UnconfirmedHashes.back() : s_UnconfirmedHashes[i];
 		message += std::format("{} h {:016x}\n", simUpdate, hash);
 	}
 	if (s_LocalPlayer != 0 && s_VerdictBlobID > 0) {
@@ -3597,6 +3605,10 @@ void NetLockstep::HandleMessage(const std::string& text) {
 				}
 				s_RemoteCompleteThrough = simUpdate;
 			}
+		} else if (content == "H") {
+			while (simUpdate <= s_SimUpdate && !s_UnconfirmedHashes.empty() && s_UnconfirmedHashes.front().first <= simUpdate) {
+				s_UnconfirmedHashes.pop_front();
+			}
 		} else if (content.starts_with("h ")) {
 			if (updateIsNear && simUpdate > s_LastComparedHashUpdate) {
 				s_StateHashes[remotePlayer][simUpdate] = std::strtoull(content.c_str() + 2, nullptr, 16);
@@ -3655,7 +3667,7 @@ void NetLockstep::ForgetStateHashes() {
 		stateHashes.clear();
 	}
 	s_StateHashParts.clear();
-	s_LatestStateHashes.clear();
+	s_UnconfirmedHashes.clear();
 	s_LastComparedHashUpdate = s_SimUpdate;
 	// What was kept of the updates before is no use to compare with the other machine's from here on.
 	DeterminismChecker::KeepHistory(true);
@@ -4600,32 +4612,36 @@ void NetLockstep::HandleBlobPart(const std::string& text) {
 void NetLockstep::CompareStateHashes(long long simUpdate) {
 	std::map<long long, uint64_t>& localHashes = s_StateHashes[s_LocalPlayer];
 	std::map<long long, uint64_t>& remoteHashes = s_StateHashes[1 - s_LocalPlayer];
-	auto localHash = localHashes.find(simUpdate);
-	auto remoteHash = remoteHashes.find(simUpdate);
-	if (localHash == localHashes.end() || remoteHash == remoteHashes.end()) {
-		return;
-	}
-	if (localHash->second == remoteHash->second) {
-		++s_MatchedHashCount;
-	} else if (!s_Desynced && !s_CorrectionIsWanted) {
-		OpenEvidenceCapture();
-		s_Log << std::format("Lockstep: DESYNC! The machines stopped matching by update {}. This one has {:016x} ({}), the other one has {:016x}.", simUpdate, localHash->second, DescribeStateHashParts(s_StateHashParts[simUpdate], simUpdate), remoteHash->second) << std::endl;
-		// The hash is taken as an update starts, so the state stopped matching during the update before. Its checkpoints tell at which step, and the Actors as they were at the hash tell which of them differed.
-		if (!DeterminismChecker::WriteHistory(s_DetailLog, simUpdate - 1, std::format("Lockstep checkpoint at update {}: ", simUpdate - 1))) {
-			s_DetailLog << std::format("Lockstep: the checkpoints of update {} are no longer kept.\n", simUpdate - 1);
+	// Only acknowledge a contiguous run. A later matching update cannot
+	// stand in for a missed terrain or fog slice.
+	while (simUpdate == s_LastComparedHashUpdate + 1) {
+		auto localHash = localHashes.find(simUpdate);
+		auto remoteHash = remoteHashes.find(simUpdate);
+		if (localHash == localHashes.end() || remoteHash == remoteHashes.end()) {
+			return;
 		}
-		const std::vector<MovableMan::ActorDumpValues>& actors = s_StateHashParts[simUpdate].Actors;
-		s_DetailLog << std::format("Lockstep dump at update {}: {} actors.\n", simUpdate, actors.size());
-		for (const MovableMan::ActorDumpValues& actor: actors) {
-			s_DetailLog << "Lockstep actor: " << MovableMan::FormatDumpLine(actor) << "\n";
+		if (localHash->second == remoteHash->second) {
+			++s_MatchedHashCount;
+		} else if (!s_Desynced && !s_CorrectionIsWanted) {
+			OpenEvidenceCapture();
+			s_Log << std::format("Lockstep: DESYNC! The machines stopped matching by update {}. This one has {:016x} ({}), the other one has {:016x}.", simUpdate, localHash->second, DescribeStateHashParts(s_StateHashParts[simUpdate], simUpdate), remoteHash->second) << std::endl;
+			// The hash is taken as an update starts, so the state stopped matching during the update before. Its checkpoints tell at which step, and the Actors as they were at the hash tell which of them differed.
+			if (!DeterminismChecker::WriteHistory(s_DetailLog, simUpdate - 1, std::format("Lockstep checkpoint at update {}: ", simUpdate - 1))) {
+				s_DetailLog << std::format("Lockstep: the checkpoints of update {} are no longer kept.\n", simUpdate - 1);
+			}
+			const std::vector<MovableMan::ActorDumpValues>& actors = s_StateHashParts[simUpdate].Actors;
+			s_DetailLog << std::format("Lockstep dump at update {}: {} actors.\n", simUpdate, actors.size());
+			for (const MovableMan::ActorDumpValues& actor: actors) {
+				s_DetailLog << "Lockstep actor: " << MovableMan::FormatDumpLine(actor) << "\n";
+			}
+			s_DetailLog.flush();
+			s_CorrectionIsWanted = true;
+			++s_Report.Desyncs;
 		}
-		s_DetailLog.flush();
-		s_CorrectionIsWanted = true;
-		++s_Report.Desyncs;
+		s_LastComparedHashUpdate = simUpdate;
+		localHashes.erase(localHash);
+		remoteHashes.erase(remoteHash);
+		s_StateHashParts.erase(simUpdate);
+		++simUpdate;
 	}
-	// Hashes get repeated, and ones from before this update could still turn up, so those are done with as well.
-	s_LastComparedHashUpdate = std::max(s_LastComparedHashUpdate, simUpdate);
-	localHashes.erase(localHashes.begin(), localHashes.upper_bound(s_LastComparedHashUpdate));
-	s_StateHashParts.erase(s_StateHashParts.begin(), s_StateHashParts.upper_bound(s_LastComparedHashUpdate));
-	remoteHashes.erase(remoteHashes.begin(), remoteHashes.upper_bound(s_LastComparedHashUpdate));
 }
