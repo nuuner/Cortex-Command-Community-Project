@@ -1,14 +1,14 @@
 A test build of LAN and online multiplayer for the Cortex Command Community Project. Expect bugs.
 
-## New in Alpha 24
+## New in Alpha 25
 
-In games for **two to four people**, each player sends input to everyone else in parallel. Each pair can use direct UDP or an online relay. Guests can also send through the host. A connection can change routes during play. P1 still controls launch, guest removal, restart and ending the match.
+**All players need Alpha 25** (simulation version 24). Alpha 24 players cannot join. Online games still use the CCO3 lobby server. LAN works offline.
 
-**All players need Alpha 24** (simulation version 23). Online play requires a CCO3 lobby server. Older clients and servers are incompatible. LAN works offline.
+- **Custom maps** — The lobby checks the selected scene and its terrain files before players can ready up. Everyone needs the same map installed.
+- **Before play** — If the same map generates different terrain, the host sends the affected tiles to the players who need them. Everyone waits until the terrain matches. This can add a little time to loading.
+- **During play** — The game checks the material, foreground and background of the terrain over 60 simulation updates, about one second at full speed. A mismatch can briefly pause the match while the host repairs it. Reports now identify which layer differed.
 
-In three Linux Duel runs with 50 ms one-way latency, up to 10 ms jitter and 3% loss, both players averaged **5 updates** of input delay, down from about 9 in Alpha 23. Both spent less time waiting. Across three four-player Skirmish Defense runs, median delay fell from 9.84 to 6.16 updates and median waiting time per player fell from 1.0–1.1% to 0.2–0.3%. These are local simulations of network conditions.
-
-Linux tests covered two-player Duel, 1v2 and 2v2 Brain vs Brain, four-team Skirmish Defense and four-player Wave Defense against the CPU. Tests also covered chat, guest departures, pause ownership and rematches. Other eligible activities and mods may have scripts that fall out of sync or mishandle departures.
+Some activities and mods can still desync for other reasons. Please include the scene, activity and player logs when reporting a problem.
 
 ## Install
 
@@ -69,7 +69,8 @@ When a guest leaves, gets kicked or times out, the other players keep their slot
 ## Problems
 
 - **Missing game** — Check the build, network and firewall. For online games check the server version too.
-- **Lobby mismatch** — Match the named setting or copy the same version of the named mod to each computer.
+- **Lobby mismatch** — Match the named setting or install the same version of the named mod on each computer.
+- **Custom scene mismatch** — Check that everyone has the same scene definition and images. After editing or installing a scene, restart the game to reload it. Terrain repairs apply to the current match and leave your installed files untouched.
 - **Lag** — Use wired connections where possible. Each computer needs upload capacity for every other player. P1 may also forward traffic. The slowest required link affects everyone. A guest departure can briefly pause the group while the remaining players agree on the last input to keep.
 - **Mac Wi-Fi** — A cable can help. The earlier alpha workaround, `sudo ifconfig awdl0 down`, disables the Apple wireless direct link interface until Wi-Fi restarts.
 - **Bug reports** — Collect each player's log from the game folder, plus `LogConsole.txt` and, after a crash, `AbortLog.txt`. Include the activity, scene and slots.
@@ -83,6 +84,7 @@ When a guest leaves, gets kicked or times out, the other players keep their slot
 
 ## Earlier alphas
 
+- Alpha 24 added direct connections between players, relay and host forwarding, and route changes during play.
 - Alpha 23 added games for up to four people, guest departures and host controls.
 - Alpha 22 reduced desyncs when mods position objects above actors and fixed repeated desyncs caused by differences in team gold.
 - Alpha 21: restart a match for both players (Esc, F9, Enter), chat background and sound, the reason the game waits, and the reason a match ended.

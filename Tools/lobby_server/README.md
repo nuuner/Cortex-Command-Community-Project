@@ -4,10 +4,10 @@ A small UDP server for Cortex Command's online multiplayer. It keeps the list of
 looks up games by invite code. It introduces up to three guests to one host for direct UDP
 connections and relays individual links when punch-through fails. Standard library only, no dependencies.
 
-## Multiplayer Alpha 24
+## Multiplayer Alpha 25
 
-Alpha 24 requires simulation version 23 and **CCO3** for listed and code-only games.
-Alpha 23 clients use simulation version 22 and CCO2 and cannot join. LAN games work offline.
+Alpha 25 requires simulation version 24 and **CCO3** for listed and code-only games.
+Alpha 24 clients also use CCO3, but their simulation version is 23. They cannot join Alpha 25 matches. LAN games work offline.
 
 A host advertises occupied slots and a capacity of two to four, set by the activity. Code-only games
 stay off the public list. An introduction reserves a slot until the host accepts or releases it, or it
@@ -35,11 +35,10 @@ all sessions from the original host socket and removes the listing in one operat
 1. Build the client and service from the same revision. From the repository root, run the checks below.
    Start with the game's settings file present. For menu tests use a display. Each online fixture starts
    its own loopback server and disables match reporting.
-2. Schedule the change together. Let existing games finish before stopping the old service. A restart
-   loses the in-memory registrations, codes and relays.
-3. Manually upgrade the single server to CCO3 first. Verify listings, invite codes and a relayed
-   match with Alpha 24 test clients before publishing the game. If the upgrade fails, restore the
-   previous server and keep the previous client release available.
+2. The simulation version bump alone requires no CCO3 service restart. If a separate server change
+   is needed, let existing games finish first. Restarting loses registrations, codes and relays.
+3. Verify listings, invite codes and a relayed match with Alpha 25 test clients before publishing the
+   game. Keep the previous client release available until verification succeeds.
 4. Only after verification, manually push a `multiplayer-alpha-*` tag to publish the matching clients. Ask all players
    to upgrade and hosts to recreate their lobbies. CI tests alone do not release or deploy anything.
 

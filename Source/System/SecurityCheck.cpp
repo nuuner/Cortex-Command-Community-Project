@@ -33,6 +33,7 @@
 #include "NetRoutes.h"
 #include "GameActivity.h"
 
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <filesystem>
@@ -848,6 +849,21 @@ static bool CheckMeshBoundary() {
 	return allPassed;
 }
 
+// A successful UDP send can return before the loopback socket becomes readable.
+// Wait for the event under test, keeping the sender and receiver progressing.
+template <typename Step>
+static bool PumpUntil(Step step) {
+	using namespace std::chrono_literals;
+	const auto deadline = NetLinks::Clock::now() + 1s;
+	do {
+		if (step()) {
+			return true;
+		}
+		std::this_thread::sleep_for(1ms);
+	} while (NetLinks::Clock::now() < deadline);
+	return false;
+}
+
 // Start directly after launch to isolate the control and history paths.
 namespace RTE {
 	bool CheckMatchRepair() {
@@ -931,11 +947,13 @@ namespace RTE {
 		host.Submit(1, {"P1"}, 1, 77, false);
 		guest.Submit(1, {"P3"}, 1, 77, false);
 		expect("only P3 has final P2", guest.m_Frames.Submit(1, {1, {"P2"}}));
-		for (int round = 0; round < 8; ++round) {
+		std::optional<Frame> final;
+		PumpUntil([&] {
 			host.Pump();
 			guest.Pump();
-		}
-		const auto final = guest.Take();
+			final = guest.Take();
+			return final.has_value();
+		});
 		if (!final || host.Take()) {
 			expect("leading terminal tick", false);
 			return false;
@@ -1279,17 +1297,21 @@ static bool CheckGroupLaunch() {
 				matches[slot]->Submit(1, {std::to_string(slot)}, 1, 23, false);
 			}
 		}
-		for (int round = 0; round < 8; ++round) {
-			for (auto& match: matches) {
-				if (match) {
+		std::array<std::optional<Frame>, 4> frames;
+		expect("all origins", PumpUntil([&] {
+			for (size_t slot = 0; slot < matches.size(); ++slot) {
+				if (auto& match = matches[slot]) {
 					match->Pump();
+					if (!frames[slot]) {
+						frames[slot] = match->Take();
+					}
 				}
 			}
-		}
-		for (auto& match: matches) {
-			if (match) {
-				const auto frame = match->Take();
-				expect("all origins", frame && frame->active == active && frame->inputs[2] == Lines{"2"} && frame->inputs[3] == (active == 7 ? Lines{} : Lines{"3"}));
+			return std::count_if(frames.begin(), frames.end(), [](const auto& frame) { return frame.has_value(); }) == std::popcount(active);
+		}));
+		for (const auto& frame: frames) {
+			if (frame) {
+				expect("origin inputs", frame->active == active && frame->inputs[2] == Lines{"2"} && frame->inputs[3] == (active == 7 ? Lines{} : Lines{"3"}));
 			}
 		}
 		if (active == 15) {
@@ -2250,8 +2272,11 @@ static bool CheckLinks() {
 	expect("contiguous ack", read(hostFD) == ack);
 	std::this_thread::sleep_for(std::chrono::milliseconds(25));
 	host.Pump();
-	moved.Pump();
-	expect("lost ack", read(hostFD) == ack && !moved.Take() && host.Accept(1, ack));
+	// The retry must arrive before the receiver can acknowledge it again.
+	expect("lost ack", PumpUntil([&] {
+		moved.Pump();
+		return NetSocket::WaitToReceive(hostFD, 0) && read(hostFD) == ack;
+	}) && !moved.Take() && host.Accept(1, ack));
 	for (size_t i = 0; i < NetLinks::c_Window; ++i) {
 		expect("ack frees window", host.Send(1, "new"));
 	}
@@ -2270,8 +2295,10 @@ static bool CheckLinks() {
 	       moved.Take().value_or(NetLinks::Packet{}).payload == "two" && moved.Take().value_or(NetLinks::Packet{}).payload == "three");
 	expect("no replay", !moved.Accept(0, delayed) && !moved.Accept(0, dropped) && !moved.Take());
 	moved.Pump();
-	host.Pump();
-	expect("measured acknowledgement", host.RTTMS(1) > 0.0);
+	expect("measured acknowledgement", PumpUntil([&] {
+		host.Pump();
+		return host.RTTMS(1) > 0.0;
+	}));
 
 	// Drop the first two copies of #1. Packet #4 buffers #2 and #3,
 	// then reordered #3 must contribute the only surviving copy of #1.
@@ -2373,20 +2400,28 @@ static bool CheckLinks() {
 	for (auto* match: {&p1, &p3}) {
 		match->Loaded(42);
 	}
-	for (int i = 0; i < 10 && !p3.ReleasedForPlay(); ++i) {
+	expect("sparse launch", PumpUntil([&] {
 		p1.Pump();
 		p3.Pump();
 		p3.ConfirmTerrain();
 		p1.ConfirmTerrain();
-	}
+		return p1.ReleasedForPlay() && p3.ReleasedForPlay();
+	}));
 	for (auto* match: {&p1, &p3}) {
 		match->Submit(1, {}, 1, 23, false);
 	}
-	for (int i = 0; i < 4; ++i) {
+	std::optional<Frame> hostFrame, guestFrame;
+	expect("final comparison", PumpUntil([&] {
 		p1.Pump();
 		p3.Pump();
-	}
-	expect("final comparison", p1.Take() && p3.Take() && p1.Compared(2) == 1 && p3.Compared(0) == 1);
+		if (!hostFrame) {
+			hostFrame = p1.Take();
+		}
+		if (!guestFrame) {
+			guestFrame = p3.Take();
+		}
+		return hostFrame && guestFrame && p1.Compared(2) == 1 && p3.Compared(0) == 1;
+	}));
 	if (!allPassed) {
 		return false;
 	}
@@ -2395,7 +2430,11 @@ static bool CheckLinks() {
 		releasesLost += bytes.ends_with("return") || bytes.find("done ") != std::string_view::npos;
 		return true;
 	});
-	std::thread finishing([&] { p3.Finish(42); });
+	std::atomic<bool> returned = false;
+	std::thread finishing([&] {
+		p3.Finish(42);
+		returned = true;
+	});
 	p1.Finish(42);
 	NetLinks lobby(std::move(p1.Links()));
 	lobby.SetScope(42, NetLinks::c_ReturnEpoch);
@@ -2406,19 +2445,36 @@ static bool CheckLinks() {
 		std::this_thread::sleep_for(2ms);
 	}
 	lobby.SetSender({});
-	std::this_thread::sleep_for(25ms);
-	lobby.Pump();
+	expect("return delivered", PumpUntil([&] {
+		lobby.Pump();
+		return returned.load();
+	}));
 	finishing.join();
-	lobby.Pump();
-	p3.Links().Pump();
+	auto receiveControl = [&](NetLinks& receiver) {
+		std::optional<NetLinks::Packet> message;
+		PumpUntil([&] {
+			lobby.Pump();
+			p3.Links().Pump();
+			message = receiver.Take(Channel::Control);
+			return message.has_value();
+		});
+		return message;
+	};
+	const auto snapshot = receiveControl(p3.Links());
 	expect("retried return", releasesLost >= 2 && p1.Error().empty() && p3.Error().empty() &&
-	       p3.Links().Take(Channel::Control).value_or(NetLinks::Packet{}).payload == "snapshot");
+	       snapshot && snapshot->slot == 0 && snapshot->payload == "snapshot");
+	// Drop the first Ready as well. Only a retry can restore P3's ready bit.
 	const auto ready = std::format("ready {} 1", roster.revision);
+	bool readyLost = false;
+	p3.Links().SetSender([&](int, const sockaddr_in&, std::string_view bytes) {
+		readyLost |= bytes.ends_with(ready);
+		return true;
+	});
 	expect("ready again", p3.Links().Send(0, ready, Channel::Control));
 	p3.Links().Pump();
-	lobby.Pump();
-	const auto message = lobby.Take(Channel::Control);
-	expect("same P3 ready", message && message->slot == 2 && message->payload == ready &&
+	p3.Links().SetSender({});
+	const auto message = receiveControl(lobby);
+	expect("same P3 ready", readyLost && message && message->slot == 2 && message->payload == ready &&
 	       roster.Ready(roster.GetPlayer(message->slot).session, roster.revision, true) && roster.ready == 4);
 
 	return allPassed;
