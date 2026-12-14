@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 #include <optional>
+#include <set>
 #include <functional>
 
 #define g_UInputMan UInputMan::Instance()
@@ -581,6 +582,7 @@ namespace RTE {
 		std::vector<SDL_Event> m_EventQueue; //!< List of incoming input events.
 
 		bool m_SkipHandlingSpecialInput; //!< Whether to skip handling any special input (F1-F12, etc.) to avoid shenanigans during manual input mapping.
+		std::set<std::pair<SDL_KeyboardID, SDL_Scancode>> m_LocalShortcutKeys; //!< Consume repeats and releases even if Alt was released first.
 
 		int m_NumJoysticks; //!< The number of currently connected gamepads.
 

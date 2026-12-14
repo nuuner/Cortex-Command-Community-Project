@@ -891,6 +891,10 @@ const std::string& NetLobby::GetHostedCode() {
 	return s_JoinCode.empty() ? s_HostedCode : s_JoinCode;
 }
 
+bool NetLobby::IsInSession() {
+	return IsHosting() || IsJoined() || s_State == State::Playing || NetLockstep::IsActive();
+}
+
 bool NetLobby::IsOnline() {
 	return (s_State == State::Hosting && s_HostedReach != Reach::LAN) || (s_State == State::Joined && !s_JoinCode.empty()) ||
 	       (s_State == State::Playing && (s_HostedReach != Reach::LAN || !s_JoinCode.empty()));

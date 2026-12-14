@@ -1,5 +1,6 @@
 #include "ConsoleMan.h"
-#include "NetLockstep.h"
+#include "NetLobby.h"
+#include <SDL3/SDL_timer.h>
 
 #include "LuaMan.h"
 #include "UInputMan.h"
@@ -27,6 +28,7 @@ ConsoleMan::~ConsoleMan() {
 }
 
 void ConsoleMan::Clear() {
+	m_MultiplayerNoticeUntil = 0;
 	m_ConsoleState = ConsoleState::Disabled;
 	m_ReadOnly = false;
 	m_ConsoleScreenRatio = 0.3F;
@@ -107,6 +109,9 @@ void ConsoleMan::Destroy() {
 }
 
 void ConsoleMan::SetEnabled(bool enable) {
+	if (enable && NetLobby::IsInSession()) {
+		return;
+	}
 	if (enable && m_ConsoleState != ConsoleState::Enabled && m_ConsoleState != ConsoleState::Enabling) {
 		m_ConsoleState = ConsoleState::Enabling;
 		g_GUISound.EnterMenuSound()->Play();
@@ -246,13 +251,28 @@ void ConsoleMan::ShowShortcuts() {
 	    "F12 - Make a single screenshot");
 }
 
-void ConsoleMan::Update() {
-	if (g_UInputMan.FlagRAltState() && g_UInputMan.KeyPressed(SDL_SCANCODE_GRAVE)) {
-		SetReadOnly();
-	}
+void ConsoleMan::ShowMultiplayerNotice() {
+	m_MultiplayerNoticeUntil = SDL_GetTicks() + 3000;
+}
 
-	// shortcut: the console stays shut in a lockstep game, where the key for it could be the other machine's player's. Open it from this machine's own keys once what it runs is kept to this machine.
-	if (!NetLockstep::IsActive() && !g_UInputMan.FlagShiftState() && (!g_UInputMan.FlagRAltState() && (g_UInputMan.KeyPressed(SDL_SCANCODE_GRAVE) || (IsEnabled() && g_UInputMan.KeyPressed(SDL_SCANCODE_ESCAPE))))) {
+bool ConsoleMan::IsMultiplayerNoticeVisible() const {
+	return SDL_GetTicks() < m_MultiplayerNoticeUntil && NetLobby::IsInSession();
+}
+
+void ConsoleMan::Update() {
+	// Shared keyboard state must never open either console. An editable console
+	// also stops the menu updates that keep a lobby connected.
+	const bool multiplayer = NetLobby::IsInSession();
+	if (!multiplayer) {
+		m_MultiplayerNoticeUntil = 0;
+	}
+	if (multiplayer) {
+		if (IsEnabled()) {
+			SetEnabled(false);
+		}
+	} else if (g_UInputMan.FlagRAltState() && g_UInputMan.KeyPressed(SDL_SCANCODE_GRAVE)) {
+		SetReadOnly();
+	} else if (!g_UInputMan.FlagShiftState() && !g_UInputMan.FlagRAltState() && (g_UInputMan.KeyPressed(SDL_SCANCODE_GRAVE) || (IsEnabled() && g_UInputMan.KeyPressed(SDL_SCANCODE_ESCAPE)))) {
 		if (IsEnabled()) {
 			if (!m_ReadOnly) {
 				m_InputTextBox->SetEnabled(false);
@@ -432,6 +452,17 @@ void ConsoleMan::RemoveGraveAccents() const {
 }
 
 void ConsoleMan::Draw(BITMAP* targetBitmap) const {
+	if (IsMultiplayerNoticeVisible()) {
+		static const std::string message = "Console disabled\nMultiplayer does not support console commands yet.";
+		AllegroBitmap bitmap(targetBitmap);
+		GUIFont* font = g_FrameMan.GetLargeFont(true);
+		const int width = font->CalculateWidth(message) + 24;
+		const int height = font->CalculateHeight(message) + 12;
+		const int center = targetBitmap->w / 2;
+		bitmap.DrawRectangle(center - width / 2, 12, width, height, makecol32(20, 20, 20), true);
+		font->DrawAligned(&bitmap, center, 18, message, GUIFont::Centre);
+		return;
+	}
 	if (m_ConsoleState != ConsoleState::Disabled) {
 		AllegroScreen drawScreen(targetBitmap);
 		m_GUIControlManager->Draw(&drawScreen);

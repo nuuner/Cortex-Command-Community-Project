@@ -376,7 +376,7 @@ void HandleMainArgs(int argCount, char** argValue) {
 /// Polls the SDL event queue and passes events to be handled by the relevant managers.
 /// </summary>
 /// Plays a script of clicks, key presses and screen dumps, for trying the menus and taking pictures of them with no one at the machine.
-/// The script is the file that CCCP_UI_SCRIPT names, with a command on each line: wait <ms>, waitfile <path>, waitlan <field> <value>, openendprompt, waitopengame (until the list of games has one with room), touch <path>, move <x> <y>, click <x> <y>, key <scancode>, keydown <scancode>, keyup <scancode>, type <text>, typefile <path>, rel <dx> <dy>, button <button> <down>, shot <name>, lanstate <label>, quit. Positions are in game pixels.
+/// The script is the file that CCCP_UI_SCRIPT names, with a command on each line: wait <ms>, waitfile <path>, waitlan <field> <value>, openendprompt, waitopengame (until the list of games has one with room), touch <path>, move <x> <y>, click <x> <y>, key <scancode>, modkey <scancode> <SDL modifier mask>, keydown <scancode>, keyup <scancode>, type <text>, typefile <path>, rel <dx> <dy>, button <button> <down>, shot <name>, lanstate <label>, quit. Positions are in game pixels.
 static void RunUIScript() {
 	static std::ifstream script;
 	static bool opened = false;
@@ -440,15 +440,21 @@ static void RunUIScript() {
 			lobbyField.clear();
 		}
 	}
-	auto pressKey = [&](int scancode) {
+	auto pressKey = [&](int scancode, SDL_Keymod modifiers = SDL_KMOD_NONE) {
 		for (bool down: {true, false}) {
 			SDL_Event event{};
 			event.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
 			event.key.windowID = SDL_GetWindowID(g_WindowMan.GetWindow());
 			event.key.scancode = static_cast<SDL_Scancode>(scancode);
-			event.key.key = SDL_GetKeyFromScancode(event.key.scancode, SDL_KMOD_NONE, false);
+			event.key.mod = down ? modifiers : SDL_KMOD_NONE;
+			event.key.key = SDL_GetKeyFromScancode(event.key.scancode, event.key.mod, false);
 			event.key.down = down;
 			events.emplace_back(now + (down ? 0 : 120), event);
+			if (down && modifiers) {
+				// Exercise auto-repeat and releasing the modifier before the key.
+				event.key.repeat = true;
+				events.emplace_back(now + 60, event);
+			}
 		}
 		nextCommandTime = now + 300;
 	};
@@ -524,10 +530,14 @@ static void RunUIScript() {
 				addMouseEvent(SDL_EVENT_MOUSE_BUTTON_UP, x, y, 240);
 			}
 			nextCommandTime = now + 400;
-		} else if (command == "key") {
+		} else if (command == "key" || command == "modkey") {
 			int scancode = 0;
 			script >> scancode;
-			pressKey(scancode);
+			int modifiers = 0;
+			if (command == "modkey") {
+				script >> modifiers;
+			}
+			pressKey(scancode, static_cast<SDL_Keymod>(modifiers));
 		} else if (command == "keydown" || command == "keyup") {
 			int scancode = 0;
 			script >> scancode;
@@ -609,7 +619,8 @@ static void RunUIScript() {
 			          << '\t' << roster.revision << '\t' << int(roster.ready) << '\t' << (NetLobby::IsRelayed() ? "relay" : NetLobby::IsOnline() ? "direct" : "LAN")
 			          << '\t' << (active ? "playing" : NetLobby::WasCancelled() ? "cancelled" : NetLobby::IsStarting() ? "preparing" : "lobby")
 			          << '\t' << listed << '\t' << NetLobby::GetMatchID() << '\t' << (active ? NetLockstep::GetSimUpdate() : 0)
-			          << '\t' << view << '\t' << setup.ActivityPreset << '\t' << NetLobby::GetDisagreement() << '\t' << NetLockstep::MaxWireBytes() << std::endl;
+			          << '\t' << view << '\t' << setup.ActivityPreset << '\t' << NetLobby::GetDisagreement() << '\t' << NetLockstep::MaxWireBytes()
+			          << '\t' << g_WindowMan.IsFullscreen() << '\t' << g_ConsoleMan.IsEnabled() << '\t' << g_ConsoleMan.IsMultiplayerNoticeVisible() << std::endl;
 		} else if (command == "shot") {
 			std::string name;
 			script >> name;

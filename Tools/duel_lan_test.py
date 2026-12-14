@@ -289,11 +289,15 @@ end
 CHAT_TEXT = "a\tb\u010d " + "x" * 100
 CHAT_EXPECTED = "ab " + "x" * 77
 # Then it opens the box, types W (a real key-down and key-up) and more text, and cancels with Escape: none of it may reach the soldier, and Escape must not pause.
-HOST_CHAT = f"keydown 7\nkey 40\ntype {CHAT_TEXT}\nkey 40\nkeyup 7\nwait 1500\nkey 40\nkey 26\ntype zz\nkey 41\nwait 1000\nlanstate chat_escape\n"
+# modkey takes a scancode and SDL modifier mask. Toggle back while the draft is open.
+HOST_CHAT = ("key 53\nshot console_notice\nmodkey 40 256\nlanstate fullscreen\n"
+             f"keydown 7\nkey 40\ntype {CHAT_TEXT}\nmodkey 40 256\nlanstate draft_windowed\nkey 40\nkeyup 7\n"
+             "wait 1500\nkey 40\nkey 26\ntype zz\nkey 41\nwait 1000\nlanstate chat_escape\n")
 # The joiner opens the box and types part of a line to see the box, wipes it with Backspace, sends a line with letters of all three languages and takes a picture of it,
 # types a word and takes one letter back with Backspace, and looks again after more than the 10 s that lines stay up.
 CYRILLIC = "Привіт, ґаво! Ўсё ok"
-JOINER_CHAT = (f"key 40\ntype pau\nshot chat_box\nkey 42\nkey 42\nkey 42\ntype {CYRILLIC}\nkey 40\nwait 800\nshot chat_cyrillic\n"
+JOINER_CHAT = ("modkey 53 512\nshot paused_notice\n"
+               f"key 40\ntype pau\nshot chat_box\nkey 42\nkey 42\nkey 42\ntype {CYRILLIC}\nkey 40\nwait 800\nshot chat_cyrillic\n"
                "key 40\ntype жу\ntype к\nkey 42\nlanstate chat_backspace\nkey 41\nwait 12000\nlanstate chat_after_12s\n")
 
 
@@ -305,7 +309,7 @@ JOIN_CODE = "click 285 386\ntypefile ../CODE.flag\nclick 390 386"
 LAN_CHECK_FIELDS = ("hosting", "joined", "peer", "scene", "team1", "team2", "ready", "controls",
                     "active", "overlay", "ending", "fire", "online", "relayed", "code", "server", "chat", "picking", "hosting_text", "error",
                     "slot", "occupied", "names", "teams", "cpus", "revision", "ready_mask", "route", "phase",
-                    "listed", "match", "tick", "view", "activity", "agreement", "max_wire_bytes")
+                    "listed", "match", "tick", "view", "activity", "agreement", "max_wire_bytes", "fullscreen", "console", "notice")
 
 # The host goes back to the planet with the joiner in its lobby, stays there for longer than the lobby's timeout, picks another Duel site,
 # and puts itself on its team again. The joiner looks while the host is picking and once it has picked, and puts itself on its team again.
@@ -351,6 +355,11 @@ testchatburst
 waitlan lobbychat 3
 shot lobbychat
 type Draft
+key 53
+modkey 40 256
+shot lobby_fullscreen
+modkey 40 256
+lanstate lobby_windowed
 touch DRAFT""", 1)
         # Send the guest's unsent draft after the host switches scenes.
         joiner = joiner.replace("shot changed", "shot changed\nclick 548 443\nwaitlan lobbychat 4\nshot draft", 1)
@@ -359,6 +368,7 @@ touch DRAFT""", 1)
         host = host.replace("shot game\nwaitlan paused 0", "shot game\n" + HOST_CHAT + "waitlan paused 0", 1)
         joiner = joiner.replace("shot paused\nkey 41", "shot paused\n" + JOINER_CHAT + "key 41", 1)
         assert HOST_CHAT in host and JOINER_CHAT in joiner
+        host = host.replace("shot confirm\n", "shot confirm\nmodkey 40 256\nlanstate confirm_fullscreen\nmodkey 40 256\n", 1)
     if disband:
         action = DISBAND[disband]
         start = "" if disband == "mode" else "key 41\nwait 700\nshot planet\n"
@@ -495,6 +505,11 @@ def verify(run, role, long_agreement=False, online=None, force_resync=None, chat
         check("lobbychat", chat=transcript, ready_mask="2")
         check("draft", chat=transcript + " | P2 Testjoin: Draft")
         if role == "join":
+            check("lobby_fullscreen", chat=transcript, fullscreen="1", console="0", notice="1")
+            check("lobby_windowed", chat=transcript, fullscreen="0")
+            check("paused", console="0", notice="0", fullscreen="0")
+            check("paused_notice", console="0", notice="1", overlay=checks["paused"]["overlay"])
+            check("chat_after_12s", notice="0")
             assert "Lobby burst: 1 0" in log
             assert checks["lobbychat"]["revision"] == checks["ready_before_change"]["revision"]
         # Both machines apply both lines, the cleaned one that the host typed and the one that went out in the paused game.
@@ -504,6 +519,11 @@ def verify(run, role, long_agreement=False, online=None, force_resync=None, chat
         assert sent_log.count("Lockstep chat: player") == 2, sent_log[-3500:]
         # The "zz" was not sent (the count above), and the box is closed with the game still running. Sent input lines are not logged, so that W's key-down stayed out of the stream is not checked.
         if role == "host":
+            check("console_notice", console="0", notice="1", chat="")
+            check("fullscreen", fullscreen="1", chat="")
+            check("draft_windowed", fullscreen="0", chat="Say: " + CHAT_EXPECTED + "_")
+            check("chat_escape", notice="0")
+            check("confirm_fullscreen", fullscreen="1", overlay=checks["confirm"]["overlay"])
             assert "Say:" not in checks["chat_escape"]["chat"] and checks["chat_escape"]["overlay"] == "", checks["chat_escape"]
     if chat and role == "join":
         # The host's name is Testhost; its line shows with the name, the box shows what is typed, and a line is gone after 10 s and after a new match.

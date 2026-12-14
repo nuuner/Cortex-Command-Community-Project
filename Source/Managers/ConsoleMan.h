@@ -105,6 +105,10 @@ namespace RTE {
 		/// Opens the console and prints the shortcut help text.
 		void ShowShortcuts();
 
+		/// Show a temporary, local explanation without taking keyboard focus.
+		void ShowMultiplayerNotice();
+		bool IsMultiplayerNoticeVisible() const;
+
 		/// Updates the state of this ConsoleMan. Supposed to be done every frame before drawing.
 		void Update();
 
@@ -144,6 +148,7 @@ namespace RTE {
 		short m_LastLogMove; //!< The last direction the log marker was moved. Needed so that changing directions won't need double tapping.
 
 	private:
+		uint64_t m_MultiplayerNoticeUntil = 0;
 		bool m_ConsoleUseMonospaceFont; //!< Whether the console text is using the monospace font.
 
 		/// Sets the console to read-only mode and enables it.

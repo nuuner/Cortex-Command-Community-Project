@@ -207,6 +207,9 @@ namespace RTE {
 		static bool IsHosting() { return s_State == State::Hosting; }
 		static bool IsJoined() { return s_State == State::Joined; }
 
+		/// Includes connected lobbies, launch transitions and command-line lockstep games.
+		static bool IsInSession();
+
 		/// Whether a host has at least one identified guest, or a guest has the host's roster.
 		static bool HasPeer() { return s_HasPeer; }
 

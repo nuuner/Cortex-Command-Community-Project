@@ -147,6 +147,8 @@ Multiplayer supports LAN games and online games through a lobby server. LAN play
 
 * In the lobby, click the team you want under your player number. Guests click **Ready** once the setup looks right. If the host changes the setup, check it again and ready up. Lobby chat shows recent messages and accepts up to 80 printable ASCII characters per message.
 
+* Press **Enter** to open or send match chat and **Esc** to discard a draft. **Left Alt + Enter** toggles fullscreen on your computer, including while typing or paused. The console is disabled in multiplayer lobbies and matches because multiplayer does not support console commands yet.
+
 * The title says "(relayed)" when the two routers wouldn't let the games talk to each other directly, so the server passes everything on. This adds ping.
 
 * The lobby server sees both players' IP addresses, and relayed traffic passes through it unencrypted. When someone joins an Online game, from the list or by code, the server sends them the host's internet and local network addresses, and sends the host theirs. This happens before the two games connect, so it also happens in relayed games. The list itself has no addresses (only code, name, Activity, Scene and whether the game is full), but anyone can join a listed game that has room. See `Tools/lobby_server/README.md`.

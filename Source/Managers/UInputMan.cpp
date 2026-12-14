@@ -14,6 +14,7 @@
 #include "System.h"
 #include "InputRecorder.h"
 #include "NetLockstep.h"
+#include "NetLobby.h"
 #include "InstantAim.h"
 
 #include <SDL3/SDL.h>
@@ -35,6 +36,7 @@ UInputMan::~UInputMan() {
 }
 
 void UInputMan::Clear() {
+	m_LocalShortcutKeys.clear();
 	m_SkipHandlingSpecialInput = false;
 	m_TextInput.clear();
 	m_NumJoysticks = 0;
@@ -1017,7 +1019,8 @@ void UInputMan::ResetSharedInputState() {
 	int keyCount = 0;
 	const bool* heldKeys = SDL_GetKeyboardState(&keyCount);
 	for (int scancode = 0; heldKeys && scancode < keyCount; ++scancode) {
-		if (heldKeys[scancode]) {
+		// Rebuilding input must not turn a held local shortcut into a new chat or console press.
+		if (heldKeys[scancode] && std::ranges::none_of(m_LocalShortcutKeys, [scancode](const auto& key) { return key.second == scancode; })) {
 			SDL_Event keyEvent{};
 			keyEvent.type = SDL_EVENT_KEY_DOWN;
 			keyEvent.key.scancode = static_cast<SDL_Scancode>(scancode);
@@ -1054,6 +1057,30 @@ void UInputMan::GiveBackGamepads() {
 }
 
 void UInputMan::HandleLocalInputEvent(const SDL_Event& inputEvent) {
+	// Handle window shortcuts before chat, lobby text fields and session confirmations.
+	// Replayed player input never enters this function.
+	if (inputEvent.type == SDL_EVENT_KEY_DOWN || inputEvent.type == SDL_EVENT_KEY_UP) {
+		const auto& key = inputEvent.key;
+		const auto id = std::pair{key.which, key.scancode};
+		if (inputEvent.type == SDL_EVENT_KEY_UP || key.repeat) {
+			if (key.repeat ? m_LocalShortcutKeys.contains(id) : m_LocalShortcutKeys.erase(id) != 0) {
+				return;
+			}
+		} else {
+			m_LocalShortcutKeys.erase(id);
+			const bool fullscreen = key.scancode == SDL_SCANCODE_RETURN && (key.mod & SDL_KMOD_LALT) && !(key.mod & (SDL_KMOD_RALT | SDL_KMOD_MODE));
+			const bool console = key.scancode == SDL_SCANCODE_GRAVE || key.scancode == SDL_SCANCODE_F1;
+			if ((fullscreen || console) && NetLobby::IsInSession()) {
+				m_LocalShortcutKeys.insert(id);
+				if (fullscreen) {
+					g_WindowMan.ToggleFullscreen();
+				} else {
+					g_ConsoleMan.ShowMultiplayerNotice();
+				}
+				return;
+			}
+		}
+	}
 	SDL_Event event = inputEvent;
 	// Input that gets recorded, or sent to another machine in lockstep, has to mean the same on a machine whose window is scaled up differently and whose mouse sensitivity is set differently. So both are worked into the mouse movement here, and left alone after.
 	if (event.type == SDL_EVENT_MOUSE_MOTION && InputRecorder::IsActive()) {
@@ -1401,7 +1428,7 @@ void UInputMan::HandleSpecialInput() {
 		return;
 	}
 	// These go by keys that the other machine's player presses as well in a lockstep game, and most of them would send the two games different ways.
-	// shortcut: that takes the harmless ones along, like the screen dump and fullscreen. Handle those from this machine's own keys to give them back.
+	// Fullscreen is handled from local SDL events before lockstep captures them.
 	if (NetLockstep::IsActive()) {
 		return;
 	}
