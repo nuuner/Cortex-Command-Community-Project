@@ -78,7 +78,7 @@ ScenarioActivityConfigGUI::ScenarioActivityConfigGUI(GUIControlManager* parentCo
 	m_CopyButton = dynamic_cast<GUIButton*>(m_GUIControlManager->GetControl("ButtonCopyCode"));
 	m_SendButton = dynamic_cast<GUIButton*>(m_GUIControlManager->GetControl("ButtonSendChat"));
 	m_ChatInput = dynamic_cast<GUITextBox*>(m_GUIControlManager->GetControl("TextBoxChat"));
-	m_ChatInput->SetMaxTextLength(80);
+	m_ChatInput->EnableChatInput(m_GUIControlManager->GetSkin()->GetFont("FontSmall.png"));
 	m_ChatLabel = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelLobbyChat"));
 	m_ChatLabel->SetFont(m_GUIControlManager->GetSkin()->GetFont("FontSmall.png"));
 	m_ChatLabel->SetHAlignment(GUIFont::Left);
@@ -624,7 +624,7 @@ void ScenarioActivityConfigGUI::UpdateLobbyDetails() {
 	auto* font = m_GUIControlManager->GetSkin()->GetFont("FontSmall.png");
 	std::string chat;
 	for (auto it = lines.rbegin(); it != lines.rend(); ++it) {
-		std::string next = *it + (chat.empty() ? "" : "\n" + chat);
+		std::string next = NetLockstep::ChatToFontSlots(*it) + (chat.empty() ? "" : "\n" + chat);
 		if (font->CalculateHeight(next, m_ChatLabel->GetWidth()) > m_ChatLabel->GetHeight() - 12) {
 			break;
 		}
@@ -824,7 +824,7 @@ bool ScenarioActivityConfigGUI::UpdateAsJoiner(int mouseX, int mouseY) {
 	} else if (setup.Picking) {
 		status = hostName + " is picking an activity and map.";
 	} else if (std::string disagreement = NetLobby::GetDisagreement(); !disagreement.empty()) {
-		status = "You can't play this game: " + disagreement;
+		status = disagreement;
 	} else if (ownTeam == Activity::Teams::NoTeam) {
 		status = std::format("Pick a team in your column (P{}).", NetLobby::GetLocalPlayer() + 1);
 	} else if (hostTeam == Activity::Teams::NoTeam) {

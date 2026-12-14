@@ -128,6 +128,9 @@ namespace RTE {
 		/// @return An int with the version number, starting at 1.
 		int GetVersionNumber() const { return m_Version; }
 
+		/// The compatibility declaration, separate from the mod version.
+		std::string GetSupportedGameVersion() const;
+
 		/// Gets the BITMAP that visually represents this DataModule, for use in menus.
 		/// @return BITMAP pointer that might have the icon. 0 is very possible.
 		BITMAP* GetIcon() const { return m_Icon; }

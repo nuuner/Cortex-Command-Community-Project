@@ -82,8 +82,11 @@ void GUIInputWrapper::UpdateKeyboardInput(float keyElapsedTime) {
 	for (size_t k = 0; k < GUIInput::Constants::KEYBOARD_BUFFER_SIZE; ++k) {
 		if (g_UInputMan.KeyPressed(static_cast<SDL_Scancode>(k))) {
 			m_ScanCodeState[k] = GUIInput::Pushed;
-			uint8_t keyName = static_cast<uint8_t>(SDL_GetKeyFromScancode(static_cast<SDL_Scancode>(k), NULL, false));
-			m_KeyboardBuffer[keyName] = GUIInput::Pushed;
+			const auto keyName = SDL_GetKeyFromScancode(static_cast<SDL_Scancode>(k), NULL, false);
+			// A Unicode keycode's low byte can coincide with a GUI control key.
+			if (keyName < GUIInput::KEYBOARD_BUFFER_SIZE || (keyName & SDLK_SCANCODE_MASK)) {
+				m_KeyboardBuffer[static_cast<uint8_t>(keyName)] = GUIInput::Pushed;
+			}
 		}
 	}
 	m_HasTextInput = g_UInputMan.GetTextInput(m_TextInput);

@@ -1,14 +1,13 @@
 A test build of LAN and online multiplayer for the Cortex Command Community Project. Expect bugs.
 
-## What's new in Multiplayer Alpha 26
+## What's new in Multiplayer Alpha 27
 
-- **Player names above actors.** Teammates and visible opponents now have their lobby names above their health. The name follows the player when they switch actors. Your own actor and AI units stay unlabeled. Fog of war and the enemy HUD setting still apply.
-- **Fullscreen during multiplayer.** Press **Left Alt + Enter** to toggle fullscreen on your computer, even while typing or paused. Your chat draft stays intact and the shortcut won't confirm a menu choice.
-- **Console notice.** Pressing the console key or **F1** in a lobby or match now briefly explains why the console is unavailable.
+**Everyone in the lobby needs multiplayer version 25.** Update together before hosting or joining. Alpha 26 and earlier builds cannot join Alpha 27 games.
 
-Alpha 26 keeps Alpha 25's simulation version 24 and CCO3 lobby service. Use the same build across your group. LAN games work offline.
+- **Find the file that differs.** When two copies of a mod disagree, the lobby shows the host and guest the first file that differs or which player is missing a file. If `SupportedGameVersion` differs in `Index.ini`, each player sees both values. The comparison shares checksums, version information and relative file names. File contents stay on your computer.
+- **Type Cyrillic in lobby chat.** Hosts and guests can use Russian, Ukrainian and Belarusian letters in the lobby just as they can during a match. Messages can contain up to 80 characters.
 
-[Compare Alpha 25 and Alpha 26](https://github.com/nuuner/Cortex-Command-Community-Project/compare/multiplayer-alpha-25...multiplayer-alpha-26)
+[Compare Alpha 26 and Alpha 27](https://github.com/nuuner/Cortex-Command-Community-Project/compare/multiplayer-alpha-26...multiplayer-alpha-27)
 
 ### Known limits
 
@@ -73,7 +72,7 @@ When a guest leaves, gets kicked or times out, the other players keep their slot
 ## Problems
 
 - **Missing game** — Check the build, network and firewall. For online games check the server version too.
-- **Lobby mismatch** — Match the named setting or install the same version of the named mod on each computer.
+- **Lobby mismatch** — Check the named setting or file. If the mod differs, move the old mod folder out of `Mods`, install a fresh copy from the same archive on both computers and restart the game.
 - **Custom scene mismatch** — Check that everyone has the same scene definition and images. After editing or installing a scene, restart the game to reload it. Terrain repairs apply to the current match and leave your installed files untouched.
 - **Lag** — Use wired connections where possible. Each computer needs upload capacity for every other player. P1 may also forward traffic. The slowest required link affects everyone. A guest departure can briefly pause the group while the remaining players agree on the last input to keep.
 - **Mac Wi-Fi** — A cable can help. The earlier alpha workaround, `sudo ifconfig awdl0 down`, disables the Apple wireless direct link interface until Wi-Fi restarts.
@@ -88,6 +87,7 @@ When a guest leaves, gets kicked or times out, the other players keep their slot
 
 ## Earlier alphas
 
+- Alpha 26 added player names above controlled actors, local fullscreen switching and a notice when the multiplayer console is unavailable.
 - Alpha 25 updated the game browser and team setup, added lobby chat and custom map checks, and improved terrain synchronization and recovery.
 - Alpha 24 added direct connections between players, relay and host forwarding, and route changes during play.
 - Alpha 23 added games for up to four people, guest departures and host controls.

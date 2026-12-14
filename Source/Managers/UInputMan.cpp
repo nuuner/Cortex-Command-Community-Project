@@ -1251,15 +1251,10 @@ void UInputMan::ApplyInputEvent(const SDL_Event& inputEvent) {
 			break;
 		}
 		case SDL_EVENT_TEXT_INPUT: {
-			char input = inputEvent.text.text[0];
-			size_t i = 0;
-			while (input != 0 && i < 32) {
-				++i;
-				if (input <= 127) {
-					m_TextInput += input;
-				}
-				input = inputEvent.text.text[i];
-			}
+			// SDL delivers UTF-8. Each focused field filters the characters it supports.
+			char text[2 * NetLockstep::c_ChatMaxLength + 1];
+			SDL_utf8strlcpy(text, inputEvent.text.text, sizeof(text));
+			m_TextInput += text;
 			break;
 		}
 		case SDL_EVENT_MOUSE_MOTION: {

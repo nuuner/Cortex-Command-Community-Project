@@ -290,8 +290,9 @@ int GUIFont::CalculateWidth(const std::string& Text) {
 }
 
 int GUIFont::CalculateWidth(const char Character) {
-	if (Character >= 32 && Character < m_CharIndexCap) {
-		return m_Characters[Character].m_Width + m_Kerning;
+	const auto slot = static_cast<unsigned char>(Character);
+	if (slot >= 32 && slot < m_CharIndexCap) {
+		return m_Characters[slot].m_Width + m_Kerning;
 	}
 	return 0;
 }

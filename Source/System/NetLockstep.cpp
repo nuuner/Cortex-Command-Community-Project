@@ -106,7 +106,6 @@ namespace {
 	using Clock = std::chrono::steady_clock;
 
 	constexpr size_t c_MaxMessageSize = 7000; //!< How long a message's input can get before the rest is left for the next one, in bytes. Each message starts over from what the other machine last confirmed, so this has to hold all the input of a round trip at high ping. A message over 1,200 bytes is split into pieces of that size when it is sent, and put back together when it comes in.
-	constexpr size_t c_ChatMaxLength = 80; //!< The most characters in a chat line.
 	constexpr size_t c_ChatShownLines = 5; //!< The most chat lines that are kept and shown.
 	constexpr double c_ChatShownSeconds = 10.0; //!< How long a chat line is shown for after it has applied, unless the chat box is open.
 	constexpr const char* c_NoPeerName = "the other player"; //!< What the other machine's player is called when no name was set.

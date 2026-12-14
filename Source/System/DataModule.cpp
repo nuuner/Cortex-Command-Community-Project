@@ -518,6 +518,10 @@ bool DataModule::AddToTypeMap(Entity* entityToAdd) {
 	return true;
 }
 
+std::string DataModule::GetSupportedGameVersion() const {
+	return m_SupportedGameVersion ? m_SupportedGameVersion->str() : "";
+}
+
 void DataModule::CheckSupportedGameVersion() const {
 	static const std::string contactAuthor = "Please contact the mod author or ask for help in the CCCP discord server.";
 	

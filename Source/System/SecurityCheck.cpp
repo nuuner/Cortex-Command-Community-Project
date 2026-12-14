@@ -574,6 +574,12 @@ static bool CheckRoster() {
 	// Both guests have received slots but neither has supplied its identity.
 	// Use only loopback replies, without pumping the announcement socket.
 	expect("start pending lobby", NetLobby::StartHosting());
+	std::string cyrillic;
+	for (size_t i = 0; i < NetLockstep::c_ChatMaxLength; ++i) {
+		cyrillic += "\xd0\xb6";
+	}
+	expect("lobby chat counts characters", NetLobby::CanSendChat(cyrillic) && !NetLobby::CanSendChat(cyrillic + "a"));
+	expect("reject malformed lobby chat", !NetLobby::CanSendChat("a\xd0") && !NetLobby::CanSendChat("a\nb") && !NetLobby::CanSendChat("  "));
 	NetLobby::SetHostedSetup(setup);
 	sockaddr_in address{};
 	address.sin_family = AF_INET;
@@ -2652,7 +2658,7 @@ bool SecurityCheck::CheckLobbyServerMessages() {
 	using Kind = Reply::Kind;
 	const std::string token = "0123456789abcdef";
 	const std::string key = "fedcba9876543210";
-	expect("online admission: simulation 24", NetLobby::c_SimVersion == 24);
+	expect("online admission: simulation 25", NetLobby::c_SimVersion == 25);
 	expect("online admission: rejects old service", Parse("CCO2 mismatch\nK7M2QX").What == Kind::None);
 	const std::string pair = "CCO3 pair\nf123456789abcdef\n42\n00000000000000ab\n3\n" + token + "\n" + key + "\n8.8.4.4:5000\n192.168.1.5:5000";
 	const Reply offer = Parse(pair);

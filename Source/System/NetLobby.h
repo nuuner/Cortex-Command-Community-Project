@@ -23,7 +23,7 @@ namespace RTE {
 
 	public:
 		static constexpr auto c_OnlineNotice = "In listed and private online games, all players may see your IP address.\nRelays do not encrypt traffic.";
-		static constexpr int c_SimVersion = 24; //!< Goes up with every change to the game that makes its simulation play out differently, or that an older build couldn't start a game with, since builds of the same game version can't be told apart otherwise.
+		static constexpr int c_SimVersion = 25; //!< Goes up with every change to the game that makes its simulation play out differently, or that an older build couldn't start a game with, since builds of the same game version can't be told apart otherwise.
 
 		/// Who can join a hosted game: machines on the network, anyone through the lobby server's list, or only those who have its code.
 		enum class Reach { LAN, Online, OnlinePrivate };
@@ -264,8 +264,9 @@ namespace RTE {
 		/// @param ownText What this machine has, as GetAgreementText gives it.
 		/// @param peerText What the other machine has.
 		/// @param peerName What the other machine calls itself.
+		/// @param differingMod Receives the module name when two copies differ.
 		/// @return The first difference as a sentence to show to the player, or nothing if a game between the two can stay in sync.
-		static std::string DescribeDisagreement(const std::string& ownText, const std::string& peerText, const std::string& peerName);
+		static std::string DescribeDisagreement(const std::string& ownText, const std::string& peerText, const std::string& peerName, std::string* differingMod = nullptr);
 
 		/// Checks that a mod's files hash goes by its INI, Lua and images only, ignoring line endings, and that a difference in it names the mod.
 		/// @return Whether every case passed.

@@ -1,5 +1,6 @@
 #include "GUI.h"
 #include "GUITextPanel.h"
+#include "NetLockstep.h"
 
 #include <cassert>
 
@@ -64,7 +65,7 @@ void GUITextPanel::ChangeSkin(GUISkin* Skin) {
 	// Load the font
 	std::string Filename;
 	Skin->GetValue("TextBox", "Font", &Filename);
-	m_Font = Skin->GetFont(Filename);
+	m_Font = Skin->GetFont(m_ChatText ? "FontSmall.png" : Filename);
 	Skin->GetValue("TextBox", "FontColor", &m_FontColor);
 	Skin->GetValue("TextBox", "FontShadow", &m_FontShadow);
 	Skin->GetValue("TextBox", "FontKerning", &m_FontKerning);
@@ -166,7 +167,7 @@ void GUITextPanel::OnKeyPress(int KeyCode, int Modifier) {
 		} else {
 			if (m_CursorIndex > 0) {
 				int newCursorIndex = ModKey ? GetStartOfPreviousCharacterGroup(m_Text, m_CursorIndex) : m_CursorIndex - 1;
-				m_Text.erase(newCursorIndex, m_CursorIndex - newCursorIndex);
+				EraseText(newCursorIndex, m_CursorIndex);
 				m_CursorIndex = newCursorIndex;
 			}
 		}
@@ -182,7 +183,7 @@ void GUITextPanel::OnKeyPress(int KeyCode, int Modifier) {
 		} else {
 			if (m_CursorIndex < m_Text.size()) {
 				int nextCursorIndex = ModKey ? GetStartOfNextCharacterGroup(m_Text, m_CursorIndex) : m_CursorIndex + 1;
-				m_Text.erase(m_CursorIndex, nextCursorIndex - m_CursorIndex);
+				EraseText(m_CursorIndex, nextCursorIndex);
 			}
 		}
 		UpdateText();
@@ -294,7 +295,53 @@ void GUITextPanel::OnKeyPress(int KeyCode, int Modifier) {
 	}
 }
 
+void GUITextPanel::EnableChatInput(GUIFont* font) {
+	SetFont(font);
+	m_MaxTextLength = NetLockstep::c_ChatMaxLength;
+	m_ChatText.emplace();
+	SetText(m_Text);
+}
+
+size_t GUITextPanel::TextOffset(int index) const {
+	if (!m_ChatText) {
+		return index;
+	}
+	const char* start = m_ChatText->c_str();
+	const char* cursor = start;
+	while (index-- > 0) {
+		SDL_StepUTF8(&cursor, nullptr);
+	}
+	return cursor - start;
+}
+
+void GUITextPanel::EraseText(int start, int end) {
+	if (m_ChatText) {
+		const auto offset = TextOffset(start);
+		m_ChatText->erase(offset, TextOffset(end) - offset);
+	}
+	m_Text.erase(start, end - start);
+}
+
 void GUITextPanel::OnTextInput(std::string_view inputText) {
+	if (m_ChatText) {
+		const auto text = NetLockstep::CleanChatText(inputText);
+		if (text.empty()) {
+			return;
+		}
+		RemoveSelectionText();
+		const auto offset = TextOffset(m_CursorIndex);
+		const char* end = text.c_str();
+		int available = m_MaxTextLength - static_cast<int>(m_Text.size());
+		while (available-- > 0 && *end) {
+			SDL_StepUTF8(&end, nullptr);
+			++m_CursorIndex;
+		}
+		m_ChatText->insert(offset, text, 0, end - text.c_str());
+		m_Text = NetLockstep::ChatToFontSlots(*m_ChatText);
+		UpdateText(true);
+		SendSignal(Changed, 0);
+		return;
+	}
 	int minValidKeyCode = 32;
 	int maxValidKeyCode = 126;
 	if (m_NumericOnly) {
@@ -472,46 +519,36 @@ void GUITextPanel::DoSelection(int Start, int End) {
 	m_SelectionWidth = std::min(m_SelectionWidth, m_Width);
 }
 
-int GUITextPanel::GetStartOfNextCharacterGroup(const std::string_view& stringToCheck, int currentIndex) const {
-	auto isNormalCharacter = [](char charToCheck) {
-		return (std::isalnum(charToCheck) || charToCheck == '_');
-	};
-	auto isNormalCharacterOrSpace = [](char charToCheck) {
-		return (std::isalnum(charToCheck) || charToCheck == '_' || std::isspace(charToCheck));
-	};
-	auto isSpecialCharacterOrSpace = [](char charToCheck) {
-		return !(std::isalnum(charToCheck) || charToCheck == '_');
-	};
-
-	std::string_view::const_iterator currentIterator = stringToCheck.cbegin() + currentIndex;
-	currentIterator = isNormalCharacter(*currentIterator) ? std::find_if(currentIterator, stringToCheck.cend(), isSpecialCharacterOrSpace) : std::find_if(currentIterator, stringToCheck.cend(), isNormalCharacterOrSpace);
-
-	if (currentIterator != stringToCheck.cend() && std::isspace(*currentIterator)) {
-		currentIterator = std::find_if_not(currentIterator, stringToCheck.cend(), isspace);
-	}
-	return std::distance(stringToCheck.cbegin(), currentIterator);
+namespace {
+	bool WordCharacter(unsigned char c) { return c >= 128 || std::isalnum(c) || c == '_'; }
+	bool Space(unsigned char c) { return std::isspace(c); }
 }
 
-int GUITextPanel::GetStartOfPreviousCharacterGroup(const std::string_view& stringToCheck, int currentIndex) const {
-	auto isNormalCharacter = [](char charToCheck) {
-		return (std::isalnum(charToCheck) || charToCheck == '_');
-	};
-	auto isNormalCharacterOrSpace = [](char charToCheck) {
-		return (std::isalnum(charToCheck) || charToCheck == '_' || std::isspace(charToCheck));
-	};
-	auto isSpecialCharacterOrSpace = [](char charToCheck) {
-		return !(std::isalnum(charToCheck) || charToCheck == '_');
-	};
-
-	std::string_view::reverse_iterator currentIterator = stringToCheck.crbegin() + (m_Text.size() - currentIndex);
-	if (std::isspace(*currentIterator)) {
-		currentIterator = std::find_if_not(currentIterator, stringToCheck.crend(), isspace);
+int GUITextPanel::GetStartOfNextCharacterGroup(const std::string_view& text, int index) const {
+	if (index >= text.size()) {
+		return index;
 	}
-
-	if (currentIterator != stringToCheck.crend()) {
-		currentIterator = isNormalCharacter(*currentIterator) ? std::find_if(currentIterator, stringToCheck.crend(), isSpecialCharacterOrSpace) : std::find_if(currentIterator, stringToCheck.crend(), isNormalCharacterOrSpace);
+	const bool word = WordCharacter(text[index]);
+	while (index < text.size() && WordCharacter(text[index]) == word && !Space(text[index])) {
+		++index;
 	}
-	return std::distance(stringToCheck.cbegin(), currentIterator.base());
+	while (index < text.size() && Space(text[index])) {
+		++index;
+	}
+	return index;
+}
+
+int GUITextPanel::GetStartOfPreviousCharacterGroup(const std::string_view& text, int index) const {
+	while (index > 0 && Space(text[index - 1])) {
+		--index;
+	}
+	if (index > 0) {
+		const bool word = WordCharacter(text[index - 1]);
+		while (index > 0 && WordCharacter(text[index - 1]) == word && !Space(text[index - 1])) {
+			--index;
+		}
+	}
+	return index;
 }
 
 void GUITextPanel::RemoveSelectionText() {
@@ -526,7 +563,7 @@ void GUITextPanel::RemoveSelectionText() {
 		return;
 	}
 
-	m_Text.erase(Start, End - Start);
+	EraseText(Start, End);
 
 	m_CursorIndex = Start;
 	UpdateText(false);
@@ -559,11 +596,17 @@ std::string GUITextPanel::GetSelectionText() const {
 	if (Start == End) {
 		return "";
 	}
-	return m_Text.substr(Start, End - Start);
+	const auto start = TextOffset(Start);
+	return GetText().substr(start, TextOffset(End) - start);
 }
 
 void GUITextPanel::SetText(const std::string& Text) {
-	m_Text = Text;
+	if (m_ChatText) {
+		*m_ChatText = NetLockstep::CleanChatText(Text);
+		m_Text = NetLockstep::ChatToFontSlots(*m_ChatText);
+	} else {
+		m_Text = Text;
+	}
 
 	// Clear the selection
 	ClearSelection();

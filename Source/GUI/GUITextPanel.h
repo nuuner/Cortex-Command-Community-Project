@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 namespace RTE {
 
 	/// A text panel class.
@@ -71,7 +73,10 @@ namespace RTE {
 		void SetRightText(const std::string& rightText);
 
 		/// Gets the text in the textpanel.
-		const std::string& GetText() const { return m_Text; }
+		const std::string& GetText() const { return m_ChatText ? *m_ChatText : m_Text; }
+
+		/// Edit one small-font slot per letter while preserving UTF-8 for sending and copying.
+		void EnableChatInput(GUIFont* font);
 
 		/// Gets the extra text which appears right-justified in the textpanel.
 		const std::string& GetRightText() const { return m_RightText; }
@@ -124,6 +129,9 @@ namespace RTE {
 		unsigned long m_FontSelectColor;
 
 		std::string m_Text;
+		std::optional<std::string> m_ChatText;
+		size_t TextOffset(int index) const;
+		void EraseText(int start, int end);
 		std::string m_RightText; // Appears right-justified in the text field
 		bool m_Focus;
 		bool m_Locked;

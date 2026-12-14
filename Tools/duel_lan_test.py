@@ -39,7 +39,7 @@ from compare_lockstep_logs import compare
 from lockstep_test import MACOS_ARGS
 from telemetry_report import is_desync, rebuild_desyncs, report_desyncs
 
-SIM_VERSION = 24  # NetLobby::c_SimVersion
+SIM_VERSION = 25  # NetLobby::c_SimVersion
 MATCHES = 4  # Ended by the host, won, restarted by the host, and lost when the host freezes the joiner.
 
 HOST = """wait 5500
@@ -339,14 +339,18 @@ def scripts(online, server_delay_ms=0, chat=False, change_setup=False, disband=N
         host = host.replace("waitlan ready 2", """waitlan ready 2
 waitlan lobbychat 1
 click 290 443
-type Welcome
+type Привет, друзья!я
+keydown 42
+wait 35
+keyup 42
+wait 200
 click 548 443
 waitlan lobbychat 3
 waitlan ready 2
 shot lobbychat
 waitfile DRAFT""", 1)
         joiner = joiner.replace("touch JOINED", """click 290 443
-type Hello
+type Hello, ёж!
 key 40
 touch JOINED
 waitlan lobbychat 2
@@ -394,11 +398,13 @@ def plain_scripts(online, server_delay_ms):
 
 def lan_checks(run):
     checks = {}
-    # The chat rows hold font slot bytes, so every byte is read as one character, and only a newline ends a line.
+    # Match chat holds font slot bytes. Lobby chat keeps the original UTF-8.
     for line in (run / "process.log").read_text(encoding="latin-1").split("\n"):
         if line.startswith("LAN check\t"):
             _, label, *fields = line.split("\t")
             checks[label] = dict(zip(LAN_CHECK_FIELDS, fields, strict=True))
+            if checks[label]["active"] == "0":
+                checks[label]["chat"] = checks[label]["chat"].encode("latin-1").decode("utf-8")
     return checks
 
 
@@ -501,7 +507,7 @@ def verify(run, role, long_agreement=False, online=None, force_resync=None, chat
     address = re.search(r".*\b\d{1,3}(\.\d{1,3}){3}\b.*", re.sub(r".*Lockstep: the stats server is \S+, found in .*", "", sent_log + console))
     assert not address, (role, address[0])
     if chat:
-        transcript = "P2 Testjoin: Hello | P1 Testhost: Welcome | P2 Testjoin: Burst"
+        transcript = "P2 Testjoin: Hello, ёж! | P1 Testhost: Привет, друзья! | P2 Testjoin: Burst"
         check("lobbychat", chat=transcript, ready_mask="2")
         check("draft", chat=transcript + " | P2 Testjoin: Draft")
         if role == "join":

@@ -42,6 +42,7 @@
 #include <set>
 #include <sstream>
 #include <thread>
+#include <tuple>
 #include <utility>
 
 #include "NetLobbyServer.h"
@@ -65,7 +66,12 @@ namespace {
 	using Clock = std::chrono::steady_clock;
 
 	const std::string c_CheckingModFilesLine = "checking mod files"; //!< The agreement line that says this machine's mods aren't hashed yet. Doesn't start with "mod ", which the match report takes for a mod.
-	std::shared_future<std::map<std::string, uint64_t>> s_ModFileHashes; //!< A hash of each mod's files by its file name, made in the background the first time the lobby is used. Mods don't change while the game runs.
+	struct ModFiles {
+		uint64_t hash = 0;
+		std::string supportedVersion;
+		std::vector<std::pair<std::string, uint64_t>> prefixes; // Running hash after each file, in name order.
+	};
+	std::shared_future<std::map<std::string, ModFiles>> s_ModFileHashes; //!< A hash of each mod's files by its file name, made in the background the first time the lobby is used. Mods don't change while the game runs.
 
 	/// Gets a path as UTF-8 with forward slashes. On Windows, string() converts to the ANSI code page and throws on names that it can't hold.
 	std::string Utf8Path(const std::filesystem::path& path) {
@@ -76,8 +82,8 @@ namespace {
 	/// Hashes the files of a mod that decide how its things play out: the INI that the game loaded from it, and its Lua and images. Not sounds or documents, which may differ, nor INI that the mod didn't load, like settings that its scripts write. Line endings don't count, so a Windows checkout with CRLF still matches.
 	/// @param folder The mod's folder, from the working directory.
 	/// @param filesRead The files that the game read, from the working directory with forward slashes, as Reader::GetModuleFilesRead gives them. Those outside the folder are left out.
-	/// @return The hash.
-	uint64_t HashModFiles(const std::string& folder, const std::set<std::string>& filesRead) {
+	/// @return The hash and the checkpoints used to locate a difference.
+	ModFiles HashModFiles(const std::string& folder, const std::set<std::string>& filesRead) {
 		struct File {
 			std::string Name; //!< Path in the mod, which goes into the hash.
 			std::filesystem::path Path;
@@ -108,7 +114,8 @@ namespace {
 		}
 		std::sort(files.begin(), files.end());
 		StateHasher hasher;
-		for (const File& file: files) {
+		ModFiles result;
+		for (File& file: files) {
 			hasher.AddBytes(file.Name.c_str(), file.Name.size() + 1);
 			std::ifstream stream(file.Path, std::ios::binary);
 			std::string content{std::istreambuf_iterator<char>(stream), {}};
@@ -116,8 +123,10 @@ namespace {
 				std::erase(content, '\r');
 			}
 			hasher.AddBytes(content.data(), content.size());
+			result.prefixes.emplace_back(std::move(file.Name), hasher.GetHash());
 		}
-		return hasher.GetHash();
+		result.hash = hasher.GetHash();
+		return result;
 	}
 
 	/// Starts hashing the files of every mod that is loaded, in the background, unless that has started already.
@@ -126,22 +135,23 @@ namespace {
 			return;
 		}
 		// The folders are found here, since PresetMan isn't to be used from another thread.
-		std::vector<std::pair<std::string, std::string>> mods;
+		std::vector<std::tuple<std::string, std::string, std::string>> mods;
 		for (int module = 0; module < g_PresetMan.GetTotalModuleCount(); ++module) {
 			const DataModule* dataModule = g_PresetMan.GetDataModule(module);
 			if (dataModule && !dataModule->IsUserdata()) {
-				mods.emplace_back(dataModule->GetFileName(), g_PresetMan.GetFullModulePath(dataModule->GetFileName()));
+				mods.emplace_back(dataModule->GetFileName(), g_PresetMan.GetFullModulePath(dataModule->GetFileName()), dataModule->GetSupportedGameVersion());
 			}
 		}
 		// Not on the background thread pool: starting any Activity waits for that pool's tasks, and would wait for this.
 		s_ModFileHashes = std::async(std::launch::async, [mods = std::move(mods), filesRead = Reader::GetModuleFilesRead()] {
-			std::map<std::string, uint64_t> hashes;
-			for (const auto& [fileName, folder]: mods) {
+			std::map<std::string, ModFiles> hashes;
+			for (const auto& [fileName, folder, version]: mods) {
 				try {
 					hashes[fileName] = HashModFiles(folder, filesRead);
+					hashes[fileName].supportedVersion = version;
 				} catch (const std::exception&) {
 					// A mod that can't be read counts as one the other machine doesn't have the same of, rather than ending the game.
-					hashes[fileName] = 0;
+					hashes[fileName] = {};
 				}
 			}
 			return hashes;
@@ -183,6 +193,139 @@ namespace {
 	std::optional<NetLinks> s_Links; // Owns s_GameSocket from admission through handoff.
 	int s_LocalPlayer = 0;
 	uint64_t s_JoinNonce = 0;
+
+	template <typename T> bool ReadNumber(std::string_view text, T& value) {
+		const auto end = text.data() + text.size();
+		const auto parsed = std::from_chars(text.data(), end, value);
+		return parsed.ec == std::errc{} && parsed.ptr == end;
+	}
+
+	// After a copy mismatch, narrow down the first differing file with at most
+	// 32 running hashes per round. Only the final relative name crosses the link.
+	struct ModCheck {
+		std::string mod, incoming, detail;
+		const ModFiles* files = nullptr;
+		size_t first = 0, end = 0;
+		bool started = false, waiting = false, done = false;
+
+		static bool ValidPath(std::string_view path) {
+			return path.size() <= 512 && !path.starts_with('/') && path.find("../") == path.npos &&
+			       path.find_first_of(":\\") == path.npos && std::ranges::none_of(path, [](unsigned char c) { return c < 32 || c == 127; });
+		}
+
+		size_t Step() const { return (end - first + 31) / 32; }
+
+		std::string Header() const {
+			return "modcheck\n" + mod + "\n" + (!started ? "version" : std::format("{} {}", first, end)) + "\n";
+		}
+
+		std::string Message() const {
+			const auto& list = files->prefixes;
+			auto text = Header();
+			if (!started) {
+				return text + std::to_string(list.size()) + " " + files->supportedVersion;
+			}
+			if (first == end) {
+				if (first == list.size()) {
+					return text;
+				}
+				const auto& path = list[first].first;
+				return ValidPath(path) ? text + path : "";
+			}
+			for (size_t i = first; i < end; i += Step()) {
+				text += std::to_string(list[std::min(i + Step(), end) - 1].second) + "\n";
+			}
+			return text;
+		}
+
+		void Compare(std::string_view message, const std::string& peer) {
+			message.remove_prefix(Header().size());
+			waiting = false;
+			done = true; // A malformed reply stops the comparison and never clears the mismatch.
+			const auto& list = files->prefixes;
+			const auto label = mod.substr(0, 40) + "/";
+			if (!started) {
+				const auto space = message.find(' ');
+				size_t count;
+				if (space == message.npos || !ReadNumber(message.substr(0, space), count)) {
+					return;
+				}
+				const auto other = message.substr(space + 1);
+				const auto& version = files->supportedVersion;
+				if (!version.empty() && version.size() <= 20 && !other.empty() && other != version && other.size() <= 20 &&
+				    other.find_first_not_of("0123456789.-+ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") == other.npos) {
+					detail = std::format("{}Index.ini differs. SupportedGameVersion is {} for you and {} for {}.", label, version, other, peer);
+					return;
+				}
+				started = true;
+				end = std::min(count, list.size());
+				done = false;
+			} else if (first == end) {
+				const std::string_view own = first < list.size() ? std::string_view(list[first].first) : "";
+				if (!ValidPath(message)) {
+					return;
+				}
+				const bool ours = message.empty() || (!own.empty() && own < message);
+				const auto path = ours ? own : message;
+				if (path.empty()) {
+					return;
+				}
+				const auto shown = path.size() <= 76 ? label + std::string(path) : label + "..." + std::string(path.substr(path.size() - 73));
+				if (own == message) {
+					detail = std::format("{} differs from {}'s copy.", shown, peer);
+				} else {
+					detail = std::format("{} {}.", ours ? peer + " is missing" : "You are missing", shown);
+				}
+			} else {
+				const auto step = Step();
+				while (first < end) {
+					const auto next = std::min(first + step, end);
+					const auto newline = message.find('\n');
+					uint64_t hash;
+					if (newline == message.npos || !ReadNumber(message.substr(0, newline), hash)) {
+						return;
+					}
+					if (hash != list[next - 1].second) {
+						end = step == 1 ? first : next;
+						break;
+					}
+					first = next;
+					message.remove_prefix(newline + 1);
+				}
+				done = false;
+			}
+		}
+
+		void Update(NetLinks& links, int slot, const std::string& peer) {
+			const bool host = slot != 0;
+			if (done || ((host || waiting) && incoming.empty())) {
+				return;
+			}
+			if (!incoming.empty() && (!incoming.starts_with(Header()) || (!host && !waiting))) {
+				done = true;
+				return;
+			}
+			if (!host && waiting) {
+				Compare(incoming, peer);
+				incoming.clear();
+				if (done) {
+					return;
+				}
+			}
+			const auto message = Message();
+			if (message.empty() || message.size() > NetFragments::c_LinkPieceBytes) {
+				done = true;
+			} else if (links.Send(slot, message, Channel::Control)) {
+				if (host) {
+					Compare(incoming, peer);
+					incoming.clear();
+				} else {
+					waiting = true;
+				}
+			}
+		}
+	};
+
 	struct Guest {
 		sockaddr_in address{};
 		uint64_t nonce = 0;
@@ -190,6 +333,7 @@ namespace {
 		bool relayed = false;
 		Clock::time_point admitted{};
 		uint64_t pendingRevision = 0; //!< First refresh containing this reservation, cleared on confirmation.
+		ModCheck check;
 		std::string agreement;
 		std::string sent;
 	};
@@ -211,12 +355,6 @@ namespace {
 	uint64_t NewID() {
 		std::random_device device;
 		return std::uniform_int_distribution<uint64_t>(1)(device);
-	}
-
-	template <typename T> bool ReadNumber(std::string_view text, T& value) {
-		const auto end = text.data() + text.size();
-		const auto parsed = std::from_chars(text.data(), end, value);
-		return parsed.ec == std::errc{} && parsed.ptr == end;
 	}
 
 	const GameActivity* ActivityFor(const NetLobby::Setup& setup) {
@@ -1099,11 +1237,9 @@ void NetLobby::SetReady(bool ready) {
 }
 
 namespace {
-	// Use the printable character set supported by GUITextBox. Never forward a
-	// guest-supplied identity, control characters, or an unbounded line.
+	// Validate the original UTF-8 before relaying. Each supported letter is at most two bytes.
 	bool ValidChat(std::string_view text) {
-		return text.size() <= 80 && text.find_first_not_of(' ') != std::string_view::npos &&
-		       std::all_of(text.begin(), text.end(), [](unsigned char ch) { return ch >= 32 && ch <= 126; });
+		return text.size() <= 2 * NetLockstep::c_ChatMaxLength && text.find_first_not_of(' ') != text.npos && NetLockstep::CleanChatText(text) == text;
 	}
 
 	void AppendChat(int slot, std::string_view text) {
@@ -1617,6 +1753,17 @@ void NetLobby::UpdateRoster() {
 		return;
 	}
 	while (auto packet = s_Links->Take(Channel::Control)) {
+		if (packet->payload.starts_with("modcheck\n")) {
+			auto& check = s_Guests[packet->slot].check;
+			if (!s_Starting && !check.done) {
+				if (packet->payload.size() > NetFragments::c_LinkPieceBytes || !check.incoming.empty()) {
+					check.done = true;
+				} else {
+					check.incoming = std::move(packet->payload);
+				}
+			}
+			continue;
+		}
 		if (IsHosting()) {
 			HandleRequest(packet->slot, packet->payload);
 		} else {
@@ -1692,6 +1839,32 @@ void NetLobby::UpdateRoster() {
 		if (!s_Starting && identity != s_LastIdentity && SendLobby(0, identity)) {
 			s_LastIdentity = identity;
 		}
+	}
+	// The guest initiates one comparison with the host for the first differing mod.
+	for (int slot = 0; !s_Starting && slot < 4; ++slot) {
+		if (!(s_Roster.occupied & (1 << slot)) || (IsHosting() ? slot == 0 : slot != 0)) {
+			continue;
+		}
+		auto& check = s_Guests[slot].check;
+		const auto& peer = slot ? s_Guests[slot].agreement : s_HostAgreement;
+		const auto& name = s_Roster.GetPlayer(slot).name;
+		if (check.done || peer.empty() || agreement == peer || (slot && check.incoming.empty())) {
+			continue;
+		}
+		if (!check.files) {
+			DescribeDisagreement(agreement, peer, name, &check.mod);
+			if (check.mod.empty()) {
+				continue;
+			}
+			const auto& mods = s_ModFileHashes.get();
+			auto found = mods.find(check.mod);
+			if (found == mods.end() || !found->second.hash) {
+				check.done = true;
+				continue;
+			}
+			check.files = &found->second;
+		}
+		check.Update(*s_Links, slot, name);
 	}
 	s_Links->Flush();
 }
@@ -2146,7 +2319,7 @@ std::string NetLobby::GetAgreementText() {
 			text << "mod " << dataModule->GetFileName() << "\tversion " << dataModule->GetVersionNumber();
 			// Six hex digits tell copies apart well enough and keep a long mod list inside the lobby message.
 			if (modFilesHashed) {
-				text << ", copy " << std::format("{:06x}", s_ModFileHashes.get().at(dataModule->GetFileName()) & 0xFFFFFF);
+				text << ", copy " << std::format("{:06x}", s_ModFileHashes.get().at(dataModule->GetFileName()).hash & 0xFFFFFF);
 			}
 			text << "\n";
 			moduleOrder += dataModule->GetFileName() + " ";
@@ -2175,15 +2348,66 @@ bool NetLobby::CheckModFilesAgreement() {
 	write("Index.ini", "DataModule\n\tModuleName = Check\n");
 	write("Effects/Blast.wav", "sound");
 	std::set<std::string> filesRead{Utf8Path(folder / "Index.ini")};
-	uint64_t original = HashModFiles(Utf8Path(folder), filesRead);
+	auto original = HashModFiles(Utf8Path(folder), filesRead);
 	write("Effects/Blast.wav", "other sound");
-	expect("sound left out", HashModFiles(Utf8Path(folder), filesRead) == original);
+	expect("sound left out", HashModFiles(Utf8Path(folder), filesRead).hash == original.hash);
 	write("Settings.ini", "Volume = 3\n");
-	expect("INI that wasn't loaded left out", HashModFiles(Utf8Path(folder), filesRead) == original);
+	expect("INI that wasn't loaded left out", HashModFiles(Utf8Path(folder), filesRead).hash == original.hash);
 	write("Index.ini", "DataModule\r\n\tModuleName = Check\r\n");
-	expect("line endings left out", HashModFiles(Utf8Path(folder), filesRead) == original);
+	expect("line endings left out", HashModFiles(Utf8Path(folder), filesRead).hash == original.hash);
 	write("Index.ini", "DataModule\n\tModuleName = Changed\n");
-	expect("loaded INI counted", HashModFiles(Utf8Path(folder), filesRead) != original);
+	auto changedFiles = HashModFiles(Utf8Path(folder), filesRead);
+	expect("loaded INI counted", changedFiles.hash != original.hash);
+	auto compare = [&](const ModFiles& a, const ModFiles& b) {
+		NetLinks host, guest(1);
+		sockaddr_in address{};
+		address.sin_family = AF_INET;
+		address.sin_port = htons(1234);
+		expect("bind mod checks", host.Bind(1, address, 1) && guest.Bind(0, address, 1));
+		host.SetSender([&](int, const sockaddr_in&, std::string_view wire) { return guest.Accept(0, wire); });
+		guest.SetSender([&](int, const sockaddr_in&, std::string_view wire) { return host.Accept(1, wire); });
+		ModCheck left, right;
+		left.mod = right.mod = "Mappack.rte";
+		left.files = &a;
+		right.files = &b;
+		for (int round = 0; round < 10 && !right.done; ++round) {
+			right.Update(guest, 0, "Host");
+			guest.Flush();
+			if (auto request = host.Take(Channel::Control)) {
+				left.incoming = request->payload;
+				left.Update(host, 1, "Guest");
+				host.Flush();
+			}
+			if (auto reply = guest.Take(Channel::Control)) {
+				right.incoming = reply->payload;
+			}
+		}
+		expect("both peers diagnosed", left.done && right.done);
+		return std::pair{left.detail, right.detail};
+	};
+	expect("changed INI named", compare(original, changedFiles).first == "Mappack.rte/Index.ini differs from Guest's copy.");
+	write("Effects/Extra.lua", "return 1");
+	const auto extra = HashModFiles(Utf8Path(folder), filesRead);
+	auto missing = compare(changedFiles, extra);
+	expect("extra file attributed", missing.first == "You are missing Mappack.rte/Effects/Extra.lua." && missing.second == "Host is missing Mappack.rte/Effects/Extra.lua.");
+	original.supportedVersion = "6.0.0";
+	changedFiles.supportedVersion = "7.0.0";
+	const auto versions = compare(original, changedFiles);
+	expect("supported versions", versions.first == "Mappack.rte/Index.ini differs. SupportedGameVersion is 6.0.0 for you and 7.0.0 for Guest." &&
+	       versions.second.find("7.0.0 for you and 6.0.0 for Host") != std::string::npos);
+	ModFiles many;
+	for (int i = 0; i < 1634; ++i) {
+		many.prefixes.emplace_back(std::format("Scenes/{:04}.png", i), i);
+	}
+	auto edited = many;
+	for (size_t i = 1500; i < edited.prefixes.size(); ++i) {
+		++edited.prefixes[i].second;
+	}
+	expect("first changed image in large mod", compare(many, edited).second == "Mappack.rte/Scenes/1500.png differs from Host's copy.");
+	edited = many;
+	edited.prefixes.pop_back();
+	expect("missing last file", compare(many, edited).second == "You are missing Mappack.rte/Scenes/1633.png.");
+	expect("unsafe paths", !ModCheck::ValidPath("../outside") && !ModCheck::ValidPath("a\nb"));
 	// Parse a tiny real module. This check runs before the usual managers are
 	// constructed and exits before normal game startup.
 	PresetMan::Construct();
@@ -2313,7 +2537,7 @@ bool NetLobby::CheckModFilesAgreement() {
 	expect("ready", roster.Ready(123, previous.Revision, true));
 	roster.ResetReady();
 	expect("stale revision", !roster.ready && !roster.Ready(123, previous.Revision, true) && !MatchesReadySetup(previous, roster.GetSetup()));
-	expect("protocol", !AcceptsVersion(23) && AcceptsVersion(24));
+	expect("protocol", !AcceptsVersion(24) && AcceptsVersion(25));
 	g_PresetMan.Destroy();
 	System::EnableFilePathCaseSensitivity(caseSensitive);
 	std::filesystem::current_path(cwd);
@@ -2322,14 +2546,19 @@ bool NetLobby::CheckModFilesAgreement() {
 	std::string ownText = "mod Mappack.rte\tversion 1, copy 00a1b2\n";
 	expect("platform mismatch", DescribeDisagreement("system\tmacOS or Linux\n", "system\tWindows 64-bit\n", "Renkar").find("different system") != std::string::npos);
 	expect("resolution mismatch", DescribeDisagreement("game resolution\t960 x 540\n", "game resolution\t640 x 360\n", "Renkar").find("different game resolution") != std::string::npos);
-	expect("simulation version", DescribeDisagreement("multiplayer version\t23\n", "multiplayer version\t22\n", "Renkar").find("different multiplayer version") != std::string::npos);
+	expect("simulation version", DescribeDisagreement("multiplayer version\t25\n", "multiplayer version\t24\n", "Renkar").find("different multiplayer version") != std::string::npos);
 	expect("unfinished agreement", !Agrees("checking mod files\tyes\n", "checking mod files\tyes\n"));
-	expect("names the mod", DescribeDisagreement(ownText, "mod Mappack.rte\tversion 1, copy 00c3d4\n", "Renkar") == "You and Renkar have a different mod Mappack.rte: yours is version 1, copy 00a1b2, theirs is version 1, copy 00c3d4.");
+	std::string differingMod;
+	expect("names the mod", DescribeDisagreement(ownText, "mod Mappack.rte\tversion 1, copy 00c3d4\n", "Renkar", &differingMod) == "Comparing Mappack.rte files with Renkar.");
+	expect("selects the differing mod", differingMod == "Mappack.rte");
 	expect("waits for the other's hashes", DescribeDisagreement(ownText, c_CheckingModFilesLine + "\tyes\nmod Mappack.rte\tversion 1\n", "Renkar") == "Renkar is still checking their mods' files.");
 	return allPassed;
 }
 
-std::string NetLobby::DescribeDisagreement(const std::string& ownText, const std::string& peerText, const std::string& peerName) {
+std::string NetLobby::DescribeDisagreement(const std::string& ownText, const std::string& peerText, const std::string& peerName, std::string* differingMod) {
+	if (differingMod) {
+		differingMod->clear();
+	}
 	if (Agrees(ownText, peerText)) {
 		return "";
 	}
@@ -2380,6 +2609,12 @@ std::string NetLobby::DescribeDisagreement(const std::string& ownText, const std
 	}
 	for (const auto& [name, value]: ownValues) {
 		if (const std::string& peerValue = peerValues.at(name); value != peerValue) {
+			if (name.starts_with("mod ") && name != "mod loading order") {
+				if (differingMod) {
+					*differingMod = name.substr(4);
+				}
+				return "Comparing " + shown(name.substr(4)) + " files with " + peerName + ".";
+			}
 			if (value.size() > 24 || peerValue.size() > 24) {
 				return "You and " + peerName + " have a different " + shown(name) + ".";
 			}
@@ -2411,7 +2646,12 @@ std::string NetLobby::GetDisagreement() {
 		if (IsHosting() || !slot) {
 			const auto& peer = slot ? s_Guests[slot].agreement : s_HostAgreement;
 			if (!Agrees(own, peer)) {
-				const auto difference = DescribeDisagreement(own, peer, player.name);
+				std::string mod;
+				const auto difference = DescribeDisagreement(own, peer, player.name, &mod);
+				const auto& check = s_Guests[slot].check;
+				if (!mod.empty() && mod == check.mod && check.done) {
+					return check.detail.empty() ? "Could not compare " + mod.substr(0, 48) + " files with " + player.name + "." : check.detail;
+				}
 				return difference.empty() ? "Checking game compatibility." : difference;
 			}
 		}

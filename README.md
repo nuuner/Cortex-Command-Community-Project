@@ -145,7 +145,9 @@ Multiplayer supports LAN games and online games through a lobby server. LAN play
 
 * To join, open **Multiplayer**, filter by **LAN** or **Online**, select a game and click **Join Game**. For a private game, enter its code and click **Join by code**. Spaces and lowercase letters are accepted. Use the same game build as the host.
 
-* In the lobby, click the team you want under your player number. Guests click **Ready** once the setup looks right. If the host changes the setup, check it again and ready up. Lobby chat shows recent messages and accepts up to 80 printable ASCII characters per message.
+* In the lobby, click the team you want under your player number. Guests click **Ready** once the setup looks right. If the host changes the setup, check it again and ready up. Lobby and match chat support printable ASCII and Russian, Ukrainian and Belarusian letters. Each message can contain up to 80 characters.
+
+* If a mod differs, the host and guest compare checksums and exchange the first differing relative file name or the declared game versions. File contents stay on each computer. Match the indicated files and restart the game to reload them.
 
 * Other players’ lobby names appear above the health of the actors they control. Your own actor and AI units stay unlabeled. Enemy names follow fog of war and the enemy HUD setting.
 
