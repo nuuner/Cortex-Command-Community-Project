@@ -1,39 +1,16 @@
 A test build of LAN and online multiplayer for the Cortex Command Community Project. Expect bugs.
 
-## What changed from Alpha 24 to Alpha 25
+## What's new in Multiplayer Alpha 26
 
-**Everyone needs Alpha 25.** Update together and create a new lobby. Alpha 25 uses simulation version 24, so Alpha 24 clients cannot join. Online games still use the same CCO3 lobby service. LAN games work offline.
+- **Player names above actors.** Teammates and visible opponents now have their lobby names above their health. The name follows the player when they switch actors. Your own actor and AI units stay unlabeled. Fog of war and the enemy HUD setting still apply.
+- **Fullscreen during multiplayer.** Press **Left Alt + Enter** to toggle fullscreen on your computer, even while typing or paused. Your chat draft stays intact and the shortcut won't confirm a menu choice.
+- **Console notice.** Pressing the console key or **F1** in a lobby or match now briefly explains why the console is unavailable.
 
-### Find or host a game
+Alpha 26 keeps Alpha 25's simulation version 24 and CCO3 lobby service. Use the same build across your group. LAN games work offline.
 
-- Open **Multiplayer** to enter your name, choose controls, browse games or host. Filter by **All Games**, **LAN** or **Online**, or refresh the list. The browser now tells you when an online search has finished with no games.
-- Select a game to see its scene preview when available, activity, host and open slots. Full games and incompatible versions have joining disabled. If the selected host disappears, choose another game explicitly.
-- **Host Game** opens the familiar planet screen with activities that support multiplayer. Choose LAN, a public listing or a private code before picking a site. The picker remembers the previous activity and site when available. You can still host from **Scenario Battle**.
-- Use **Copy** in the lobby to share the six-character invite code. If hosting fails, the setup screen explains how to retry.
+[Compare Alpha 25 and Alpha 26](https://github.com/nuuner/Cortex-Command-Community-Project/compare/multiplayer-alpha-25...multiplayer-alpha-26)
 
-### Set up a match together
-
-- The lobby uses the single-player team grid, device icons, difficulty and starting gold sliders, activity options, CPU controls, technology and AI skill settings. Guests see the host's settings and can change the choices they own.
-- Hosts can cycle through compatible sites with **Scene**. The lobby shows the scene preview, player count, names, open and closed slots, and each player's status. Your column is highlighted. Use **Join** or **Clear** to change your team. Empty cells use the single-player background. Team limits now apply when you choose a team, so Duel blocks a second player from joining an occupied team. Activities that allow teammates still support shared teams.
-- Guests can ready up or cancel Ready. The lobby explains what is holding up the start. Hosts can remove a guest by clicking their name and confirming.
-- **Lobby chat** lets you coordinate before launch. Press **Enter** or click **Send** in the lobby chat box. Messages support up to 80 printable ASCII characters. Sending a message keeps everyone ready, and a guest's draft survives a map change. Rapid repeat sends keep the draft for retry. Pasting into length-limited fields now follows the same rules as typing.
-
-### Custom maps and terrain
-
-- **Before Ready**, the game checks the selected custom scene and the files it uses, including included definitions, inherited presets and image frames. Reselecting a scene checks it again. A missing, unreadable or different copy blocks Ready and identifies the map. Install the same files on every machine.
-- **During loading**, the host compares the terrain layout and all three layers before play starts. If compatible copies generate different pixels, only players who need repairs receive the affected tiles. Everyone verifies the result before the first update. Incompatible layouts or starting states stop the launch.
-- **During play**, the game checks the terrain's material, foreground and background over 60 simulation updates, about one second at full speed. A persistent difference can briefly pause the match for repair. If a repair needs a full rebuild, it now includes all three terrain layers. The game checks the result, including fog, before play continues. Repairs affect the running match and leave installed files alone.
-- Recalculating paths for different teams now preserves damage to doors. Players retry missing state comparisons after packet loss so a later matching update cannot hide a missed terrain or fog check. Recovery retries missing acknowledgements, checks who sent each repair and rejects malformed tiles or extra compressed data.
-
-### Diagnostics and testing
-
-- Player logs and desync reports now distinguish launch problems from differences during play. They identify affected terrain layers, tile transfers by player and whether verification, repair or a rebuild succeeded. The log comparison and reporting tools read these details. The reporting opt-out also covers launch diagnostics. Use `-net-no-stats` to opt out.
-- New tests cover the hosting shortcut, team limits, lobby chat, map dependencies, lost messages, invalid terrain data and recovery. The multiplayer test tools now use simulation version 24 for listings, relay checks and match reports. A new benchmark measures startup time, simulation work and network traffic. The extra terrain check can increase loading time.
-- [Full Alpha 24 to Alpha 25 code comparison](https://github.com/nuuner/Cortex-Command-Community-Project/compare/multiplayer-alpha-24...multiplayer-alpha-25)
-
-### What we tested and known limits
-
-All 31 local multiplayer scenarios passed on Apple silicon, including Duel, shared teams in Brain vs Brain, Skirmish Defense, cooperative Wave Defense, packet loss, departures and recovery. Separate four-player tests covered LAN, public listings, private codes, relays and mixed connections using a local server.
+### Known limits
 
 Some activities and mods can still desync. **Repeated recovery failures can cause a long pause.** In one test we forced two guests to fail verification while a third disconnected. The remaining players waited about two minutes through ten attempts before the match ended. If you encounter a problem, include the activity, scene and each player's log.
 
@@ -111,6 +88,7 @@ When a guest leaves, gets kicked or times out, the other players keep their slot
 
 ## Earlier alphas
 
+- Alpha 25 updated the game browser and team setup, added lobby chat and custom map checks, and improved terrain synchronization and recovery.
 - Alpha 24 added direct connections between players, relay and host forwarding, and route changes during play.
 - Alpha 23 added games for up to four people, guest departures and host controls.
 - Alpha 22 reduced desyncs when mods position objects above actors and fixed repeated desyncs caused by differences in team gold.

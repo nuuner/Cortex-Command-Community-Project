@@ -147,6 +147,8 @@ Multiplayer supports LAN games and online games through a lobby server. LAN play
 
 * In the lobby, click the team you want under your player number. Guests click **Ready** once the setup looks right. If the host changes the setup, check it again and ready up. Lobby chat shows recent messages and accepts up to 80 printable ASCII characters per message.
 
+* Other players’ lobby names appear above the health of the actors they control. Your own actor and AI units stay unlabeled. Enemy names follow fog of war and the enemy HUD setting.
+
 * Press **Enter** to open or send match chat and **Esc** to discard a draft. **Left Alt + Enter** toggles fullscreen on your computer, including while typing or paused. The console is disabled in multiplayer lobbies and matches because multiplayer does not support console commands yet.
 
 * The title says "(relayed)" when the two routers wouldn't let the games talk to each other directly, so the server passes everything on. This adds ping.
