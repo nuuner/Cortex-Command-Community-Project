@@ -42,6 +42,9 @@ namespace RTE {
 		static void TestGuestRequests();
 		static size_t MaxWireBytes();
 		static bool IsParticipating(int slot);
+		/// The name to show above this player's actor, or null if no label should be drawn.
+		static const std::string* GetRemotePlayerName(int slot);
+		static bool CheckRemotePlayerNames();
 
 		/// Sets how many simulation updates this machine's input is held back for, instead of having it adapt to the connection as it goes.
 		/// @param inputDelay The number of simulation updates.

@@ -1205,6 +1205,35 @@ bool NetLockstep::IsParticipating(int slot) {
 	return s_Active && slot >= 0 && slot < c_PlayerCount && (s_Participants & (1 << slot));
 }
 
+const std::string* NetLockstep::GetRemotePlayerName(int slot) {
+	if (!IsParticipating(slot) || slot == s_LocalPlayer || s_PlayerNames[slot].empty()) {
+		return nullptr;
+	}
+	return &s_PlayerNames[slot];
+}
+
+bool NetLockstep::CheckRemotePlayerNames() {
+	const auto active = std::exchange(s_Active, true);
+	const auto local = std::exchange(s_LocalPlayer, 1);
+	const auto participants = std::exchange(s_Participants, 0b0111);
+	auto names = std::exchange(s_PlayerNames, {"Hen", "Hen", "", "Elf"});
+
+	const auto* remote = GetRemotePlayerName(0);
+	bool passed = remote && *remote == "Hen" && !GetRemotePlayerName(1) && !GetRemotePlayerName(2) &&
+	              !GetRemotePlayerName(3) && !GetRemotePlayerName(-1) && !GetRemotePlayerName(4);
+	s_Active = false;
+	passed = passed && !GetRemotePlayerName(0);
+
+	s_PlayerNames = std::move(names);
+	s_Participants = participants;
+	s_LocalPlayer = local;
+	s_Active = active;
+	if (!passed) {
+		std::cerr << "Remote player name check failed." << std::endl;
+	}
+	return passed;
+}
+
 void NetLockstep::SetUpTestPlayers(GameActivity& activity) {
 	const int cpu = activity.GetCPUTeam();
 	const bool twoCPUs = s_TestRoster && std::getenv("CCCP_NET_TEST_TWO_CPUS");

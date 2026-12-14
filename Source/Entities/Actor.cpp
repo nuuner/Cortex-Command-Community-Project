@@ -10,6 +10,7 @@
 #include "AtomGroup.h"
 #include "Controller.h"
 #include "InputRecorder.h"
+#include "NetLockstep.h"
 #include "RTETools.h"
 #include "SceneMan.h"
 #include "HeldDevice.h"
@@ -1455,6 +1456,11 @@ void Actor::DrawHUD(BITMAP* pTargetBitmap, const Vector& targetPos, int whichScr
 			m_HUDStack += -12;
 
 			if (IsPlayerControlled()) {
+				if (const auto* name = NetLockstep::GetRemotePlayerName(m_Controller.GetPlayer())) {
+					pSmallFont->DrawAligned(&bitmapInt, drawPos.GetFloorIntX(), drawPos.GetFloorIntY() + m_HUDStack + 3, *name, GUIFont::Centre);
+					m_HUDStack -= 9;
+				}
+
 				if (GetGoldCarried() > 0) {
 					str[0] = m_GoldPicked ? -57 : -58;
 					str[1] = 0;
