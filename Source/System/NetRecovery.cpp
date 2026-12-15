@@ -59,6 +59,7 @@ bool NetRecovery::Request(Mask guests, Blob blob) {
 			link.sent = 0;
 			link.awaiting = true;
 			link.progress = Clock::now();
+			link.paused.reset();
 		}
 	}
 	return true;
@@ -189,10 +190,36 @@ bool NetRecovery::Receiving(char kind) const {
 	return m_Transfers[0].incoming.starts_with(kind) && m_Transfers[0].incoming.size() < m_Transfers[0].total;
 }
 
-int NetRecovery::Stalled() const {
+int NetRecovery::Percent() const {
+	int percent = 100;
+	for (const auto& link: m_Transfers) {
+		if (link.sending) {
+			percent = std::min(percent, static_cast<int>(100 * link.sent / link.sending->size()));
+		} else if (link.total) {
+			percent = std::min(percent, static_cast<int>(100 * link.incoming.size() / link.total));
+		}
+	}
+	return percent;
+}
+
+int NetRecovery::Stalled(Mask reconnecting, Clock::time_point now) {
 	for (int slot = 1; slot < 4; ++slot) {
-		const auto& link = m_Transfers[slot];
-		if (link.awaiting && Clock::now() - link.progress > std::chrono::seconds(60)) {
+		auto& link = m_Transfers[slot];
+		if (!link.awaiting) {
+			continue;
+		}
+		if (reconnecting & (1 << slot)) {
+			if (!link.paused) {
+				link.paused = now;
+			}
+			continue;
+		}
+		if (link.paused) {
+			// Exclude only the interrupted part of this link's idle time.
+			link.progress += now - std::max(*link.paused, link.progress);
+			link.paused.reset();
+		}
+		if (now - link.progress > std::chrono::seconds(60)) {
 			return slot;
 		}
 	}

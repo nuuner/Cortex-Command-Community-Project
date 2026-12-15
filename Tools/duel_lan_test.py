@@ -39,7 +39,7 @@ from compare_lockstep_logs import compare
 from lockstep_test import MACOS_ARGS
 from telemetry_report import is_desync, rebuild_desyncs, report_desyncs
 
-SIM_VERSION = 25  # NetLobby::c_SimVersion
+SIM_VERSION = 26  # NetLobby::c_SimVersion
 MATCHES = 4  # Ended by the host, won, restarted by the host, and lost when the host freezes the joiner.
 
 HOST = """wait 5500
@@ -127,6 +127,14 @@ shot ending
 waitlan active 0
 waitlan tick 120
 lanstate restarted
+touch INTERRUPT
+waitfile OFFLINE
+wait 4800
+shot interrupted
+touch RESTORE
+waitlan paused 0
+wait 600
+shot reconnected
 touch LAST
 waitfile FROZEN
 wait 2200
@@ -134,6 +142,11 @@ key 41
 shot leaveprompt
 key 41
 shot waiting
+wait 2400
+shot reconnecting
+key 59
+shot continue_prompt
+key 41
 waitlan participants 1
 waitlan returnprompt 1
 shot alone
@@ -334,6 +347,8 @@ def scripts(online, server_delay_ms=0, chat=False, change_setup=False, disband=N
         joiner = joiner.replace("touch JOINED\n", "touch JOINED\n" + JOINER_PICK, 1)
         assert HOST_PICK in host and JOINER_PICK in joiner
     if chat:
+        host = host.replace("touch LAST", "key 40\ntype Unsent\ntouch LAST", 1)
+        host = host.replace("shot continue_prompt\nkey 41", "shot continue_prompt\nkey 40", 1)
         # Exercise the lobby control channel separately from in-match chat. A message
         # from either side must not change the setup revision or clear Ready.
         host = host.replace("waitlan ready 2", """waitlan ready 2
@@ -556,9 +571,19 @@ def verify(run, role, long_agreement=False, online=None, force_resync=None, chat
         check("ending", active="1", overlay="You restarted the game.")
         # The joiner came back, was put on its team and got ready, and the game started, all without a click.
         check("restarted", active="1", hosting="0")
-        assert "Waiting for Testjoin" in checks["waiting"]["overlay"]
+        assert "P2 Testjoin reconnecting" in checks["interrupted"]["overlay"]
+        check("reconnected", active="1", overlay="", match=checks["interrupted"]["match"])
+        assert int(checks["reconnected"]["tick"]) > int(checks["interrupted"]["tick"])
+        assert log.count("Lockstep reconnect verified") == 1
+        assert "Testjoin" in checks["waiting"]["overlay"]
+        assert "P2 Testjoin reconnecting" in checks["reconnecting"]["overlay"]
+        assert "[F2] Continue without P2" in checks["reconnecting"]["overlay"]
+        assert "Continue without P2?" in checks["continue_prompt"]["overlay"]
+        if chat:
+            assert "Say: Unsent_" in checks["continue_prompt"]["chat"]
         check("alone", active="1")
-        assert "Lockstep removed: P2" in log and "Testjoin timed out." in log, log[-2500:]
+        reason = "was removed by the host" if chat else "timed out"
+        assert "Lockstep removed: P2" in log and f"Testjoin {reason}." in log, log[-2500:]
         check("disconnected", hosting="1", peer="0", ending="Team 1 won the last game.")
     else:
         check("joined", joined="1", peer="1")
@@ -989,7 +1014,12 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None, serv
                 assert blocked["hosting"] == "1" and "cannot fit" in blocked["error"], blocked
             print(f"the host disbanded its lobby ({disband}) and the joiner heard of it")
             return
-        # A silent peer exercises the timeout path independently of a clean UDP goodbye.
+        # Restore the same process once, then test the host's decision on a second outage.
+        wait_for("INTERRUPT")
+        processes[1].send_signal(signal.SIGSTOP)
+        (output / "OFFLINE.flag").touch()
+        wait_for("RESTORE")
+        processes[1].send_signal(signal.SIGCONT)
         for flag, action in (("LAST", signal.SIGSTOP), ("FINISHED", signal.SIGCONT)):
             wait_for(flag)
             processes[1].send_signal(action)

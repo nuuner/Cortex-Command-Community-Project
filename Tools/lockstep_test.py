@@ -210,9 +210,9 @@ def check_recovery(options, logs, records, stopped):
         expected.add(options.drop_during_rebuild)
     for guest in options.fail_rebuild:
         expected.add(guest)
-        assert logs[guest - 1].count("Lockstep failed rebuild verification") == 10
+        assert logs[guest - 1].count("Lockstep failed rebuild verification") == 2
         if options.malformed_reply:
-            assert logs[0].count(f"Lockstep invalid recovery reply from P{guest}.") == 10
+            assert logs[0].count(f"Lockstep invalid recovery reply from P{guest}.") == 2
             assert not any("Host verification failed" in log for log in logs)
     assert stopped == expected, f"Departures {stopped} instead of {expected}"
     resumed = re.compile(r"Lockstep resumed: epoch (\d+) update (\d+) hash ([0-9a-f]{16})")
@@ -221,10 +221,10 @@ def check_recovery(options, logs, records, stopped):
     epoch, boundary, digest = result[0]
     rebuild = bool(options.force_resync or options.force_gold_desync or options.fail_correction)
     assert int(epoch) == int(rebuild), f"Unexpected epoch {epoch}"
-    if not options.force_resync:
+    if not options.force_resync and options.mesh_case != "reconnect":
         divergent = {int(p) for p in re.findall(r"Lockstep mismatch: P(\d)", logs[0])}
         assert divergent == set(options.desync_slots), f"Unexpected divergent guests {divergent}"
-    fault = 120 if options.live_terrain else options.force_desync or options.force_fog_desync or options.force_gold_desync or options.force_resync
+    fault = 120 if options.live_terrain or options.mesh_case == "reconnect" else options.force_desync or options.force_fog_desync or options.force_gold_desync or options.force_resync
     assert int(boundary) >= fault
 
     def before(trace):
@@ -270,7 +270,7 @@ def check_recovery(options, logs, records, stopped):
         if options.force_gold_desync:
             assert "Lockstep received correction" not in log, "Gold differences must skip object correction"
             assert ("the gold differs from the host's" in log) == (slot in options.desync_slots)
-        elif not options.force_resync and slot > 1:
+        elif not options.force_resync and options.mesh_case != "reconnect" and slot > 1:
             assert ("Lockstep received correction" in log) == (slot in options.desync_slots)
         if options.force_fog_desync and slot in options.desync_slots:
             assert re.search(r"copied [1-9]\d* tiles", log)
@@ -300,7 +300,7 @@ def main():
     parser.add_argument("--activity", nargs=3, default=["GAScripted", "Duel", "Ketanot Hills"], metavar=("TYPE", "ACTIVITY", "SCENE"), help="the Activity and Scene to play (default: %(default)s)")
     parser.add_argument("--updates", type=int, default=1500, help="how many sim updates to play for (default: %(default)s)")
     parser.add_argument("--players", type=int, choices=range(2, 5), help="number of processes (default: two, using the original pair protocol)")
-    parser.add_argument("--mesh-case", choices=("switch", "partial-drop", "conflict", "terminal-drop", "release-drop", "lone-host"),
+    parser.add_argument("--mesh-case", choices=("switch", "partial-drop", "conflict", "terminal-drop", "release-drop", "lone-host", "reconnect"),
                         help="exercise a mesh fault with an explicit roster")
     parser.add_argument("--drop", nargs=2, type=int, action="append", default=[], metavar=("SLOT", "UPDATE"), help="stop a guest after an update (repeatable), or stop P1 to test host loss")
     parser.add_argument("--teams", type=int, nargs="+", choices=range(1, 5), help="team numbers for P1 through PN (default: one team per player)")
@@ -341,7 +341,7 @@ def main():
     options = parser.parse_args()
     explicit_roster = options.players is not None or options.teams is not None or bool(options.drop)
     if options.mesh_case:
-        minimum = 2 if options.mesh_case in ("terminal-drop", "release-drop", "lone-host") else 3
+        minimum = 2 if options.mesh_case in ("terminal-drop", "release-drop", "lone-host", "reconnect") else 3
         if not options.players or options.players < minimum or options.drop or options.attack:
             parser.error(f"--mesh-case {options.mesh_case} needs at least {minimum} explicit --players and no other drop or attack")
         options.delay = options.delay or 5
@@ -380,7 +380,7 @@ def main():
         options.input_seeds = [slot + 1 for slot in range(options.players)]
     if len(options.teams) != options.players or len(options.input_seeds) != options.players:
         parser.error("give one team and one input seed per player")
-    recovery = bool(options.live_terrain or options.force_resync or options.force_desync or options.force_fog_desync or options.force_gold_desync)
+    recovery = bool(options.live_terrain or options.force_resync or options.force_desync or options.force_fog_desync or options.force_gold_desync or options.fail_correction)
     if options.malformed_reply and not options.fail_rebuild:
         parser.error("--malformed-reply requires --fail-rebuild SLOT")
     if any(not options.force_resync or not 1 < guest <= options.players for guest in options.fail_rebuild):
@@ -401,8 +401,8 @@ def main():
     if not set(options.desync_slots) <= guests or (options.drop_during_rebuild is not None and
             (options.drop_during_rebuild not in guests or options.drop_during_rebuild in drops)):
         parser.error("choose active guests")
-    if options.fail_correction and not (options.live_terrain or options.force_desync or options.force_fog_desync):
-        parser.error("--fail-correction requires an object, fog or live terrain fault")
+    if options.fail_correction and not (options.live_terrain or options.force_desync or options.force_fog_desync or options.mesh_case == "reconnect"):
+        parser.error("--fail-correction requires reconnect or an object, fog or live terrain fault")
     if options.drop_during_rebuild and not (options.force_resync or options.force_gold_desync or options.fail_correction):
         parser.error("--drop-during-rebuild requires a rebuild")
     if options.force_fog_desync:
@@ -460,6 +460,9 @@ def main():
                 args += ["-net-jitter", str(options.jitter)]
             if options.spike:
                 args += ["-net-spike", *map(str, options.spike)]
+            if options.mesh_case == "reconnect" and slot == 2:
+                # Hold P2's outbound traffic past the old ten-second disconnect limit.
+                args += ["-net-spike", "120", "12000", "12"]
             if options.host_hitch and name == "host":
                 args += ["-net-hitch", str(options.host_hitch)]
             if options.host_slow and name == "host":
@@ -491,7 +494,7 @@ def main():
                     net_log["CCCP_NET_TEST_MESH"] = options.mesh_case
                 if options.two_cpus:
                     net_log["CCCP_NET_TEST_TWO_CPUS"] = "1"
-                if recovery or options.attack or release_drop:
+                if recovery or options.attack or release_drop or options.mesh_case == "reconnect":
                     net_log["CCCP_NET_TEST_PLAY"] = "1"
                 if options.drop_during_rebuild == slot:
                     net_log["CCCP_NET_TEST_DROP_REBUILD"] = "1"
@@ -591,7 +594,7 @@ def main():
                         assert b"Simulation hashes agree." in game
                 else:
                     if slot in options.fail_rebuild:
-                        assert game.count(b"Lockstep failed rebuild verification") == 10
+                        assert game.count(b"Lockstep failed rebuild verification") == 2
                     assert b"Host verification failed" in game, name
             print("Chat conflict stopped play with equal simulation hashes." if conflict else
                   "Host verification failed. All remaining processes stopped without resuming.")
@@ -810,7 +813,13 @@ def main():
             records = [trace for p, trace in enumerate(records, 1) if p not in stopped]
             names = [name for p, name in enumerate(names, 1) if p not in stopped]
         corrections = [sum("Lockstep correction" in line for line in trace) for trace in records]
-        if explicit_roster and not recovery and any(corrections):
+        if options.mesh_case == "reconnect" and not recovery:
+            assert not stopped and not any(corrections)
+            for log in group_logs:
+                assert "Lockstep removed:" not in log and log.count("Lockstep reconnect verified") == 1
+                assert "Lockstep dump at update" not in log
+                assert f"ran {options.updates} updates, {options.updates} state hashes matched" in log
+        elif explicit_roster and not recovery and any(corrections):
             print("Unexpected group recovery.")
             failed = True
         if any(corrections) and not explicit_roster:

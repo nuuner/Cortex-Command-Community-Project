@@ -1,17 +1,18 @@
 A test build of LAN and online multiplayer for the Cortex Command Community Project. Expect bugs.
 
-## What's new in Multiplayer Alpha 27
+## What's new in Multiplayer Alpha 28
 
-**Everyone in the lobby needs multiplayer version 25.** Update together before hosting or joining. Alpha 26 and earlier builds cannot join Alpha 27 games.
+**Everyone in the lobby needs multiplayer version 26.** Update together before hosting or joining. Alpha 27 and earlier builds cannot join Alpha 28 games.
 
-- **Find the file that differs.** When two copies of a mod disagree, the lobby shows the host and guest the first file that differs or which player is missing a file. If `SupportedGameVersion` differs in `Index.ini`, each player sees both values. The comparison shares checksums, version information and relative file names. File contents stay on your computer.
-- **Type Cyrillic in lobby chat.** Hosts and guests can use Russian, Ukrainian and Belarusian letters in the lobby just as they can during a match. Messages can contain up to 80 characters.
+- **Reconnect automatically.** If your connection drops mid-match, keep the game open. After three seconds of silence, the host holds your slot for 30 seconds. The group pauses while you reconnect.
+- **Keep playing with the same team.** The game checks the players, units, funds, fog and terrain before resuming. If the check fails, the host sends a snapshot. The waiting screen shows transfer progress. Each failed snapshot gets one retry.
+- **Continue without a missing guest.** The host can press **F2**, **F3** or **F4** for the guest shown on the countdown, then **Enter** to confirm or **Esc** to keep waiting.
 
-[Compare Alpha 26 and Alpha 27](https://github.com/nuuner/Cortex-Command-Community-Project/compare/multiplayer-alpha-26...multiplayer-alpha-27)
+[Compare Alpha 27 and Alpha 28](https://github.com/nuuner/Cortex-Command-Community-Project/compare/multiplayer-alpha-27...multiplayer-alpha-28)
 
 ### Known limits
 
-Some activities and mods can still desync. **Repeated recovery failures can cause a long pause.** In one test we forced two guests to fail verification while a third disconnected. The remaining players waited about two minutes through ten attempts before the match ended. If you encounter a problem, include the activity, scene and each player's log.
+Reconnecting requires the original game process and a working route back to the host. Switching networks can prevent a return. The countdown covers reconnecting. Transferring a large map can take longer. Some activities and mods can still desync. If recovery fails, include the activity, scene and each player's log in your report.
 
 ## Install
 
@@ -65,7 +66,7 @@ Press **Enter** for chat. Anyone can pause with **Esc**. The host or the player 
 | Host | F9 | Restart with the remaining group if the setup is still valid |
 | Host | F10 | End the match and return everyone still connected to the lobby |
 
-In the lobby, the host can click a guest's name, then **Confirm** within four seconds. A kicked player can manually rejoin an open lobby. There are no spectators, mid-match joins, reconnections or host transfers.
+In the lobby, the host can click a guest's name, then **Confirm** within four seconds. A kicked player can manually rejoin an open lobby. Leaving or getting kicked ends eligibility to reconnect to the current match. There are no spectators, new mid-match joins or host transfers.
 
 When a guest leaves, gets kicked or times out, the other players keep their slots. Teammates keep the team's units, brains and funds. A team losing its last human is eliminated and its deliveries are cancelled. CPU teams stay in play. The activity decides when the match is over. When it finishes, connected players return to the lobby and guests can ready up for a rematch. Losing the host ends the session.
 
@@ -87,6 +88,7 @@ When a guest leaves, gets kicked or times out, the other players keep their slot
 
 ## Earlier alphas
 
+- Alpha 27 identified the first differing mod file or game version and added Cyrillic lobby chat.
 - Alpha 26 added player names above controlled actors, local fullscreen switching and a notice when the multiplayer console is unavailable.
 - Alpha 25 updated the game browser and team setup, added lobby chat and custom map checks, and improved terrain synchronization and recovery.
 - Alpha 24 added direct connections between players, relay and host forwarding, and route changes during play.

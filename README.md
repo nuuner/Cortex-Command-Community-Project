@@ -153,6 +153,10 @@ Multiplayer supports LAN games and online games through a lobby server. LAN play
 
 * Press **Enter** to open or send match chat and **Esc** to discard a draft. **Left Alt + Enter** toggles fullscreen on your computer, including while typing or paused. The console is disabled in multiplayer lobbies and matches because multiplayer does not support console commands yet.
 
+* If a guest loses connection during play, **keep the game open**. After three seconds of silence the match pauses and the host holds the guest's slot for 30 seconds. The game retries automatically, checks that everyone agrees on the game state and restores it from the host if needed. The host can press **F2**, **F3** or **F4** and confirm with **Enter** to continue without the corresponding guest. **Esc** cancels the prompt.
+
+* Reconnecting requires the original running game and a working route back to the host. Leaving, getting kicked or timing out releases the slot. Restarting the game or switching networks can prevent a return. Losing the host permanently ends the session.
+
 * The title says "(relayed)" when the two routers wouldn't let the games talk to each other directly, so the server passes everything on. This adds ping.
 
 * The lobby server sees both players' IP addresses, and relayed traffic passes through it unencrypted. When someone joins an Online game, from the list or by code, the server sends them the host's internet and local network addresses, and sends the host theirs. This happens before the two games connect, so it also happens in relayed games. The list itself has no addresses (only code, name, Activity, Scene and whether the game is full), but anyone can join a listed game that has room. See `Tools/lobby_server/README.md`.

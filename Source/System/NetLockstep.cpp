@@ -144,6 +144,7 @@ namespace {
 	constexpr double c_MaxBlobBurst = 16.0; //!< How many parts of something big get sent at once at the most.
 	constexpr int c_SocketBufferBytes = 4 * 1024 * 1024; //!< How much the socket keeps of what is sent and of what comes in before it is taken, in bytes.
 	constexpr int c_MaxReloadCount = 10; //!< How many times the machines get rebuilt from the host's game before giving up on keeping them matching.
+	constexpr int c_RebuildAttempts = 2; //!< One retry per snapshot, independent of the match's epoch limit.
 	constexpr int c_CorrectionTimeoutS = 60; //!< How long correcting the other machine can wait on it for its input or for an answer before it is given up on.
 	constexpr char c_DigestBlob = 'D'; //!< What the host's digest of its objects, for the other machine to find its differences by, starts with.
 	constexpr char c_ObjectsBlob = 'O'; //!< What the host's copies of the objects that the other machine asked for start with.
@@ -1023,6 +1024,8 @@ namespace {
 			}
 			if (action == MatchAction::Leave) {
 				s_LeaveIsWanted = true;
+			} else if (action == MatchAction::Kick && !s_WaitText.empty() && s_Match) {
+				s_Match->ContinueWithout(s_KickTarget);
 			} else if (s_WaitText.empty()) {
 				if (action == MatchAction::Kick) {
 					s_PendingLines.emplace_back("K " + std::to_string(s_KickTarget));
@@ -1030,6 +1033,10 @@ namespace {
 					s_PendingLines.emplace_back(action == MatchAction::Restart ? "R" : "X");
 				}
 			}
+		} else if (!local && !s_WaitText.empty() && s_Match && key >= SDL_SCANCODE_F2 && key <= SDL_SCANCODE_F4 &&
+		           s_Match->ReconnectSeconds(key - SDL_SCANCODE_F1, Clock::now())) {
+			s_KickTarget = key - SDL_SCANCODE_F1;
+			s_ConfirmAction = MatchAction::Kick;
 		} else if (key == SDL_SCANCODE_F10) {
 			s_ConfirmAction = s_WaitText.empty() && AllowsAction(local, MatchAction::End) ? MatchAction::End : MatchAction::Leave;
 		} else if (s_WaitText.empty() && s_StartedFromMenus) {
@@ -1081,6 +1088,13 @@ namespace {
 	/// Handles an input event of this machine's player for the chat box: opens it, types into it and sends what was typed.
 	/// @return Whether the box took the event.
 	bool HandleChatEvent(const SDL_Event& inputEvent, Uint32 deviceID) {
+		// Leave the draft open while the wait screen owns its shortcuts and confirmation.
+		if (!s_WaitText.empty()) {
+			const auto key = inputEvent.type == SDL_EVENT_KEY_DOWN ? inputEvent.key.scancode : SDL_SCANCODE_UNKNOWN;
+			if (s_ConfirmAction || key == SDL_SCANCODE_ESCAPE || (key >= SDL_SCANCODE_F2 && key <= SDL_SCANCODE_F4)) {
+				return false;
+			}
+		}
 		Activity* activity = g_ActivityMan.GetActivity();
 		if (s_ChatOpen && (s_ConfirmAction || (activity && activity->IsOver()))) {
 			// The end screen's Enter, and the Enter of "Leave this match?", must not go to the box.
@@ -1450,6 +1464,49 @@ std::vector<std::string> NetLockstep::GetChatLines() {
 	return lines;
 }
 
+bool NetLockstep::CheckWaitInput() {
+	s_Active = true;
+	s_WaitText = "Reconnecting";
+	SDL_Event event{};
+	event.type = SDL_EVENT_MOUSE_WHEEL;
+	event.wheel.y = 1;
+	for (int i = 0; i < 1200; ++i) {
+		CaptureLocalInput(event);
+	}
+	event = {};
+	event.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+	event.button.button = SDL_BUTTON_LEFT;
+	CaptureLocalInput(event);
+	event.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+	event.gbutton.button = SDL_GAMEPAD_BUTTON_SOUTH;
+	CaptureLocalInput(event);
+	bool passed = s_PendingLines.empty();
+	event.type = SDL_EVENT_GAMEPAD_BUTTON_UP;
+	CaptureLocalInput(event);
+	event.type = SDL_EVENT_MOUSE_BUTTON_UP;
+	CaptureLocalInput(event);
+	passed = passed && s_PendingLines.size() == 2;
+	s_PendingLines.clear();
+	s_ChatOpen = true;
+	s_ChatText = "draft";
+	event = {};
+	event.type = SDL_EVENT_KEY_DOWN;
+	event.key.scancode = SDL_SCANCODE_ESCAPE;
+	CaptureLocalInput(event);
+	bool prompt = s_ConfirmAction == MatchAction::Leave;
+	CaptureLocalInput(event);
+	bool draft = prompt && !s_ConfirmAction && s_ChatOpen && s_ChatText == "draft";
+	s_ConfirmAction.reset();
+	s_ChatOpen = false;
+	s_ChatText.clear();
+	s_WaitText.clear();
+	s_Active = false;
+	if (!passed || !draft) {
+		std::cerr << "Wait input failed: gameplay blocked=" << passed << " draft preserved=" << draft << std::endl;
+	}
+	return passed && draft;
+}
+
 bool NetLockstep::CaptureLocalInput(const SDL_Event& inputEvent) {
 	if (!s_Active || s_ApplyingInput) {
 		return false;
@@ -1461,6 +1518,7 @@ bool NetLockstep::CaptureLocalInput(const SDL_Event& inputEvent) {
 	}
 	SDL_Event playerEvent = inputEvent;
 	Uint32 deviceID = GetPlayerDeviceID(s_LocalPlayer);
+	const bool blocked = s_Paused || !s_WaitText.empty();
 	switch (inputEvent.type) {
 		case SDL_EVENT_KEY_UP:
 		case SDL_EVENT_KEY_DOWN:
@@ -1471,7 +1529,7 @@ bool NetLockstep::CaptureLocalInput(const SDL_Event& inputEvent) {
 				return true;
 			}
 			// Still deliver key-up events so no controls stick across the pause.
-			if ((s_Paused || !s_WaitText.empty()) && inputEvent.type == SDL_EVENT_KEY_DOWN) {
+			if (blocked && inputEvent.type == SDL_EVENT_KEY_DOWN) {
 				if (!inputEvent.key.repeat && (s_ResumeAtUpdate == 0 || !s_WaitText.empty())) {
 					HandleSessionKey(inputEvent.key.scancode);
 				}
@@ -1485,20 +1543,20 @@ bool NetLockstep::CaptureLocalInput(const SDL_Event& inputEvent) {
 			playerEvent.key.which = deviceID;
 			break;
 		case SDL_EVENT_MOUSE_MOTION:
-			if (s_Paused) {
+			if (blocked) {
 				return true;
 			}
 			playerEvent.motion.which = deviceID;
 			break;
 		case SDL_EVENT_MOUSE_BUTTON_UP:
 		case SDL_EVENT_MOUSE_BUTTON_DOWN:
-			if (s_Paused && inputEvent.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+			if (blocked && inputEvent.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
 				return true;
 			}
 			playerEvent.button.which = deviceID;
 			break;
 		case SDL_EVENT_MOUSE_WHEEL:
-			if (s_Paused) {
+			if (blocked) {
 				return true;
 			}
 			playerEvent.wheel.which = deviceID;
@@ -1515,7 +1573,7 @@ bool NetLockstep::CaptureLocalInput(const SDL_Event& inputEvent) {
 				}
 				return true;
 			}
-			if (s_Paused && inputEvent.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+			if (blocked && inputEvent.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
 				return true;
 			}
 			playerEvent.gbutton.which = deviceID;
@@ -2689,8 +2747,11 @@ bool NetLockstep::KeepWaiting(Clock::time_point waitStart, Clock::time_point& la
 	// P1's release ends loading even if a guest never submits tick 1.
 	// The legacy pair protocol has no separate release.
 	const bool isLoading = s_Match ? !s_Match->ReleasedForPlay() : s_RemoteCompleteThrough <= 0;
-	const int limitS = isLoading ? c_WaitTimeoutS : c_SilenceTimeoutS;
 	const auto now = Clock::now();
+	const int limitS = isLoading ? c_WaitTimeoutS : s_Match ? (NetMatch::c_Quiet + NetMatch::c_Grace).count() + 2 : c_SilenceTimeoutS;
+	if (s_Match && !isLoading) {
+		s_Match->CheckConnections(waitStart, now);
+	}
 	const auto limit = std::chrono::seconds(limitS);
 	const auto wait = s_Match ? s_Match->WaitStatus(waitStart, now, limit)
 	                          : NetMatch::Wait{-1, s_LastHeardFrom, now - std::max(waitStart, s_LastHeardFrom) > limit, false};
@@ -2741,11 +2802,35 @@ bool NetLockstep::KeepWaiting(Clock::time_point waitStart, Clock::time_point& la
 	// A wait that the player gets to notice says who it is for and how long it can go on for, and the window is kept alive through it.
 	if (Clock::now() - waitStart > std::chrono::seconds(1) && Clock::now() - lastWaitDraw > std::chrono::milliseconds(50)) {
 		lastWaitDraw = Clock::now();
-		if (s_ConfirmAction != MatchAction::Leave) {
+		if (s_ConfirmAction != MatchAction::Leave && !(s_ConfirmAction == MatchAction::Kick && s_Match && s_Match->ReconnectSeconds(s_KickTarget, now))) {
 			s_ConfirmAction.reset();
+		}
+		std::string reconnect;
+		if (s_Match && !isLoading) {
+			for (int slot = 0; slot < c_PlayerCount; ++slot) {
+				const int left = s_Match->ReconnectSeconds(slot, now);
+				if (!left) {
+					continue;
+				}
+				if (!slot) {
+					reconnect = std::format("Reconnecting to host... {} s\n", left);
+					break;
+				}
+				const auto& name = s_PlayerNames[slot];
+				reconnect += std::format("P{} {} reconnecting... {} s\n", slot + 1, name, left);
+				if (!s_LocalPlayer) {
+					reconnect += std::format("[F{}] Continue without P{}\n", slot + 1, slot + 1);
+				}
+			}
 		}
 		if (awaitingLaunch && s_LeaveIsWanted && s_LocalPlayer) {
 			s_WaitText = "Leaving... Waiting for the host to respond.";
+		} else if (!reconnect.empty()) {
+			s_WaitText = reconnect + "[Esc] Leave match";
+		} else if (s_Match && s_Match->AtBoundary()) {
+			const int percent = s_Match->RecoveryPercent();
+			s_WaitText = percent >= 0 && percent < 100 ? std::format("Restoring match... {}%", percent) : "Verifying match...";
+			s_WaitText += "\n[Esc] Leave match";
 		} else if (s_IncomingBlobID != 0 && s_BlobPartsLeft > 0) {
 			// The host's game can take a while to come in, and it keeps coming in until it has, so how much of it has is what the player gets told.
 			s_WaitText = std::format("Getting {}'s game: {}%\nPress [Esc] to leave the game", s_PeerName, 100 * (s_BlobPartsDone.size() - s_BlobPartsLeft) / s_BlobPartsDone.size());
@@ -3145,6 +3230,9 @@ std::string NetLockstep::GetOverlayText() {
 	} else if (!s_Active) {
 		return "";
 	} else if (!s_WaitText.empty()) {
+		if (s_ConfirmAction == MatchAction::Kick) {
+			return std::format("Continue without P{}?\n[Enter] Confirm        [Esc] Keep waiting", s_KickTarget + 1);
+		}
 		return s_ConfirmAction ? "Leave this match?\n[Enter] Leave        [Esc] Keep waiting" : s_WaitText;
 	} else if (!s_Paused) {
 		return "";
@@ -4018,7 +4106,7 @@ bool NetLockstep::RecoverGroup() {
 		if (!s_Match->Error().empty() || !KeepWaiting(start, draw, progress)) {
 			return false;
 		}
-		if (int stalled = transfer.Stalled(); stalled > 0) {
+		if (int stalled = transfer.Stalled(s_Match->Reconnecting()); stalled > 0) {
 			DropGuest(stalled, "recovery timed out");
 		}
 		for (int slot = 1; slot < 4; ++slot) {
@@ -4038,19 +4126,30 @@ bool NetLockstep::RecoverGroup() {
 			}
 		}
 		if (transfer.Bytes() != before) {
-			s_Match->NoteProgress();
+			s_Match->NoteProgress(host ? transfer.Percent() : -1);
 		}
 		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		return true;
 	};
 
-	DumpActorsForCorrection();
 	uint64_t verified = 0;
 	bool rebuilt = false;
+	bool verifyOnly = false;
 	if (host) {
 		NetRecovery::Replies answers;
 		bool matched = false;
-		if (!s_ReloadIsForced && s_SimUpdate - s_LastObjectCorrectionUpdate >= c_ObjectCorrectionHoldUpdates) {
+		if (!s_ReloadIsForced && !transfer.Divergent()) {
+			// A returning guest still owns its state. Verify it before replacing anything.
+			auto request = std::make_shared<std::string>("V");
+			AppendValue(*request, s_SimUpdate);
+			verified = VerificationHash();
+			if (!transfer.Request(transfer.Guests(), request) || !transfer.Collect(transfer.Guests(), answers, pump)) {
+				return false;
+			}
+			matched = VerifyReplies(transfer, transfer.Guests(), answers, verified);
+			verifyOnly = matched;
+		} else if (!s_ReloadIsForced && s_SimUpdate - s_LastObjectCorrectionUpdate >= c_ObjectCorrectionHoldUpdates) {
+			DumpActorsForCorrection();
 			std::string digest;
 			size_t tileCount;
 			auto request = std::make_shared<const std::string>(MakeDigest(digest, tileCount));
@@ -4085,6 +4184,7 @@ bool NetLockstep::RecoverGroup() {
 			}
 		}
 		if (!matched) {
+			DumpActorsForCorrection();
 			// Save and load once on P1. Only a guest whose verification failed
 			// needs another copy. All successful guests remain at the barrier.
 			auto snapshot = std::make_shared<std::string>();
@@ -4099,7 +4199,7 @@ bool NetLockstep::RecoverGroup() {
 			verified = VerificationHash();
 			NetRecovery barrier(s_Epoch + 1);
 			barrier.Begin(s_SimUpdate, 1 | transfer.Guests(), transfer.Guests());
-			for (int attempt = 0; !barrier.CanResume() && attempt < c_MaxReloadCount; ++attempt) {
+			for (int attempt = 0; !barrier.CanResume() && attempt < c_RebuildAttempts; ++attempt) {
 				if (!transfer.Request(barrier.Missing(), snapshot) || !transfer.Collect(barrier.Missing(), answers, pump)) {
 					return false;
 				}
@@ -4121,7 +4221,7 @@ bool NetLockstep::RecoverGroup() {
 		}
 		// A departure during transfer revises the stop. Confirm the remaining
 		// roster on the old links before changing the epoch.
-		while (!s_Match->Agreed()) {
+		while (!s_Match->Agreed() || s_Match->Reconnecting()) {
 			if (!pump()) {
 				return false;
 			}
@@ -4157,8 +4257,12 @@ bool NetLockstep::RecoverGroup() {
 				return false;
 			}
 			bool success = false;
+			verifyOnly = kind == 'V';
+			if (!verifyOnly && !rebuilt && !digestReceived) {
+				DumpActorsForCorrection();
+			}
 			if (kind == c_ReloadBlob) {
-				if (s_Epoch >= c_MaxReloadCount || ++attempts > c_MaxReloadCount || !RebuildGame(payload)) {
+				if (s_Epoch >= c_MaxReloadCount || ++attempts > c_RebuildAttempts || !RebuildGame(payload)) {
 					return false;
 				}
 				rebuilt = success = true;
@@ -4173,6 +4277,8 @@ bool NetLockstep::RecoverGroup() {
 					}
 					success = false;
 				}
+			} else if (verifyOnly && !digestReceived && payload.empty()) {
+				success = !(s_Group.logEvents && std::getenv("CCCP_NET_TEST_FAIL_CORRECTION"));
 			} else if (kind == 'C' && !digestReceived && !rebuilt) {
 				uint64_t seed;
 				if (!TakeValue(payload, seed) || payload.size() > c_MaxWantedSize || payload.find_first_not_of("0123456789abcdef") != std::string_view::npos) {
@@ -4217,6 +4323,12 @@ bool NetLockstep::RecoverGroup() {
 		}
 	}
 
+	if (verifyOnly) {
+		s_Log << std::format("Lockstep reconnect verified at update {} hash {:016x}", s_SimUpdate, verified) << std::endl;
+		DeterminismCheck("Lockstep reconnect", verified);
+		s_Match->Resume(s_MatchID, s_Epoch, s_UnconfirmedLines);
+		return true;
+	}
 	s_Log << std::format("Lockstep live P{} {}", s_LocalPlayer + 1, rebuilt ? "rebuilt" : "verified") << std::endl;
 	s_Report.RepairBytes += transfer.Bytes();
 	++s_Report.Repairs;

@@ -67,6 +67,9 @@ def cases() -> list[list[str]]:
                        "--drop-during-rebuild", "4", "--updates", "600"],
         ["--players", "2", "--teams", "2", "2", "--activity", "GAScripted", "Wave Defense",
          "Ketanot Hills", "--mesh-case", "release-drop", "--updates", "300", "--timeout", "45"],
+        ["--players", "4", "--teams", "2", "2", "2", "2", "--activity", "GAScripted", "Wave Defense",
+         "Ketanot Hills", "--mesh-case", "reconnect", "--updates", "600", "--fog"],
+        skirmish(3) + ["--mesh-case", "reconnect", "--fail-correction", "--updates", "600"],
     ]
 
 

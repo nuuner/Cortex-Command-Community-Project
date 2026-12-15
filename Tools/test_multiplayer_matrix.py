@@ -96,7 +96,7 @@ Lockstep: largest datagram sent 1200 bytes
     assert timing_report(pair + ["--mesh-case", "release-drop"], root)["input_delivery"] == {}
 
 assert {run[run.index("--mesh-case") + 1] for run in runs if "--mesh-case" in run} == {
-    "switch", "partial-drop", "conflict", "terminal-drop", "release-drop", "lone-host"}
+    "switch", "partial-drop", "conflict", "terminal-drop", "release-drop", "lone-host", "reconnect"}
 assert any(has(run, "--mesh-case", "switch") for run in quick)
 assert any(has(run, "--drop", "1") for run in runs)
 assert any(run.count("--drop") == 2 for run in runs)

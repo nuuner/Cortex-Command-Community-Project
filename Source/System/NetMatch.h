@@ -55,7 +55,13 @@ namespace RTE {
 		Mask Guests() const { return m_ControlPeers & ~1; }
 		Mask Divergent() const { return m_Divergent & Guests(); }
 		NetLinks& Links() { return m_Links; }
-		void NoteProgress();
+		void NoteProgress(int percent = -1);
+		int RecoveryPercent() const { return m_RecoveryPercent; }
+		static constexpr std::chrono::seconds c_Quiet{3}, c_Grace{30};
+		void CheckConnections(NetLinks::Clock::time_point start, NetLinks::Clock::time_point now);
+		int ReconnectSeconds(int slot, NetLinks::Clock::time_point now) const;
+		Mask Reconnecting() const;
+		void ContinueWithout(int slot);
 		void ExpectResume(bool rebuilt, int epoch);
 		bool Released() const { return m_Released; }
 		void Resume(uint64_t match, int epoch, const std::map<Tick, Lines>& pending);
@@ -84,6 +90,7 @@ namespace RTE {
 
 	private:
 		friend bool CheckMatchRepair();
+		friend bool CheckReconnect();
 		using Channel = NetLinks::Channel;
 		NetLinks m_Links;
 		uint64_t m_InitialBytes = m_Links.BytesSent();
@@ -119,6 +126,16 @@ namespace RTE {
 		TestFault m_TestFault = TestFault::None;
 		Mismatch m_Mismatch;
 		NetLinks::Clock::time_point m_LastNotice{};
+		int m_RecoveryPercent = -1;
+		struct Reservation {
+			NetLinks::Clock::time_point until{};
+			uint64_t challenge = 0;
+			int announced = 0;
+		};
+		std::array<Reservation, 4> m_Reservations{};
+		void Reserve(int slot, NetLinks::Clock::time_point now);
+		void AnnounceHold(int slot, NetLinks::Clock::time_point now);
+		void ClearReservation(int slot);
 		Tick m_Boundary = 0;
 		NetBoundary m_Stop;
 		bool m_NeedRecovery = false;
@@ -171,6 +188,7 @@ namespace RTE {
 		void InputConflict(int slot, Tick tick);
 		void SubmitLines(Tick inputTick, const Lines& lines);
 		void Control(const NetLinks::Packet& packet);
+		bool DrainControl();
 		void Broadcast(std::string_view text);
 		void FlushOutgoing();
 		void Compare();

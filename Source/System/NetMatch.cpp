@@ -279,7 +279,7 @@ void NetMatch::AdvanceStop() {
 			m_Stop.Arrive(slot, m_Boundary, m_States[slot]);
 		}
 	}
-	if (m_Stop.Complete() && !m_Recovering) {
+	if (m_Stop.Complete() && !m_Recovering && !Reconnecting()) {
 		if (m_NeedRecovery || m_Stop.Divergent()) {
 			m_Recovering = true;
 			Broadcast(StopMessage("recover", m_Stop.Revision(), m_Boundary));
@@ -553,15 +553,20 @@ bool NetMatch::AtBoundary() const {
 	return m_Recovering;
 }
 
-void NetMatch::NoteProgress() {
+void NetMatch::NoteProgress(int percent) {
 	const auto now = Clock::now();
 	m_LastProgress = now;
+	if (m_Local || percent < 0) {
+		return;
+	}
+	const bool finished = percent == 100 && m_RecoveryPercent != 100;
+	m_RecoveryPercent = percent;
 	// Early finishers can wait longer than their own progress deadline on
 	// another guest. Only real transfer progress warrants extending it.
-	if (!m_Local && m_Boundary && now - m_LastNotice >= std::chrono::seconds(1)) {
+	if (m_Boundary && (finished || now - m_LastNotice >= std::chrono::seconds(1))) {
 		for (int slot = 1; slot < 4; ++slot) {
 			if ((m_ControlPeers & (1 << slot)) && m_Outgoing[slot].empty()) {
-				m_Outgoing[slot].emplace_back(Channel::Control, "recovering");
+				m_Outgoing[slot].emplace_back(Channel::Control, std::format("recovering {:02x}", percent));
 			}
 		}
 		m_LastNotice = now;
@@ -609,6 +614,8 @@ void NetMatch::Resume(uint64_t match, int epoch, const std::map<Tick, Lines>& pe
 		ReleaseStop();
 	}
 	m_NeedRecovery = m_Recovering = m_Resuming = false;
+	m_Reservations = {};
+	m_RecoveryPercent = -1;
 	m_ExpectResume = m_Released = false;
 	m_Boundary = 0;
 	m_Divergent = 0;
@@ -626,6 +633,96 @@ void NetMatch::AbortRecovery() {
 	m_Error = "Host verification failed.";
 }
 
+void NetMatch::Reserve(int slot, Clock::time_point now) {
+	if (m_Local || m_Finishing || !(Guests() & (1 << slot)) || m_Reservations[slot].challenge) {
+		return;
+	}
+	// Keep the original scoped links and input history. A heartbeat or a
+	// delayed input alone cannot prove the guest can hear us again.
+	auto& seat = m_Reservations[slot];
+	seat = {now + c_Grace, RandomID()};
+	AnnounceHold(slot, now);
+	m_Outgoing[slot].emplace_back(Channel::Control, std::format("check {:016x}", seat.challenge));
+	if (!m_Stop.Survivors()) {
+		BeginStop(m_Stop.Revision() + 1, m_ControlPeers | 1);
+	}
+}
+
+void NetMatch::AnnounceHold(int slot, Clock::time_point now) {
+	auto& seat = m_Reservations[slot];
+	const int left = ReconnectSeconds(slot, now);
+	if (left != seat.announced) {
+		seat.announced = left;
+		Broadcast(std::format("hold {} {:02x}", slot, left));
+	}
+}
+
+void NetMatch::ClearReservation(int slot) {
+	if (m_Reservations[slot].challenge) {
+		m_Reservations[slot] = {};
+		Broadcast(std::format("free {}", slot));
+	}
+}
+
+int NetMatch::ReconnectSeconds(int slot, Clock::time_point now) const {
+	if (slot < 0 || slot >= 4 || m_Reservations[slot].until <= now) {
+		return 0;
+	}
+	return static_cast<int>(std::chrono::ceil<std::chrono::seconds>(m_Reservations[slot].until - now).count());
+}
+
+Mask NetMatch::Reconnecting() const {
+	Mask slots = 0;
+	for (int slot = 1; slot < 4; ++slot) {
+		if (m_Reservations[slot].challenge) {
+			slots |= 1 << slot;
+		}
+	}
+	return slots;
+}
+
+void NetMatch::CheckConnections(Clock::time_point start, Clock::time_point now) {
+	if (!ReleasedForPlay() || m_Finishing) {
+		return;
+	}
+	for (int slot = 0; slot < 4; ++slot) {
+		if (!(m_ControlPeers & (1 << slot))) {
+			continue;
+		}
+		auto& seat = m_Reservations[slot];
+		const bool quiet = now - std::max(start, m_Links.LastHeard(slot)) >= c_Quiet;
+		if (m_Local) {
+			// A one-way outage can leave P1 receiving our heartbeats.
+			if (quiet && seat.until == Clock::time_point{}) {
+				seat.until = now + c_Grace;
+				Broadcast("quiet");
+			} else if (!quiet) {
+				seat = {};
+			}
+		} else if (seat.challenge) {
+			if (now < seat.until) {
+				AnnounceHold(slot, now);
+				continue;
+			}
+			// Flushing or dismissing another peer can queue a proof after Pump.
+			if (!DrainControl()) {
+				return;
+			}
+			if (seat.challenge && now >= seat.until) {
+				DropGuest(slot, "timed out");
+			}
+		} else if (quiet) {
+			Reserve(slot, now);
+		}
+	}
+}
+
+void NetMatch::ContinueWithout(int slot) {
+	if (!m_Local && slot > 0 && slot < 4 && m_Reservations[slot].challenge) {
+		DropGuest(slot, "was removed by the host");
+	}
+}
+
 void NetMatch::DropGuest(int slot, std::string_view reason) {
 	if (m_Local || slot < 1 || slot >= 4 || !(m_ControlPeers & (1 << slot))) {
 		return;
@@ -639,6 +736,7 @@ void NetMatch::DropGuest(int slot, std::string_view reason) {
 	m_InputPeers &= ~(1 << slot);
 	m_Mesh.Revoke(slot);
 	m_ControlPeers &= ~(1 << slot);
+	ClearReservation(slot);
 	m_Loaded &= m_ControlPeers;
 	m_Finished &= m_ControlPeers;
 	m_Slow[slot] = false;
@@ -748,7 +846,42 @@ void NetMatch::Control(const NetLinks::Packet& packet) {
 		}
 		return;
 	}
-	if (m_Local && m_Boundary && text == "recovering") {
+	if (!m_Local && text == "quiet") {
+		Reserve(slot, Clock::now());
+		return;
+	}
+	uint64_t value;
+	if (m_Local && text.size() == 9 && text.starts_with("hold ") && text[5] >= '1' && text[5] <= '3' && text[6] == ' ' &&
+	    ReadHex(text.substr(7), value) && value && value <= c_Grace.count()) {
+		const int held = text[5] - '0';
+		auto& until = m_Reservations[held].until;
+		auto deadline = packet.received + std::chrono::seconds(value);
+		// A delayed first notice can follow our own detection of the outage.
+		if (held == m_Local && m_Reservations[0].until != Clock::time_point{}) {
+			deadline = std::min(deadline, m_Reservations[0].until);
+		}
+		until = until == Clock::time_point{} ? deadline : std::min(until, deadline);
+		return;
+	}
+	if (m_Local && text.size() == 6 && text.starts_with("free ") && text[5] >= '1' && text[5] <= '3') {
+		auto& seat = m_Reservations[text[5] - '0'];
+		seat = {};
+		return;
+	}
+	if (m_Local && text.size() == 22 && text.starts_with("check ") && ReadHex(text.substr(6), value) && value) {
+		Broadcast(std::format("back {:016x}", value));
+		return;
+	}
+	if (!m_Local && text.size() == 21 && text.starts_with("back ") && ReadHex(text.substr(5), value) && value) {
+		const auto& seat = m_Reservations[slot];
+		if (seat.challenge == value && packet.received < seat.until) {
+			ClearReservation(slot);
+			Freeze();
+		}
+		return;
+	}
+	if (m_Local && m_Boundary && text.size() == 13 && text.starts_with("recovering ") && ReadHex(text.substr(11), value) && value <= 100) {
+		m_RecoveryPercent = static_cast<int>(value);
 		NoteProgress();
 		return;
 	}
@@ -858,6 +991,16 @@ void NetMatch::Compare() {
 	}
 }
 
+bool NetMatch::DrainControl() {
+	while (auto packet = m_Links.Take(Channel::Control)) {
+		Control(*packet);
+		if (!m_Error.empty() || m_Released) {
+			return false;
+		}
+	}
+	return true;
+}
+
 void NetMatch::Pump() {
 	if (!m_AwaitingReturn) {
 		m_Mesh.Pump(m_Links);
@@ -878,11 +1021,8 @@ void NetMatch::Pump() {
 		m_Finished = m_ControlPeers;
 		return;
 	}
-	while (auto packet = m_Links.Take(Channel::Control)) {
-		Control(*packet);
-		if (!m_Error.empty() || m_Released) {
-			return;
-		}
+	if (!DrainControl()) {
+		return;
 	}
 	Compare();
 	if (!m_Error.empty()) {
@@ -993,6 +1133,11 @@ NetMatch::Wait NetMatch::WaitStatus(Clock::time_point start, Clock::time_point n
 				wait.heard = heard;
 			}
 		}
+	}
+	// CheckConnections owns each reservation's deadline during play. Finish
+	// stops calling it and needs its own timeout for the final comparison.
+	if (!m_Finishing && Reconnecting()) {
+		return wait;
 	}
 	wait.silent = now - std::max(start, wait.heard) > silenceLimit;
 	// Give P1 time to cancel a slow launch or remove a stalled peer.

@@ -33,7 +33,8 @@ namespace RTE {
 		bool RejectReply(int slot);
 		std::string Take(int slot);
 		bool Receiving(char kind) const;
-		int Stalled() const;
+		int Stalled(Mask reconnecting = 0, NetLinks::Clock::time_point now = NetLinks::Clock::now());
+		int Percent() const;
 		uint64_t Bytes() const { return m_Bytes; }
 
 	private:
@@ -46,6 +47,7 @@ namespace RTE {
 			size_t total = 0;
 			bool awaiting = false;
 			Clock::time_point progress;
+			std::optional<Clock::time_point> paused;
 			Clock::time_point paced;
 			double budget = 1;
 		};

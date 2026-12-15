@@ -877,6 +877,143 @@ static bool PumpUntil(Step step) {
 
 // Start directly after launch to isolate the control and history paths.
 namespace RTE {
+	bool CheckReconnect() {
+		using namespace std::chrono_literals;
+		bool passed = true;
+		auto expect = [&](std::string_view name, bool ok) {
+			if (!ok) {
+				std::cerr << "Reconnect check failed: " << name << std::endl;
+				passed = false;
+			}
+		};
+		sockaddr_in address{};
+		address.sin_family = AF_INET;
+		address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		address.sin_port = htons(34560);
+		NetMatch host(NetLinks(), 3, 0, 42), guest(NetLinks(1), 3, 1, 42);
+		expect("bind", host.Links().Bind(1, address, 11, 42) && guest.Links().Bind(0, address, 11, 42));
+		for (auto* match: {&host, &guest}) {
+			match->m_Agreement = "ready";
+			match->m_Loaded = match->m_ControlPeers;
+			match->m_InitialDelay = 3;
+			match->Submit(1, {match == &host ? "P1" : "P2"}, 1, 77, false);
+		}
+		host.Links().SetSender([&](int, const sockaddr_in&, std::string_view wire) { return guest.Links().Accept(0, wire); });
+		std::string proof;
+		guest.Links().SetSender([&](int, const sockaddr_in&, std::string_view wire) {
+			if (wire.find("back ") != wire.npos) {
+				proof = wire;
+			}
+			return host.Links().Accept(1, wire);
+		});
+		auto pump = [&] {
+			host.Pump();
+			host.Links().Flush();
+			guest.Pump();
+			guest.Links().Flush();
+		};
+		const auto start = NetLinks::Clock::now();
+		host.CheckConnections(start, start + 2s);
+		expect("short hitch", !host.Reconnecting());
+		host.CheckConnections(start, start + 3s);
+		expect("reserved", host.ReconnectSeconds(1, start + 3s) == 30 && !host.Take());
+		const auto reply = std::format("back {:016x}", host.m_Reservations[1].challenge);
+		host.Control({1, std::format("back {:016x}", host.m_Reservations[1].challenge == 1 ? 2 : 1)});
+		expect("wrong challenge", host.Reconnecting());
+		for (int i = 0; i < 12; ++i) {
+			pump();
+		}
+		expect("verified link", !host.Reconnecting() && !guest.ReconnectSeconds(1, start + 4s));
+		expect("stopped before applying input", host.AtBoundary() && guest.AtBoundary() && !host.Take() && !guest.Take());
+		guest.Control({0, "recovering 0a"});
+		guest.NoteProgress(90);
+		expect("local transfer does not replace group progress", guest.RecoveryPercent() == 10);
+		guest.ExpectResume(false, 0);
+		host.Resume(42, 0, {});
+		for (int i = 0; i < 8; ++i) {
+			pump();
+		}
+		expect("release", guest.Released());
+		guest.Resume(42, 0, {});
+		const auto a = host.Take(), b = guest.Take();
+		expect("original slot and input exactly once", a && b && a->active == 3 && a->inputs[1] == Lines{"P2"} &&
+		       NetFrames::Digest(*a) == NetFrames::Digest(*b) && !host.Take() && !guest.Take());
+		expect("no protocol errors", host.Error().empty() && guest.Error().empty());
+		NetRecovery transfer(0), receiver(0);
+		transfer.Begin(2, 3, 0);
+		receiver.Begin(2, 3, 0);
+		expect("start transfer", transfer.Request(2, std::make_shared<const std::string>(2000, 'x')) && transfer.Percent() == 0);
+		expect("send first half", !transfer.Pump(host.Links(), true, 1) && transfer.Percent() == 50);
+		host.Links().Flush();
+		expect("receive first half", !receiver.Pump(guest.Links(), false) && receiver.Percent() == 50);
+		host.Reserve(1, start);
+		host.Control({1, reply});
+		expect("old reply ignored", host.Reconnecting());
+		host.ContinueWithout(1);
+		expect("confirmed removal", !host.Guests() && !host.Reconnecting());
+		expect("revoked session", !proof.empty() && !host.Links().Accept(1, proof));
+		NetMatch timed(NetLinks(), 3, 0, 42);
+		timed.m_InitialDelay = 3;
+		timed.m_Loaded = 2;
+		timed.Reserve(1, start - 31s);
+		const auto deadline = timed.m_Reservations[1].until;
+		const auto answer = std::format("back {:016x}", timed.m_Reservations[1].challenge);
+		timed.Control({1, answer, deadline});
+		expect("exclusive deadline", timed.Reconnecting());
+		timed.Control({1, answer, deadline - 1ms});
+		expect("on-time reply processed late", !timed.Reconnecting());
+
+		NetMatch queued(NetLinks(), 3, 0, 42);
+		NetLinks sender(1);
+		queued.m_InitialDelay = 3;
+		queued.m_Loaded = 2;
+		queued.Reserve(1, start);
+		expect("queue bind", queued.Links().Bind(1, address, 11, 42) && sender.Bind(0, address, 11, 42));
+		sender.SetSender([&](int, const sockaddr_in&, std::string_view wire) { return queued.Links().Accept(1, wire); });
+		expect("enqueue proof", sender.Send(0, std::format("back {:016x}", queued.m_Reservations[1].challenge), NetLinks::Channel::Control));
+		sender.Flush();
+		queued.CheckConnections(start, start + 30s);
+		expect("drain before timeout", queued.Guests() == 2 && !queued.Reconnecting());
+
+		const auto outage = NetLinks::Clock::now();
+		guest.CheckConnections(outage, outage + 3s);
+		guest.Control({0, "hold 1 1e", outage + 15s});
+		expect("delayed hold respects local outage", guest.ReconnectSeconds(1, outage + 15s) == 18);
+		guest.Control({0, "hold 1 0c", outage + 16s});
+		guest.Control({0, "hold 1 1e", outage + 17s});
+		expect("host can only shorten countdown", guest.ReconnectSeconds(1, outage + 17s) == 11);
+		expect("valid countdown messages", guest.Error().empty());
+		NetMatch delayed(NetLinks(), 3, 0, 42);
+		delayed.m_InitialDelay = 3;
+		delayed.CheckConnections(start, start + 6s);
+		delayed.CheckConnections(start, start + 35s + 1ms);
+		expect("silence limit respects reservation", !delayed.WaitStatus(start, start + 35s + 1ms, 35s).silent);
+		guest.Control({0, "free 1"});
+		guest.Control({0, delayed.m_Outgoing[1].back().second, outage + 18s});
+		expect("refresh remaining second", guest.ReconnectSeconds(1, outage + 18s) == 1);
+		delayed.m_Finishing = true;
+		expect("final comparison still times out", delayed.WaitStatus(start, start + 36s, 10s).silent);
+		NetRecovery slow(0);
+		slow.Begin(2, 7, 0);
+		expect("start parallel transfers", slow.Request(6, std::make_shared<const std::string>("V")));
+		const auto sent = NetLinks::Clock::now();
+		expect("hold during transfer", slow.Stalled(2, sent + 53s) < 0);
+		expect("only unreserved link expires", slow.Stalled(2, sent + 61s) == 2);
+		slow.Remove(2);
+		expect("resume with remaining time", slow.Stalled(0, sent + 76s) < 0);
+		expect("still bounded after return", slow.Stalled(0, sent + 84s) == 1);
+		NetMatch group(NetLinks(), 15, 0, 42);
+		group.m_InitialDelay = 3;
+		group.CheckConnections(start, start + 3s);
+		group.DropGuest(1, "left the game");
+		group.ContinueWithout(2);
+		group.CheckConnections(start, start + 32s);
+		expect("independent slots", group.Guests() == 8 && group.ReconnectSeconds(3, start + 32s) == 1);
+		group.CheckConnections(start, start + 33s);
+		expect("expired", !group.Guests() && !group.Reconnecting() && group.DepartureReason(3) == "timed out");
+		return passed;
+	}
+
 	bool CheckMatchRepair() {
 		using namespace std::chrono_literals;
 		bool allPassed = true;
@@ -2658,7 +2795,7 @@ bool SecurityCheck::CheckLobbyServerMessages() {
 	using Kind = Reply::Kind;
 	const std::string token = "0123456789abcdef";
 	const std::string key = "fedcba9876543210";
-	expect("online admission: simulation 25", NetLobby::c_SimVersion == 25);
+	expect("online admission: simulation 26", NetLobby::c_SimVersion == 26);
 	expect("online admission: rejects old service", Parse("CCO2 mismatch\nK7M2QX").What == Kind::None);
 	const std::string pair = "CCO3 pair\nf123456789abcdef\n42\n00000000000000ab\n3\n" + token + "\n" + key + "\n8.8.4.4:5000\n192.168.1.5:5000";
 	const Reply offer = Parse(pair);
@@ -2873,7 +3010,7 @@ bool SecurityCheck::Run() {
 	bool controlSchemePassed = CheckControlSchemeFields();
 	bool fragmentsPassed = CheckFragments();
 	bool lobbyServerPassed = CheckLobbyServerMessages();
-	bool inputLinesPassed = CheckInputLines();
+	bool inputLinesPassed = CheckInputLines() && NetLockstep::CheckWaitInput();
 	bool literalParserPassed = CheckLiteralParser();
 	bool networkRulesPassed = CheckNetworkRules();
 	bool permissionsPassed = CheckPermissions();
@@ -2885,7 +3022,7 @@ bool SecurityCheck::Run() {
 	bool framesPassed = CheckFrames();
 	bool meshFramesPassed = CheckMeshFrames();
 	bool meshBoundaryPassed = CheckMeshBoundary();
-	bool meshRepairPassed = CheckMatchRepair();
+	bool meshRepairPassed = CheckReconnect() && CheckMatchRepair();
 	bool waitsPassed = CheckMatchWaits();
 	bool groupPassed = CheckGroupLaunch();
 	bool recoveryPassed = CheckRecovery();
