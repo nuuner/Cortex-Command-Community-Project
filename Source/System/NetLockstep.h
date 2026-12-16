@@ -365,7 +365,7 @@ namespace RTE {
 		/// @return Whether the machines match again.
 		static bool CorrectOtherMachine();
 		static bool RecoverGroup();
-		static std::string MakeCorrection(const std::string& digest, size_t tileCount, std::string_view wanted, uint64_t seed, size_t* encodedTiles = nullptr);
+		static std::string MakeCorrection(const std::string& digest, size_t tileCount, std::string_view wanted, uint64_t seed, size_t* encodedTiles = nullptr, bool removals = false);
 		static std::string SaveRebuild(std::string& reload);
 
 		/// Uses what has arrived in full from the host, if it is for the simulation update that this machine is at the start of.
@@ -382,7 +382,7 @@ namespace RTE {
 		static void StartEpoch(int epoch);
 
 		/// Forgets the state hashes so far, which are no longer of use once the state has been set to the host's.
-		static void ForgetStateHashes();
+		static void ForgetStateHashes(bool resumeUpdate = false);
 
 		/// Sends the other machine something too big for one message, in parts, and sends each part again until the other machine has confirmed it. This doesn't return until it has all of them.
 		/// @param blob What to send.

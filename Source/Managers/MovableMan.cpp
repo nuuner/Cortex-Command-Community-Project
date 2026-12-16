@@ -938,12 +938,8 @@ void MovableMan::WriteSyncDigest(std::string& digest) const {
 	}
 }
 
-bool MovableMan::FindSyncDifferences(std::string_view otherDigest, std::vector<bool>& wanted) const {
-	std::string ownDigest;
-	WriteSyncDigest(ownDigest);
-	std::vector<SyncDigestEntry> otherEntries = ReadSyncDigest(otherDigest);
-	std::vector<SyncDigestEntry> ownEntries = ReadSyncDigest(ownDigest);
-
+static bool CompareSyncEntries(const std::vector<SyncDigestEntry>& ownEntries, const std::vector<SyncDigestEntry>& otherEntries, std::vector<bool>& wanted, bool& removals) {
+	removals = false;
 	std::map<int64_t, uint64_t> ownHashes;
 	std::vector<SyncDigestEntry> ownActors;
 	for (const SyncDigestEntry& entry: ownEntries) {
@@ -967,9 +963,38 @@ bool MovableMan::FindSyncDifferences(std::string_view otherDigest, std::vector<b
 		} else {
 			auto ownHash = ownHashes.find(entry.uniqueID);
 			wanted[i] = ownHash == ownHashes.end() || ownHash->second != entry.hash;
+			if (ownHash != ownHashes.end()) {
+				ownHashes.erase(ownHash);
+			}
 		}
 	}
+	removals = !ownHashes.empty();
 	return actorIndex == ownActors.size();
+}
+
+bool MovableMan::FindSyncDifferences(std::string_view otherDigest, std::vector<bool>& wanted, bool& removals) const {
+	std::string ownDigest;
+	WriteSyncDigest(ownDigest);
+	return CompareSyncEntries(ReadSyncDigest(ownDigest), ReadSyncDigest(otherDigest), wanted, removals);
+}
+
+bool MovableMan::CheckParticleSync(MOPixel& pixel) {
+	auto hash = [&]() {
+		StateHasher state;
+		HashMovableObject(state, &pixel);
+		return state.GetHash();
+	};
+	const int original = pixel.GetColorIndex();
+	const auto before = hash();
+	pixel.SetColorIndex(0);
+	const auto changed = hash();
+	pixel.SetColorIndex(original);
+	const SyncDigestEntry shared{4, 1, before}, extra{4, 2, changed};
+	std::vector<bool> wanted;
+	bool removals;
+	return before != changed && before == hash() &&
+	       CompareSyncEntries({shared, extra}, {shared}, wanted, removals) && removals && wanted == std::vector<bool>{false} &&
+	       CompareSyncEntries({shared}, {shared}, wanted, removals) && !removals;
 }
 
 std::vector<int64_t> MovableMan::GetWantedUniqueIDs(std::string_view digest, const std::vector<bool>& wanted) {

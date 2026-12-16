@@ -254,6 +254,8 @@ def check_recovery(options, logs, records, stopped):
             continue
         assert before(trace) == prefix, f"P{slot} diverged before fault"
         assert resumed.findall(log) == result, f"P{slot} resumed differently"
+        kinds = re.findall(r"Lockstep repair: update (\d+) type (\w+)", log)
+        assert kinds == [r[:2] for r in repairs], f"P{slot} classified repairs differently: {kinds}"
         if options.live_terrain:
             terrain_log = log.split("Lockstep resumed:", 1)[-1] if repeated else log
             if slot > 1:
@@ -616,6 +618,13 @@ def main():
                     if slot in options.fail_rebuild:
                         assert game.count(b"Lockstep failed rebuild verification") == 2
                     assert b"Host verification failed" in game, name
+                    failed = re.findall(rb"Lockstep repair: update (\d+) type (\w+) reason ([\w-]+) duration (\d+) ms outcome failed", game)
+                    assert len(failed) == 1 and int(failed[0][0]) >= fault, (name, failed)
+                    if slot == 1:
+                        expected = b"guest-verification-failed" if len(options.fail_rebuild) >= 2 else b"host-verification-failed"
+                        assert failed[0][2] == expected, failed
+                        if options.force_resync:
+                            assert failed[0][1] == b"rebuild", failed
             print("Chat conflict stopped play with equal simulation hashes." if conflict else
                   "Host verification failed. All remaining processes stopped without resuming.")
             return 0

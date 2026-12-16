@@ -74,11 +74,17 @@ def read_game(lines):
         elif (match := re.match(r"Lockstep input: (player \d+) on device \d+, (.*)", line)) and update is not None:
             samples.setdefault((epoch, update), {})[match.group(1)] = re.sub(r"(, drawn aim ahead.*|\.)$", "", match.group(2))
         elif match := DESYNC.match(line):
-            desyncs.append({"update": int(match.group(1)), "parts": read_parts(match.group(2)), "checkpoints": [], "movement": None, "settles": [], "dump": None})
+            desyncs.append({"update": int(match.group(1)), "parts": read_parts(match.group(2)), "checkpoints": [], "movement": None, "settles": [], "truncated": set(), "dump": None})
         elif desyncs and (match := re.fullmatch(r"Lockstep movement at update (\d+):(.*)", line)):
             if int(match[1]) + 1 == desyncs[-1]["update"]:
-                desyncs[-1]["movement"] = match[2].split()
-        elif desyncs and line.startswith("Lockstep settle "):
+                entries = match[2].split()
+                if entries and entries[-1] == "truncated":
+                    entries.pop()
+                    desyncs[-1]["truncated"].add("movement")
+                desyncs[-1]["movement"] = entries
+        elif desyncs and line == "Lockstep settle history truncated":
+            desyncs[-1]["truncated"].add("settles")
+        elif desyncs and line.startswith("Lockstep settle at update "):
             desyncs[-1]["settles"].append(line.removeprefix("Lockstep settle "))
         elif (match := CHECKPOINT.fullmatch(line)) and desyncs:
             desyncs[-1]["checkpoints"].append(((int(match.group(1)), match.group(2)), match.group(3)))
@@ -213,10 +219,16 @@ def compare_game(number, count, host_lines, joiner_lines):
         update = host["update"] if host["update"] == joiner["update"] else f"{host['update']} on the host and {joiner['update']} on the joiner"
         report.append(f"  DESYNC by update {update}: {', '.join(states)}.")
         report += ["  " + line for line in compare_checkpoints(host["checkpoints"], joiner["checkpoints"])]
-        if host["update"] == joiner["update"] and host["movement"] is not None and joiner["movement"] is not None:
+        if host["update"] == joiner["update"]:
             for field, label in (("movement", "Movement RNG (object=draws)"), ("settles", "Foreground settlement")):
                 left, right = host[field], joiner[field]
-                for i in range(max(len(left), len(right))):
+                incomplete = [name for name, side in (("host", host), ("joiner", joiner)) if field in side["truncated"]]
+                if incomplete:
+                    report.append(f"  {label} history truncated on {' and '.join(incomplete)}. Only recorded entries can be compared.")
+                if host["movement"] is None or joiner["movement"] is None:
+                    continue
+                count = min(len(left), len(right)) if incomplete else max(len(left), len(right))
+                for i in range(count):
                     a = left[i] if i < len(left) else "none"
                     b = right[i] if i < len(right) else "none"
                     if a != b:
@@ -301,6 +313,13 @@ def self_check():
     movement = ["10:00:03 Lockstep movement at update 299: 11=4 42=3", "10:00:03 Lockstep settle at update 298: object 42 (0,3) 1->17"]
     differences = "\n".join(compare(log(*host_args, movement), log(*joiner_args, [movement[0].replace("42=3", "42=1")])))
     assert "host 42=3, joiner 42=1" in differences and "object 42 (0,3)" in differences
+    full = "Lockstep movement at update 299:" + "".join(f" {i}=1" for i in range(512))
+    capped = [full + " truncated", *([movement[1]] * 256), "Lockstep settle history truncated"]
+    for other, sides in (([full, *([movement[1]] * 256)], "host"), (capped, "host and joiner")):
+        report = "\n".join(compare(log(*host_args, capped), log(*joiner_args, other)))
+        assert report.count(f"history truncated on {sides}.") == 2 and "differs at entry" not in report, report
+    changed = [full.replace("511=1", "511=2") + " truncated"]
+    assert "host 511=1, joiner 511=2" in "\n".join(compare(log(*host_args, capped), log(*joiner_args, changed)))
     host_steps = checkpoints(299, (8, 9, 1, 2, 3, 4, 6))
     host, joiner = log(*host_args, host_steps), log(*joiner_args, checkpoints(299, (8, 9, 1, 2, 3, 5, 7)))
     report = "\n".join(compare(host, joiner))

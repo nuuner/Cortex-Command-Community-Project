@@ -16,6 +16,7 @@
 #include "UInputMan.h"
 #include "LuaMan.h"
 #include "MovableObject.h"
+#include "MovableMan.h"
 #include "MOPixel.h"
 #include "PresetMan.h"
 #include "Reader.h"
@@ -123,8 +124,9 @@ bool SecurityCheck::CheckStrictReading() {
 	expect("copy texts to change", !pixel.empty() && !rotating.empty() && !human.empty());
 
 	auto colored = ReadCopy(pixel, true);
-	const auto* restored = dynamic_cast<const MOPixel*>(colored.entity.get());
+	auto* restored = dynamic_cast<MOPixel*>(colored.entity.get());
 	expect("runtime pixel color", pixel.find("ColorIndex = ") != std::string::npos && !colored.failed && restored && restored->GetColorIndex() == 231);
+	expect("named pixel hash and guest-only particle", restored && MovableMan::CheckParticleSync(*restored));
 	expect("invalid pixel color", failsWith(pixel + "\n\tColorIndex = 256", "out of bounds"));
 	expect("include", failsWith(pixel + "\n\tIncludeFile = Base.rte/Index.ini", "IncludeFile"));
 	const std::string outsidePath = "Base.rte/../../attack-test/attack.lua";

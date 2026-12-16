@@ -357,8 +357,10 @@ namespace RTE {
 		/// Finds the MOs that this machine doesn't have the way another machine does.
 		/// @param otherDigest What the other machine wrote with WriteSyncDigest.
 		/// @param wanted Which of the other machine's MOs this machine needs its copy of, in the order of its digest.
+		/// @param removals Whether this machine also has non-actors absent from the other digest.
 		/// @return Whether getting those copies is enough to match the other machine.
-		bool FindSyncDifferences(std::string_view otherDigest, std::vector<bool>& wanted) const;
+		bool FindSyncDifferences(std::string_view otherDigest, std::vector<bool>& wanted, bool& removals) const;
+		static bool CheckParticleSync(MOPixel& pixel);
 
 		/// Writes out copies of MOs for another machine to recreate its own from.
 		/// @param wanted Which MOs, in the order of WriteSyncDigest.

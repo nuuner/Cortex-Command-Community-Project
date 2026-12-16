@@ -147,6 +147,7 @@ namespace {
 	constexpr int c_RebuildAttempts = 2; //!< One retry per snapshot, independent of the match's epoch limit.
 	constexpr int c_CorrectionTimeoutS = 60; //!< How long correcting the other machine can wait on it for its input or for an answer before it is given up on.
 	constexpr char c_DigestBlob = 'D'; //!< What the host's digest of its objects, for the other machine to find its differences by, starts with.
+	constexpr char c_RemovalsBlob = 'R'; //!< A correction that removes guest-only objects on at least one peer.
 	constexpr char c_ObjectsBlob = 'O'; //!< What the host's copies of the objects that the other machine asked for start with.
 	constexpr long long c_ObjectCorrectionHoldUpdates = 90; //!< How many simulation updates the machines have to keep matching for after objects were recreated, for the next correction to be tried that way too. Sooner than that, what is off isn't something that recreating objects gets at.
 	constexpr size_t c_MaxWantedSize = 800; //!< How long the other machine's answer about which objects it wants can get, in bytes, since it has to fit in a message. It takes a byte for every four objects and tiles there are.
@@ -176,10 +177,17 @@ namespace {
 	std::string s_Blob; //!< What is being sent or is arriving.
 	std::vector<bool> s_BlobPartsDone; //!< Which parts of it the other machine has confirmed having, or which have arrived.
 	size_t s_BlobPartsLeft = 0; //!< How many parts of it are still to be confirmed, or to arrive.
-	Clock::time_point s_PairRepairStart{};
+	struct Repair {
+		Clock::time_point start{};
+		long long update = 0;
+		std::string_view type = "patch";
+		std::string_view reason = "host-request";
+	};
+	Repair s_Repair;
 	std::string s_ReceivedBlob; //!< What has arrived in full and is yet to be used, which has to wait for the simulation update it is for.
 	int s_VerdictBlobID = 0; //!< The number of the host's state that the other machine has said how it went with, or that this machine has to say it about.
 	bool s_Verdict = false; //!< Whether setting this machine's state to the host's got the machines matching.
+	bool s_WantedRemovals = false;
 	int s_WantedBlobID = 0; //!< The number of the host's digest that the other machine has said which objects it wants for, or that this machine has to say it about.
 	std::string s_Wanted; //!< Which of the host's objects the other machine wants copies of, as hexadecimal digits of four objects each, in the order of the host's digest.
 	std::string s_SyncDigest; //!< The host's digest that this machine is getting the objects for.
@@ -420,7 +428,7 @@ namespace {
 		uLongf size = length;
 		uLong consumed = input.size();
 		if (uncompress2(reinterpret_cast<Bytef*>(raw.data()), &size, reinterpret_cast<const Bytef*>(input.data()), &consumed) != Z_OK ||
-		    size != length || consumed != input.size() || (raw.front() != c_DigestBlob && raw.front() != c_ObjectsBlob)) {
+		    size != length || consumed != input.size() || (raw.front() != c_DigestBlob && raw.front() != c_ObjectsBlob && raw.front() != c_RemovalsBlob)) {
 			return false;
 		}
 		packet = std::move(raw);
@@ -838,9 +846,15 @@ namespace {
 		CloseEvidenceCapture();
 	}
 
-	void LogRepair(Clock::time_point start, std::string_view type, std::string_view reason, long long update) {
-		const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
-		s_Log << std::format("Lockstep repair: update {} type {} reason {} duration {} ms", update, type, reason, ms) << std::endl;
+	// EndGame can run inside a transfer. Close each attempt once, before its evidence is sealed.
+	void FinishRepair(std::string_view failure = {}) {
+		if (s_Repair.start == Clock::time_point{}) {
+			return;
+		}
+		const auto repair = std::exchange(s_Repair, Repair{});
+		const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - repair.start).count();
+		s_Log << std::format("Lockstep repair: update {} type {} reason {} duration {} ms{}", repair.update, repair.type,
+		                     failure.empty() ? repair.reason : failure, ms, failure.empty() ? "" : " outcome failed") << std::endl;
 	}
 
 	// The first pixel is in the quiet top row of slice zero. Change it just
@@ -1555,10 +1569,11 @@ bool NetLockstep::CheckWaitInput() {
 	CaptureLocalInput(event);
 	bool draft = prompt && !s_ConfirmAction && s_ChatOpen && s_ChatText == "draft";
 	// Click Leave, then cancel. A second press before redraw must not confirm.
-	auto click = [&](int y) {
+	auto click = [&](int y, int clicks = 1) {
 		SDL_Event mouse{};
 		mouse.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
 		mouse.button.button = SDL_BUTTON_LEFT;
+		mouse.button.clicks = clicks;
 		mouse.button.x = 50 * g_WindowMan.GetResMultiplier();
 		mouse.button.y = y * g_WindowMan.GetResMultiplier();
 		CaptureLocalInput(mouse);
@@ -1566,10 +1581,13 @@ bool NetLockstep::CheckWaitInput() {
 		CaptureLocalInput(mouse);
 	};
 	PlaceButtons(GetOverlay(), {10, 10, 80, 20}, 100, 100);
+	s_WaitText = "Reconnecting 42%";
 	click(20);
+	passed = passed && s_ConfirmAction == MatchAction::Leave;
 	click(20);
-	const bool clickedLeave = s_ConfirmAction == MatchAction::Leave && !s_LeaveIsWanted;
 	PlaceButtons(GetOverlay(), {10, 10, 80, 40}, 100, 100);
+	click(20, 2);
+	const bool clickedLeave = s_ConfirmAction == MatchAction::Leave && !s_LeaveIsWanted;
 	click(40);
 	const bool canceled = !s_ConfirmAction && !s_LeaveIsWanted && s_PendingLines.empty();
 	s_Mouse = {};
@@ -1652,9 +1670,13 @@ bool NetLockstep::CaptureLocalInput(const SDL_Event& inputEvent) {
 					const SDL_Point pos{int(s_Mouse.cursor.x), int(s_Mouse.cursor.y)};
 					const auto& shown = s_Mouse.displayed;
 					const auto current = GetOverlay();
-					if (SDL_PointInRect(&pos, &bounds) && !shown.buttons.empty() && current.title == shown.title && current.buttons == shown.buttons) {
+					if (SDL_PointInRect(&pos, &bounds) && !shown.buttons.empty() && current.buttons == shown.buttons && (!s_ConfirmAction || current.title == shown.title)) {
 						const auto row = (pos.y - bounds.y) * shown.buttons.size() / bounds.h;
 						const auto key = shown.buttons[row].first;
+						// A redraw between clicks can put Confirm under the original button.
+						if (key == SDL_SCANCODE_RETURN && inputEvent.button.clicks > 1) {
+							return true;
+						}
 						if (key == SDL_SCANCODE_ESCAPE) {
 							HandlePauseKey();
 						} else {
@@ -2257,6 +2279,7 @@ bool NetLockstep::AwaitFrame(Tick inputUpdate, Lines lines) {
 				s_Group.blocked = Clock::now();
 			}
 			if (!RecoverGroup()) {
+				FinishRepair(s_LocalPlayer ? "host-aborted" : "transfer-failed");
 				if (!s_Match || s_Desynced || s_PeerIsGone || System::IsSetToQuit()) {
 					return false;
 				}
@@ -2395,7 +2418,7 @@ void NetLockstep::BeginSimUpdate() {
 		std::unique_lock<std::mutex> lock(s_EvidenceMutex);
 		// A group may advance between detecting a mismatch and reaching the
 		// shared boundary. RecoverGroup closes that capture after verification.
-		if (s_Evidence.IsOpen && ((!s_Match && !s_CorrectionIsWanted && s_Evidence.HasDump) || Clock::now() - s_Evidence.OpenedAt >= c_EvidenceCaptureTime)) {
+		if (s_Evidence.IsOpen && ((!s_Match && !s_CorrectionIsWanted && s_Repair.start == Clock::time_point{} && s_Evidence.HasDump) || Clock::now() - s_Evidence.OpenedAt >= c_EvidenceCaptureTime)) {
 			lock.unlock();
 			CloseEvidenceCapture();
 		}
@@ -3150,6 +3173,7 @@ void NetLockstep::Stop() {
 	if (!s_Active) {
 		return;
 	}
+	FinishRepair("stopped");
 	if (s_Match) {
 		if (s_Group.testDrops && g_ActivityMan.GetActivity()) {
 			LogTestRoster(*static_cast<GameActivity*>(g_ActivityMan.GetActivity()), "final");
@@ -3421,6 +3445,7 @@ SDL_FPoint NetLockstep::PlaceButtons(const Overlay& overlay, SDL_Rect bounds, in
 
 void NetLockstep::EndGame(const std::string& reason, const char* end, bool restart) {
 	FinishLaunchEvidence(false);
+	FinishRepair(s_LeaveIsWanted ? "left" : s_PeerIsGone ? "disconnected" : "transfer-failed");
 	// The correction of a desync ends with the game, and the reason can name the other player.
 	CloseEvidenceCapture();
 	s_Log << "Lockstep: the game ended at update " << s_SimUpdate << ": " << reason << std::endl;
@@ -3577,7 +3602,7 @@ void NetLockstep::PrepareGameStart() {
 		s_Desynced = false;
 		s_PatchCount = 0;
 		s_LastBlobID = 0;
-		s_PairRepairStart = {};
+		s_Repair = {};
 		s_IncomingBlobID = 0;
 		s_VerdictBlobID = 0;
 		s_WantedBlobID = 0;
@@ -3726,7 +3751,7 @@ void NetLockstep::SendState(const std::string& extraLines) {
 		message += std::format("{} v {}\n", s_VerdictBlobID, static_cast<int>(s_Verdict));
 	}
 	if (s_LocalPlayer != 0 && s_WantedBlobID > 0 && s_WantedBlobID == s_LastBlobID) {
-		message += std::format("{} w x{}\n", s_WantedBlobID, s_Wanted);
+		message += std::format("{} w {}{}\n", s_WantedBlobID, s_WantedRemovals ? 'r' : 'x', s_Wanted);
 	}
 	SendToPeer(message + extraLines);
 }
@@ -3872,8 +3897,9 @@ void NetLockstep::HandleMessage(const std::string& text) {
 				s_VerdictBlobID = static_cast<int>(simUpdate);
 				s_Verdict = content[2] == '1';
 			}
-		} else if (content.starts_with("w x")) {
-			if (s_LocalPlayer == 0 && simUpdate == s_LastBlobID) {
+		} else if (content.starts_with("w x") || content.starts_with("w r")) {
+			if (s_LocalPlayer == 0 && simUpdate == s_LastBlobID && content.size() <= c_MaxWantedSize + 3 && content.find_first_not_of("0123456789abcdef", 3) == std::string::npos) {
+				s_WantedRemovals = content[2] == 'r';
 				s_WantedBlobID = static_cast<int>(simUpdate);
 				s_Wanted = content.substr(3);
 			}
@@ -3889,8 +3915,13 @@ void NetLockstep::HandleMessage(const std::string& text) {
 			if (updateIsNear && simUpdate > s_RemoteCompleteThrough) {
 				if (!verified) {
 					s_Desynced = true;
+					FinishRepair("verification-failed");
 					EndGame("The rebuilt games did not match.", "desync");
 					return;
+				}
+				if (verifyReload && !s_RemoteCompleteThrough) {
+					FinishRepair();
+					++s_Report.Repairs;
 				}
 				for (auto& [inputUpdate, lines]: messageInput) {
 					if (inputUpdate > s_RemoteCompleteThrough && inputUpdate <= simUpdate) {
@@ -3956,7 +3987,7 @@ void NetLockstep::HandleMessage(const std::string& text) {
 	}
 }
 
-void NetLockstep::ForgetStateHashes() {
+void NetLockstep::ForgetStateHashes(bool resumeUpdate) {
 	for (std::map<long long, uint64_t>& stateHashes: s_StateHashes) {
 		stateHashes.clear();
 	}
@@ -3965,6 +3996,9 @@ void NetLockstep::ForgetStateHashes() {
 	s_LastComparedHashUpdate = s_SimUpdate;
 	// What was kept of the updates before is no use to compare with the other machine's from here on.
 	DeterminismChecker::KeepHistory(true);
+	if (resumeUpdate) {
+		DeterminismChecker::StartHistoryUpdate(s_SimUpdate);
+	}
 }
 
 void NetLockstep::StartEpoch(int epoch) {
@@ -4069,7 +4103,7 @@ namespace {
 	}
 } // namespace
 
-std::string NetLockstep::MakeCorrection(const std::string& digest, size_t tileCount, std::string_view bitmap, uint64_t seed, size_t* encodedTiles) {
+std::string NetLockstep::MakeCorrection(const std::string& digest, size_t tileCount, std::string_view bitmap, uint64_t seed, size_t* encodedTiles, bool removals) {
 	std::vector<bool> wanted;
 	for (char digit: bitmap) {
 		int bits = std::isxdigit(static_cast<unsigned char>(digit)) ? std::stoi(std::string(1, digit), nullptr, 16) : 0;
@@ -4107,7 +4141,7 @@ std::string NetLockstep::MakeCorrection(const std::string& digest, size_t tileCo
 	bool applied = g_MovableMan.ApplySyncObjects(digest, objects, recreatedCount, removedCount, changedObjects, refusal);
 	s_Log << std::format("Lockstep: the other player had these objects differently at update {}: {}.", s_SimUpdate, changedObjects) << std::endl;
 	if (applied) {
-		std::string objectsBlob(1, c_ObjectsBlob);
+		std::string objectsBlob(1, removals ? c_RemovalsBlob : c_ObjectsBlob);
 		AppendValue(objectsBlob, s_SimUpdate);
 		AppendValue(objectsBlob, seed);
 		AppendValue(objectsBlob, static_cast<uint32_t>(uniqueIDCounters.size()));
@@ -4212,7 +4246,8 @@ namespace {
 		return barrier.CanResume();
 	}
 
-	std::optional<std::string> MergeWanted(const NetRecovery::Replies& answers) {
+	std::optional<std::string> MergeWanted(const NetRecovery::Replies& answers, bool& removals) {
+		removals = false;
 		// Recreate the union once. Two different requests must not advance
 		// the host RNG twice or overwrite one another's corrected state.
 		std::string wanted;
@@ -4221,10 +4256,11 @@ namespace {
 			if (reply.empty()) {
 				continue;
 			}
-			if (reply.front() != 'W' || reply.size() > c_MaxWantedSize + 1 ||
+			if ((reply.front() != 'W' && reply.front() != c_RemovalsBlob) || reply.size() > c_MaxWantedSize + 1 ||
 			    reply.find_first_not_of(digits, 1) != std::string::npos) {
 				return {};
 			}
+			removals |= reply.front() == c_RemovalsBlob;
 			wanted.resize(std::max(wanted.size(), reply.size() - 1), '0');
 			for (size_t i = 1; i < reply.size(); ++i) {
 				wanted[i - 1] = digits[digits.find(wanted[i - 1]) | digits.find(reply[i])];
@@ -4235,7 +4271,10 @@ namespace {
 
 	// A second request for objects suggests hidden state that copying them missed.
 	// A dirty tile alone can still be repaired and verified during that hold.
-	bool OnlyTiles(std::string_view wanted, size_t tileCount) {
+	bool OnlyTiles(std::string_view wanted, size_t tileCount, bool removals = false) {
+		if (removals) {
+			return false;
+		}
 		constexpr std::string_view digits = "0123456789abcdef";
 		const auto last = wanted.find_last_not_of('0');
 		if (last == std::string_view::npos || last >= (tileCount + 3) / 4) {
@@ -4262,11 +4301,28 @@ namespace {
 } // namespace
 
 bool NetLockstep::CheckCorrectionPackets() {
+	// A mismatch on the very next tick must still have the resumed tick's history.
+	ForgetStateHashes(true);
+	DeterminismChecker::RecordTravel(42, 3);
+	DeterminismChecker::RecordSettle(42, 0, (s_SimUpdate + 1) % 60, 1, 17, 1, 60);
+	std::ostringstream history;
+	const bool recorded = DeterminismChecker::WriteHistory(history, s_SimUpdate, "");
+	DeterminismChecker::KeepHistory(false);
+	if (!recorded || history.str().find("42=3") == std::string::npos || history.str().find("object 42 ") == std::string::npos) {
+		return false;
+	}
 	const std::string raw = "O" + std::string(8192, 'a');
 	auto packed = PackCorrection(raw);
 	auto trailing = packed + "x";
 	auto truncated = packed.substr(0, packed.size() - 1);
 	if (packed.size() >= raw.size() || !UnpackCorrection(packed) || packed != raw || UnpackCorrection(trailing) || UnpackCorrection(truncated)) {
+		return false;
+	}
+	// A guest-only particle has no position in the host bitmap. Even with only a tile
+	// requested by the other guest, the merged repair must respect the object hold.
+	bool removals;
+	const auto merged = MergeWanted({"", "R", "W04", ""}, removals);
+	if (!merged || *merged != "04" || OnlyTiles(*merged, 7, removals) || MergeWanted({"", "Rz", "", ""}, removals)) {
 		return false;
 	}
 	// The last digit can contain both tiles and objects, with zero padding.
@@ -4280,6 +4336,7 @@ bool NetLockstep::RecoverGroup() {
 	Clock::time_point draw{};
 	auto& links = s_Match->Links();
 	const auto heartbeats = links.Heartbeats();
+	s_Repair = {start, s_SimUpdate};
 	NetRecovery transfer(s_Epoch);
 	transfer.Begin(s_SimUpdate, 1 | s_Match->Guests(), s_Match->Divergent());
 	auto pump = [&]() {
@@ -4324,6 +4381,7 @@ bool NetLockstep::RecoverGroup() {
 		bool matched = false;
 		if (!s_ReloadIsForced && !transfer.Divergent()) {
 			// A returning guest still owns its state. Verify it before replacing anything.
+			s_Repair.type = "verify";
 			auto request = std::make_shared<std::string>("V");
 			AppendValue(*request, s_SimUpdate);
 			verified = VerificationHash();
@@ -4341,18 +4399,21 @@ bool NetLockstep::RecoverGroup() {
 			if (!transfer.Request(transfer.Divergent(), request) || !transfer.Collect(transfer.Divergent(), answers, pump)) {
 				return false;
 			}
-			const auto wanted = MergeWanted(answers);
-			tilesOnly = wanted && OnlyTiles(*wanted, tileCount);
+			bool removals;
+			const auto wanted = MergeWanted(answers, removals);
+			tilesOnly = wanted && OnlyTiles(*wanted, tileCount, removals);
 			reason = !wanted ? "digest-refused" : held && !tilesOnly ? "repeated-object-mismatch" : "copy-failed";
 			if (wanted && (!held || tilesOnly)) {
+				s_Repair.type = tilesOnly ? "tiles" : "patch";
 				const uint64_t seed = s_LocalRandom();
 				size_t encodedTiles = 0;
-				auto objects = std::make_shared<const std::string>(MakeCorrection(digest, tileCount, *wanted, seed, &encodedTiles));
+				auto objects = std::make_shared<const std::string>(MakeCorrection(digest, tileCount, *wanted, seed, &encodedTiles, removals));
 				if (!objects->empty()) {
 					verified = VerificationHash();
 					// Matching peers already have the copies. Repeat only the
 					// host's local recreation from their own objects and seed.
-					auto local = std::make_shared<std::string>("C");
+					// All guests must apply the same object cooldown, including those with nothing to remove.
+					auto local = std::make_shared<std::string>(removals ? "r" : "C");
 					AppendValue(*local, s_SimUpdate);
 					AppendValue(*local, seed);
 					*local += *wanted;
@@ -4373,6 +4434,7 @@ bool NetLockstep::RecoverGroup() {
 			}
 		}
 		if (!matched) {
+			s_Repair.type = "rebuild";
 			DumpActorsForCorrection();
 			// Save and load once on P1. Only a guest whose verification failed
 			// needs another copy. All successful guests remain at the barrier.
@@ -4381,6 +4443,7 @@ bool NetLockstep::RecoverGroup() {
 			const auto packed = SaveRebuild(*snapshot);
 			StopKeepAlive();
 			if (packed.empty() || !RebuildGame(packed)) {
+				FinishRepair(packed.empty() ? "save-failed" : "load-failed");
 				s_Match->AbortRecovery();
 				return false;
 			}
@@ -4395,6 +4458,7 @@ bool NetLockstep::RecoverGroup() {
 				VerifyReplies(barrier, transfer.Guests(), answers, verified);
 			}
 			if (std::popcount(barrier.Missing()) > 1) {
+				FinishRepair("guest-verification-failed");
 				s_Match->AbortRecovery();
 				return false;
 			}
@@ -4416,6 +4480,7 @@ bool NetLockstep::RecoverGroup() {
 			}
 		}
 		if (VerificationHash() != verified) {
+			FinishRepair("host-verification-failed");
 			s_Match->AbortRecovery();
 			return false;
 		}
@@ -4450,11 +4515,13 @@ bool NetLockstep::RecoverGroup() {
 			}
 			bool success = false;
 			verifyOnly = kind == 'V';
+			s_Repair.type = verifyOnly ? "verify" : kind == c_ReloadBlob ? "rebuild" : "patch";
 			if (!verifyOnly && !rebuilt && !digestReceived) {
 				DumpActorsForCorrection();
 			}
 			if (kind == c_ReloadBlob) {
 				if (s_Epoch >= c_MaxReloadCount || ++attempts > c_RebuildAttempts || !RebuildGame(payload)) {
+					FinishRepair("load-failed");
 					return false;
 				}
 				if (correctionReceived) {
@@ -4476,7 +4543,7 @@ bool NetLockstep::RecoverGroup() {
 				}
 			} else if (verifyOnly && !digestReceived && payload.empty()) {
 				success = !(s_Group.logEvents && std::getenv("CCCP_NET_TEST_FAIL_CORRECTION"));
-			} else if (kind == 'C' && !digestReceived && !rebuilt) {
+			} else if ((kind == 'C' || kind == 'r') && !digestReceived && !rebuilt) {
 				uint64_t seed;
 				if (!TakeValue(payload, seed) || payload.size() > c_MaxWantedSize || payload.find_first_not_of("0123456789abcdef") != std::string_view::npos) {
 					return false;
@@ -4484,9 +4551,9 @@ bool NetLockstep::RecoverGroup() {
 				std::string digest;
 				g_MovableMan.WriteSyncDigest(digest);
 				const auto tileCount = GetTileHashes().size();
-				tilesOnly = OnlyTiles(payload, tileCount);
+				tilesOnly = OnlyTiles(payload, tileCount, kind == 'r');
 				success = !MakeCorrection(digest, tileCount, payload, seed).empty();
-			} else if (!rebuilt && ((!digestReceived && kind == c_DigestBlob) || (digestReceived && kind == c_ObjectsBlob))) {
+			} else if (!rebuilt && ((!digestReceived && kind == c_DigestBlob) || (digestReceived && (kind == c_ObjectsBlob || kind == c_RemovalsBlob)))) {
 				s_ReceivedBlob = std::move(request);
 				++s_LastBlobID;
 				if (UseReceivedBlob(&tilesOnly)) {
@@ -4494,7 +4561,7 @@ bool NetLockstep::RecoverGroup() {
 				}
 				if (kind == c_DigestBlob) {
 					digestReceived = true;
-					if (!transfer.Reply(s_WantedBlobID == s_LastBlobID ? "W" + s_Wanted : "N")) {
+					if (!transfer.Reply(s_WantedBlobID == s_LastBlobID ? (s_WantedRemovals ? c_RemovalsBlob : 'W') + s_Wanted : "N")) {
 						return false;
 					}
 					continue;
@@ -4506,6 +4573,9 @@ bool NetLockstep::RecoverGroup() {
 				}
 			} else {
 				return false;
+			}
+			if (!rebuilt && tilesOnly) {
+				s_Repair.type = "tiles";
 			}
 			correctionReceived = !rebuilt;
 			verified = VerificationHash();
@@ -4522,8 +4592,8 @@ bool NetLockstep::RecoverGroup() {
 		}
 	}
 
-	LogRepair(start, verifyOnly ? "verify" : rebuilt ? "rebuild" : tilesOnly ? "tiles" : "patch",
-	          verifyOnly ? "reconnect" : rebuilt ? reason : "hash-mismatch", s_SimUpdate);
+	s_Repair.reason = verifyOnly ? "reconnect" : rebuilt ? reason : "hash-mismatch";
+	FinishRepair();
 	if (verifyOnly) {
 		s_Log << std::format("Lockstep reconnect verified at update {} hash {:016x}", s_SimUpdate, verified) << std::endl;
 		DeterminismCheck("Lockstep reconnect", verified);
@@ -4543,7 +4613,7 @@ bool NetLockstep::RecoverGroup() {
 		ForgetRevealedFog();
 	}
 	s_CorrectionIsWanted = s_ReloadIsForced = false;
-	ForgetStateHashes();
+	ForgetStateHashes(true);
 	DeterminismCheck("Lockstep correction", verified);
 	s_Log << std::format("Lockstep resumed: epoch {} update {} hash {:016x}", s_Epoch, s_SimUpdate, verified) << std::endl;
 	s_Log << std::format("Lockstep recovery heartbeats: {}", links.Heartbeats() - heartbeats) << std::endl;
@@ -4554,6 +4624,7 @@ bool NetLockstep::RecoverGroup() {
 
 bool NetLockstep::CorrectOtherMachine() {
 	auto correctionStart = Clock::now();
+	s_Repair = {correctionStart, s_SimUpdate, s_ReloadIsForced ? "rebuild" : "patch", "hash-mismatch"};
 	bool matching = false;
 
 	// The other machine can only be corrected once it gets to this update, which takes all of this machine's input before it, so that is seen to first.
@@ -4600,10 +4671,11 @@ bool NetLockstep::CorrectOtherMachine() {
 		if (!SendBlob(digestBlob) || !waitForAnswer()) {
 			return false;
 		}
-		tilesOnly = s_WantedBlobID == s_LastBlobID && OnlyTiles(s_Wanted, tileCount);
+		tilesOnly = s_WantedBlobID == s_LastBlobID && OnlyTiles(s_Wanted, tileCount, s_WantedRemovals);
 		reason = s_WantedBlobID != s_LastBlobID ? "digest-refused" : held && !tilesOnly ? "repeated-object-mismatch" : "copy-failed";
 		if (s_WantedBlobID == s_LastBlobID && (!held || tilesOnly)) {
 			size_t encodedTiles = 0;
+			s_Repair.type = tilesOnly ? "tiles" : "patch";
 			const auto correction = MakeCorrection(digest, tileCount, s_Wanted, s_LocalRandom(), &encodedTiles);
 			if (!correction.empty()) {
 				if (!SendBlob(correction)) {
@@ -4622,7 +4694,7 @@ bool NetLockstep::CorrectOtherMachine() {
 	}
 
 	if (matching) {
-		LogRepair(correctionStart, tilesOnly ? "tiles" : "patch", "hash-mismatch", s_SimUpdate);
+		FinishRepair();
 		if (!tilesOnly) {
 			s_LastObjectCorrectionUpdate = s_SimUpdate;
 		}
@@ -4641,15 +4713,18 @@ bool NetLockstep::CorrectOtherMachine() {
 
 	// The other machine doesn't have the same objects anymore, so both machines get their game rebuilt from this one's.
 	long long correctedUpdate = s_SimUpdate;
+	s_Repair.type = "rebuild";
+	s_Repair.reason = reason;
 	std::string reload;
 	const auto packed = SaveRebuild(reload);
 	if (packed.empty() || !SendBlob(reload)) {
+		FinishRepair(packed.empty() ? "save-failed" : "transfer-failed");
 		return false;
 	}
 	if (!RebuildGame(packed)) {
+		FinishRepair("load-failed");
 		return false;
 	}
-	LogRepair(correctionStart, "rebuild", reason, correctedUpdate);
 	s_Log << std::format("Lockstep: rebuilt both games from this one at update {}, in {:.0f} ms.", correctedUpdate, std::chrono::duration<double, std::milli>(Clock::now() - correctionStart).count()) << std::endl;
 	return true;
 }
@@ -4663,22 +4738,23 @@ bool NetLockstep::UseReceivedBlob(bool* tilesOnly) {
 		return false;
 	}
 
+	s_Repair.update = simUpdate;
 	if (kind == c_ReloadBlob) {
+		s_Repair.type = "rebuild";
 		DumpActorsForCorrection();
 		std::string packed(blob);
 		s_ReceivedBlob.clear();
 		if (!RebuildGame(packed)) {
+			FinishRepair("load-failed");
 			s_Desynced = true;
 			EndGame("The two games stopped matching.", "desync");
 		} else {
-			LogRepair(s_PairRepairStart, "rebuild", "host-request", simUpdate);
-			s_PairRepairStart = {};
 			s_Log << "Lockstep: rebuilt this game from the host's." << std::endl;
 		}
 		return true;
 	}
 
-	if (kind == c_DigestBlob || kind == c_ObjectsBlob) {
+	if (kind == c_DigestBlob || kind == c_ObjectsBlob || kind == c_RemovalsBlob) {
 		Fuzzing::SaveSeed(kind == c_DigestBlob ? "digest" : "objects", blob);
 	}
 	if (kind == c_DigestBlob) {
@@ -4690,7 +4766,7 @@ bool NetLockstep::UseReceivedBlob(bool* tilesOnly) {
 		std::vector<bool> wanted;
 		std::vector<bool> wantedObjects;
 		if (readable) {
-			bool matchable = g_MovableMan.FindSyncDifferences(s_SyncDigest, wantedObjects);
+			bool matchable = g_MovableMan.FindSyncDifferences(s_SyncDigest, wantedObjects, s_WantedRemovals);
 			// Too far apart to match, the Actors that only this machine has are what is known to differ.
 			DumpSyncTexts(matchable ? MovableMan::GetWantedUniqueIDs(s_SyncDigest, wantedObjects) : g_MovableMan.GetActorsNotIn(s_SyncDigest));
 			readable = matchable;
@@ -4751,7 +4827,7 @@ bool NetLockstep::UseReceivedBlob(bool* tilesOnly) {
 	uint32_t uniqueIDCounterCount = 0;
 	std::vector<int64_t> uniqueIDCounters;
 	uint64_t hostStateHash = 0;
-	bool readable = kind == c_ObjectsBlob && TakeValue(blob, seed) && TakeValue(blob, uniqueIDCounterCount) && uniqueIDCounterCount <= 1024;
+	bool readable = (kind == c_ObjectsBlob || kind == c_RemovalsBlob) && TakeValue(blob, seed) && TakeValue(blob, uniqueIDCounterCount) && uniqueIDCounterCount <= 1024;
 	for (uint32_t i = 0; readable && i < uniqueIDCounterCount; ++i) {
 		readable = TakeValue(blob, uniqueIDCounters.emplace_back());
 	}
@@ -4766,6 +4842,7 @@ bool NetLockstep::UseReceivedBlob(bool* tilesOnly) {
 			s_ReceivedBlob.clear();
 			s_Log << std::format("Lockstep: recreating objects from the host's at update {}: {}.", s_SimUpdate, changedObjects) << std::endl;
 			s_Desynced = true;
+			FinishRepair("invalid-object");
 			EndGame("The host sent an object that couldn't be read.", "desync");
 			return true;
 		}
@@ -4777,19 +4854,20 @@ bool NetLockstep::UseReceivedBlob(bool* tilesOnly) {
 	s_ReceivedBlob.clear();
 	s_VerdictBlobID = s_LastBlobID;
 	s_Verdict = matching;
-	const bool tileRepair = tileCount && !recreatedCount && !removedCount;
+	const bool tileRepair = tileCount && !recreatedCount && !removedCount && kind != c_RemovalsBlob;
 	if (tilesOnly) {
 		*tilesOnly = tileRepair;
 	}
 	s_Log << std::format("Lockstep live P{} tiles {} {}", s_LocalPlayer + 1, tileCount, !matching ? "failed" : s_Match ? "received" : "verified") << std::endl;
 	if (matching) {
 		if (!s_Match) {
-			LogRepair(s_PairRepairStart, tileRepair ? "tiles" : "patch", "hash-mismatch", simUpdate);
-			s_PairRepairStart = {};
+			s_Repair.type = tileRepair ? "tiles" : "patch";
+			s_Repair.reason = "hash-mismatch";
+			FinishRepair();
 			++s_PatchCount;
 			++s_Report.Repairs;
 			s_CorrectionIsWanted = false;
-			ForgetStateHashes();
+			ForgetStateHashes(true);
 			ForgetRevealedFog();
 			DeterminismCheck("Lockstep correction", s_LastBlobID);
 		}
@@ -4849,7 +4927,6 @@ bool NetLockstep::RebuildGame(std::string_view packed) {
 		s_RebuildVerification = std::format("{} rebuild {:016x}\n", epoch, VerificationHash());
 	}
 	DeterminismCheck("Lockstep correction", epoch);
-	s_Report.Repairs += loaded ? 1 : 0;
 	return loaded;
 }
 
@@ -4973,8 +5050,8 @@ void NetLockstep::HandleBlobPart(const std::string& text) {
 		return;
 	}
 	if (blobID != s_IncomingBlobID || s_Blob.size() != blobSize) {
-		if (!s_AligningPair && s_PairRepairStart == Clock::time_point{}) {
-			s_PairRepairStart = Clock::now();
+		if (!s_AligningPair && s_Repair.start == Clock::time_point{}) {
+			s_Repair = {Clock::now(), s_SimUpdate};
 		}
 		s_IncomingBlobID = blobID;
 		s_Blob.assign(blobSize, '\0');
