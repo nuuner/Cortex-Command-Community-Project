@@ -4504,6 +4504,10 @@ bool NetLockstep::UseReceivedBlob() {
 			wanted.insert(wanted.end(), wantedObjects.begin(), wantedObjects.end());
 		}
 		s_ReceivedBlob.clear();
+		// The host treats omitted trailing entries as unchanged.
+		while (!wanted.empty() && !wanted.back()) {
+			wanted.pop_back();
+		}
 		if (readable && wanted.size() <= c_MaxWantedSize * 4) {
 			s_Wanted.clear();
 			for (size_t i = 0; i < wanted.size(); i += 4) {
