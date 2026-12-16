@@ -68,7 +68,8 @@ std::string RebuildPacket::Pack(std::string_view gameText, const std::vector<Lay
 	}
 	uLongf packedSize = compressBound(static_cast<uLong>(raw.size()));
 	std::string packed(packedSize, '\0');
-	if (compress2(reinterpret_cast<Bytef*>(packed.data()), &packedSize, reinterpret_cast<const Bytef*>(raw.data()), static_cast<uLong>(raw.size()), Z_BEST_SPEED) != Z_OK) {
+	// Level 3 is zlib's highest fast-mode setting. Snapshots block play until delivery.
+	if (compress2(reinterpret_cast<Bytef*>(packed.data()), &packedSize, reinterpret_cast<const Bytef*>(raw.data()), static_cast<uLong>(raw.size()), 3) != Z_OK) {
 		return "";
 	}
 	packed.resize(packedSize);

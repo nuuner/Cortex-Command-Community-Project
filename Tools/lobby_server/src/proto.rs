@@ -356,7 +356,7 @@ fn desync(pairs: &[&str]) -> Option<Request> {
             "v" => v == "1",
             "match" => hex16(v).is_some(),
             "player" => matches!(v, "1" | "2" | "3" | "4"),
-            "n" => matches!(small(v), Some(1..=3)),
+            "n" => matches!(small(v), Some(1..=8)),
             "part" | "parts" => small(v).is_some(),
             _ => base64_ok(v),
         };
@@ -1085,7 +1085,7 @@ mod tests {
             _ => panic!(),
         }
         let max = "A".repeat(1100);
-        assert!(parse(&desync_with(&[("data", &max)])).is_some());
+        assert!(parse(&desync_with(&[("data", &max), ("n", "8")])).is_some());
     }
     #[test]
     fn only_current_protocol_accepts_reports_from_seats_one_to_four() {
@@ -1124,7 +1124,7 @@ mod tests {
             desync_with(&[("part", "3"), ("parts", "2")]),
             desync_with(&[("part", "0")]),
             desync_with(&[("parts", "257")]),
-            desync_with(&[("n", "4")]),
+            desync_with(&[("n", "9")]),
             desync_with(&[("n", "0")]),
             desync_with(&[("v", "2")]),
             desync_with(&[("match", "0123456789ABCDEF")]),

@@ -13,6 +13,7 @@
 #include "PathFinder.h"
 #include "TerrainSync.h"
 #include "MovableObject.h"
+#include "MOPixel.h"
 #include "TerrainObject.h"
 #include "Deployment.h"
 #include "Loadout.h"
@@ -1231,6 +1232,10 @@ void Scene::SaveSceneObject(Writer& writer, const SceneObject* sceneObjectToSave
 		writer.NewPropertyWithValue("LifeTime", movableObjectToSave->GetLifetime());
 		writer.NewPropertyWithValue("Age", movableObjectToSave->GetAge());
 		writer.NewPropertyWithValue("PinStrength", movableObjectToSave->GetPinStrength());
+		if (const auto* pixel = dynamic_cast<const MOPixel*>(movableObjectToSave)) {
+			// The exact palette index becomes terrain when this particle settles.
+			writer.NewPropertyWithValue("ColorIndex", pixel->GetColorIndex());
+		}
 	}
 
 	if (const MOSprite* moSpriteToSave = dynamic_cast<const MOSprite*>(sceneObjectToSave)) {

@@ -16,6 +16,7 @@
 #include "UInputMan.h"
 #include "LuaMan.h"
 #include "MovableObject.h"
+#include "MOPixel.h"
 #include "PresetMan.h"
 #include "Reader.h"
 #include "Scene.h"
@@ -64,6 +65,9 @@ std::string SecurityCheck::CopyText(const std::string& type, const std::string& 
 			return "";
 		}
 		std::unique_ptr<SceneObject> copy(dynamic_cast<SceneObject*>(preset->Clone()));
+		if (auto* pixel = dynamic_cast<MOPixel*>(copy.get())) {
+			pixel->SetColorIndex(231);
+		}
 		auto stream = std::make_unique<std::ostringstream>();
 		std::ostringstream* text = stream.get();
 		Writer writer(std::move(stream));
@@ -118,6 +122,10 @@ bool SecurityCheck::CheckStrictReading() {
 	const std::string human = CopyText("AHuman");
 	expect("copy texts to change", !pixel.empty() && !rotating.empty() && !human.empty());
 
+	auto colored = ReadCopy(pixel, true);
+	const auto* restored = dynamic_cast<const MOPixel*>(colored.entity.get());
+	expect("runtime pixel color", pixel.find("ColorIndex = ") != std::string::npos && !colored.failed && restored && restored->GetColorIndex() == 231);
+	expect("invalid pixel color", failsWith(pixel + "\n\tColorIndex = 256", "out of bounds"));
 	expect("include", failsWith(pixel + "\n\tIncludeFile = Base.rte/Index.ini", "IncludeFile"));
 	const std::string outsidePath = "Base.rte/../../attack-test/attack.lua";
 	ReadCopyResult outside = ReadCopy(pixel + "\n\tScriptPath = " + outsidePath, true);
@@ -1489,6 +1497,7 @@ static bool CheckRecovery() {
 			allPassed = false;
 		}
 	};
+	expect("correction packets", NetLockstep::CheckCorrectionPackets());
 	NetRecovery recovery(2);
 	recovery.Begin(401, 15, 12);
 	recovery.Verdict(1, 2, true);
@@ -2795,7 +2804,7 @@ bool SecurityCheck::CheckLobbyServerMessages() {
 	using Kind = Reply::Kind;
 	const std::string token = "0123456789abcdef";
 	const std::string key = "fedcba9876543210";
-	expect("online admission: simulation 26", NetLobby::c_SimVersion == 26);
+	expect("online admission: simulation 27", NetLobby::c_SimVersion == 27);
 	expect("online admission: rejects old service", Parse("CCO2 mismatch\nK7M2QX").What == Kind::None);
 	const std::string pair = "CCO3 pair\nf123456789abcdef\n42\n00000000000000ab\n3\n" + token + "\n" + key + "\n8.8.4.4:5000\n192.168.1.5:5000";
 	const Reply offer = Parse(pair);

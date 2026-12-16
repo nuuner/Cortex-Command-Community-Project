@@ -74,7 +74,12 @@ def read_game(lines):
         elif (match := re.match(r"Lockstep input: (player \d+) on device \d+, (.*)", line)) and update is not None:
             samples.setdefault((epoch, update), {})[match.group(1)] = re.sub(r"(, drawn aim ahead.*|\.)$", "", match.group(2))
         elif match := DESYNC.match(line):
-            desyncs.append({"update": int(match.group(1)), "parts": read_parts(match.group(2)), "checkpoints": [], "dump": None})
+            desyncs.append({"update": int(match.group(1)), "parts": read_parts(match.group(2)), "checkpoints": [], "movement": None, "settles": [], "dump": None})
+        elif desyncs and (match := re.fullmatch(r"Lockstep movement at update (\d+):(.*)", line)):
+            if int(match[1]) + 1 == desyncs[-1]["update"]:
+                desyncs[-1]["movement"] = match[2].split()
+        elif desyncs and line.startswith("Lockstep settle "):
+            desyncs[-1]["settles"].append(line.removeprefix("Lockstep settle "))
         elif (match := CHECKPOINT.fullmatch(line)) and desyncs:
             desyncs[-1]["checkpoints"].append(((int(match.group(1)), match.group(2)), match.group(3)))
         elif match := re.match(r"Lockstep dump at update (\d+):", line):
@@ -108,7 +113,7 @@ def compare_checkpoints(host, joiner):
     differing = [key for key, value in common if joiner_hashes[key] != value]
     if not differing:
         update = common[0][0][0]
-        return [f"Every checkpoint of update {update} matched: it changed after them, before the hash at update {update + 1}."]
+        return [f"Every checkpoint of update {update} matched. Terrain slices may reflect earlier changes."]
     # A label is a step and the part of the state checked at it, as "MOs travelled - Actors".
     step_and_part = lambda label: (label.partition(" - ")[0], label.partition(" - ")[2] or label)
     update, step = differing[0][0], step_and_part(differing[0][1])[0]
@@ -208,6 +213,15 @@ def compare_game(number, count, host_lines, joiner_lines):
         update = host["update"] if host["update"] == joiner["update"] else f"{host['update']} on the host and {joiner['update']} on the joiner"
         report.append(f"  DESYNC by update {update}: {', '.join(states)}.")
         report += ["  " + line for line in compare_checkpoints(host["checkpoints"], joiner["checkpoints"])]
+        if host["update"] == joiner["update"] and host["movement"] is not None and joiner["movement"] is not None:
+            for field, label in (("movement", "Movement RNG (object=draws)"), ("settles", "Foreground settlement")):
+                left, right = host[field], joiner[field]
+                for i in range(max(len(left), len(right))):
+                    a = left[i] if i < len(left) else "none"
+                    b = right[i] if i < len(right) else "none"
+                    if a != b:
+                        report.append(f"  {label} differs at entry {i + 1}, host {a}, joiner {b}.")
+                        break
         report += ["  " + line for line in compare_actors(host["dump"], joiner["dump"])]
     mismatches = set()
     for machine, lines in (("Host", host_lines), ("Guest", joiner_lines)):
@@ -226,7 +240,7 @@ def host_diagnostics(lines, guest):
     for line in lines:
         if tag := re.match(r"Lockstep mismatch: P([2-4]) ", line):
             include = int(tag[1]) == guest
-        elif not line.startswith(("Lockstep: DESYNC!", "Lockstep checkpoint ", "Lockstep dump ", "Lockstep actor:")):
+        elif not line.startswith(("Lockstep: DESYNC!", "Lockstep checkpoint ", "Lockstep movement ", "Lockstep settle ", "Lockstep dump ", "Lockstep actor:")):
             include = True
         if transfer := re.fullmatch(r"Lockstep live P1 tiles \d+ sent to P([2-4])", line):
             if int(transfer[1]) != guest:
@@ -284,6 +298,9 @@ def self_check():
 
     host_args = (1, "aaaaaaaaaaaaaaaa", "1000 [447a0000]", ("1111111111111111", "2222222222222222"), [(12, "AHuman 'Soldier Light'", "99 [42c60000]"), (40, "ACrab 'Turret'", "50 [42480000]")])
     joiner_args = (2, "bbbbbbbbbbbbbbbb", "900 [44610000]", ("2222222222222222", "1111111111111111"), [(12, "AHuman 'Soldier Light'", "100 [42c80000]")])
+    movement = ["10:00:03 Lockstep movement at update 299: 11=4 42=3", "10:00:03 Lockstep settle at update 298: object 42 (0,3) 1->17"]
+    differences = "\n".join(compare(log(*host_args, movement), log(*joiner_args, [movement[0].replace("42=3", "42=1")])))
+    assert "host 42=3, joiner 42=1" in differences and "object 42 (0,3)" in differences
     host_steps = checkpoints(299, (8, 9, 1, 2, 3, 4, 6))
     host, joiner = log(*host_args, host_steps), log(*joiner_args, checkpoints(299, (8, 9, 1, 2, 3, 5, 7)))
     report = "\n".join(compare(host, joiner))
@@ -304,7 +321,7 @@ def self_check():
     assert last_game.startswith("Game 2 of 2"), "--last should compare only the last game"
     assert "First difference" not in last_game and "Checkpoints" not in last_game, f"a log without checkpoints should report none:\n{last_game}"
     other_joiners = [
-        (checkpoints(299, (8, 9, 1, 2, 3, 4, 6)), "Every checkpoint of update 299 matched: it changed after them, before the hash at update 300."),
+        (checkpoints(299, (8, 9, 1, 2, 3, 4, 6)), "Every checkpoint of update 299 matched. Terrain slices may reflect earlier changes."),
         (["10:00:03 Lockstep: the checkpoints of update 299 are no longer kept."], "Checkpoints: only the host logged them."),
         (checkpoints(300, (8, 9, 1, 2, 3, 4, 6)), "Checkpoints: the two logged different updates."),
     ]

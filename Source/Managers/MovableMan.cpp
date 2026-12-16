@@ -712,7 +712,9 @@ namespace {
 		hasher.Add(movableObject->GetRotAngle());
 		hasher.Add(movableObject->GetAngularVel());
 		hasher.Add(movableObject->IsHFlipped());
-		if (const Actor* actor = dynamic_cast<const Actor*>(movableObject)) {
+		if (typeid(*movableObject) == typeid(MOPixel)) {
+			hasher.Add(static_cast<const MOPixel*>(movableObject)->GetColorIndex());
+		} else if (const Actor* actor = dynamic_cast<const Actor*>(movableObject)) {
 			hasher.Add(actor->GetTeam());
 			hasher.Add(actor->GetStatus());
 			hasher.Add(actor->GetHealth());
@@ -1075,6 +1077,8 @@ bool MovableMan::ApplySyncObjects(std::string_view digest, std::string_view obje
 			}
 			// These are small enough to make anew, and the one that this machine had gets removed with the rest that are left over.
 			MOPixel* pixel = new MOPixel(Color(loose.color), loose.mass, Vector(loose.posX, loose.posY), Vector(loose.velX, loose.velY), new Atom(Vector(), loose.material, nullptr, Color(loose.trailColor), loose.trailLength), loose.lifetime);
+			// A Color copy can remap an index through RGB, including the transparent one.
+			pixel->SetColorIndex(loose.color);
 			pixel->SetSharpness(loose.sharpness);
 			pixel->SetTeam(loose.team);
 			pixel->SetToHitMOs(loose.hitsMOs != 0);
@@ -2277,20 +2281,27 @@ void MovableMan::SortAddedMOs() {
 void MovableMan::Travel() {
 	ZoneScoped;
 
+	const bool trace = DeterminismChecker::KeepingHistory();
+	auto travel = [trace](auto* object) {
+		const auto before = trace ? g_RandomGenerator.DrawCount() : 0;
+		if (!object->IsUpdated()) {
+			object->ApplyForces();
+			object->PreTravel();
+			object->Travel();
+			object->PostTravel();
+		}
+		object->NewFrame();
+		if (trace && g_RandomGenerator.DrawCount() != before) {
+			DeterminismChecker::RecordTravel(object->GetUniqueID(), g_RandomGenerator.DrawCount() - before);
+		}
+	};
+
 	// Travel Actors
 	{
 		ZoneScopedN("Actors Travel");
 
 		g_PerformanceMan.StartPerformanceMeasurement(PerformanceMan::ActorsTravel);
-		for (auto aIt = m_Actors.begin(); aIt != m_Actors.end(); ++aIt) {
-			if (!((*aIt)->IsUpdated())) {
-				(*aIt)->ApplyForces();
-				(*aIt)->PreTravel();
-				(*aIt)->Travel();
-				(*aIt)->PostTravel();
-			}
-			(*aIt)->NewFrame();
-		}
+		std::for_each(m_Actors.begin(), m_Actors.end(), travel);
 		g_PerformanceMan.StopPerformanceMeasurement(PerformanceMan::ActorsTravel);
 	}
 
@@ -2298,15 +2309,7 @@ void MovableMan::Travel() {
 	{
 		ZoneScopedN("Items Travel");
 
-		for (auto iIt = m_Items.begin(); iIt != m_Items.end(); ++iIt) {
-			if (!((*iIt)->IsUpdated())) {
-				(*iIt)->ApplyForces();
-				(*iIt)->PreTravel();
-				(*iIt)->Travel();
-				(*iIt)->PostTravel();
-			}
-			(*iIt)->NewFrame();
-		}
+		std::for_each(m_Items.begin(), m_Items.end(), travel);
 	}
 
 	// Travel particles
@@ -2314,15 +2317,7 @@ void MovableMan::Travel() {
 		ZoneScopedN("Particles Travel");
 
 		g_PerformanceMan.StartPerformanceMeasurement(PerformanceMan::ParticlesTravel);
-		for (auto parIt = m_Particles.begin(); parIt != m_Particles.end(); ++parIt) {
-			if (!((*parIt)->IsUpdated())) {
-				(*parIt)->ApplyForces();
-				(*parIt)->PreTravel();
-				(*parIt)->Travel();
-				(*parIt)->PostTravel();
-			}
-			(*parIt)->NewFrame();
-		}
+		std::for_each(m_Particles.begin(), m_Particles.end(), travel);
 		g_PerformanceMan.StopPerformanceMeasurement(PerformanceMan::ParticlesTravel);
 	}
 }

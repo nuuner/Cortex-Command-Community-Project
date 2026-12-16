@@ -1,14 +1,13 @@
 A test build of LAN and online multiplayer for the Cortex Command Community Project. Expect bugs.
 
-## What's new in Multiplayer Alpha 28
+## What's new in Multiplayer Alpha 29
 
-**Everyone in the lobby needs multiplayer version 26.** Update together before hosting or joining. Alpha 27 and earlier builds cannot join Alpha 28 games.
+**Everyone in the lobby needs multiplayer version 27.** Update together before hosting or joining. Alpha 28 and earlier builds cannot join Alpha 29 games.
 
-- **Reconnect automatically.** If your connection drops mid-match, keep the game open. After three seconds of silence, the host holds your slot for 30 seconds. The group pauses while you reconnect.
-- **Keep playing with the same team.** The game checks the players, units, funds, fog and terrain before resuming. If the check fails, the host sends a snapshot. The waiting screen shows transfer progress. Each failed snapshot gets one retry.
-- **Continue without a missing guest.** The host can press **F2**, **F3** or **F4** for the guest shown on the countdown, then **Enter** to confirm or **Esc** to keep waiting.
-
-[Compare Alpha 27 and Alpha 28](https://github.com/nuuner/Cortex-Command-Community-Project/compare/multiplayer-alpha-27...multiplayer-alpha-28)
+- **Terrain synchronization.** The game checks particle colors before they settle and keeps those colors when restoring a match.
+- **Smaller repairs.** The host compresses corrections and can send changed tiles even shortly after another repair. The game checks the result before resuming.
+- **Clickable controls.** Click an action while paused or waiting for a player. The keyboard shortcuts still work.
+- **Desync reports.** With reporting enabled, up to eight incidents per match include detailed evidence. Logs record movement-related random draws, recent particle settlements and recovery times.
 
 ### Known limits
 
@@ -56,7 +55,7 @@ For mod authors, the same rules apply to all menu-visible activity presets and c
 
 ## During a game
 
-Press **Enter** for chat. Anyone can pause with **Esc**. The host or the player who paused can resume with Esc. While paused, use these keys and confirm with Enter or cancel with Esc.
+Press **Enter** for chat. Anyone can pause with **Esc**. The host or the player who paused can resume with Esc. While paused or waiting, click a button or use its shortcut. Confirm with Enter or cancel with Esc.
 
 | Who | Key | Action |
 | --- | --- | --- |
@@ -88,6 +87,7 @@ When a guest leaves, gets kicked or times out, the other players keep their slot
 
 ## Earlier alphas
 
+- Alpha 28 added automatic reconnects, recovery progress and the option to continue without a missing guest.
 - Alpha 27 identified the first differing mod file or game version and added Cyrillic lobby chat.
 - Alpha 26 added player names above controlled actors, local fullscreen switching and a notice when the multiplayer console is unavailable.
 - Alpha 25 updated the game browser and team setup, added lobby chat and custom map checks, and improved terrain synchronization and recovery.

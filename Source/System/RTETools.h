@@ -19,7 +19,17 @@ namespace RTE {
 	class RandomGenerator {
 		std::mt19937 m_RNG; //!< The random number generator used for all random functions.
 
+		uint64_t m_DrawCount = 0;
+
+		uint32_t Next() {
+			++m_DrawCount;
+			return static_cast<uint32_t>(m_RNG());
+		}
+
 	public:
+		/// Raw generator calls, including both halves of a double. Reseeding isn't a draw.
+		uint64_t DrawCount() const { return m_DrawCount; }
+
 		/// Seed the random number generator.
 		void Seed(uint64_t seed) { m_RNG.seed(seed); };
 
@@ -48,10 +58,10 @@ namespace RTE {
 		typename std::enable_if<std::is_floating_point<floatType>::value, floatType>::type RandomNum() {
 			if constexpr (sizeof(floatType) <= sizeof(float)) {
 				// As many bits as a float holds exactly.
-				return floatType(m_RNG() >> 8) / floatType(0xFFFFFF);
+				return floatType(Next() >> 8) / floatType(0xFFFFFF);
 			} else {
-				uint64_t upper = m_RNG() >> 5;
-				uint64_t lower = m_RNG() >> 6;
+				uint64_t upper = Next() >> 5;
+				uint64_t lower = Next() >> 6;
 				return floatType(static_cast<double>((upper << 26) | lower) / static_cast<double>((uint64_t(1) << 53) - 1));
 			}
 		}
@@ -86,7 +96,7 @@ namespace RTE {
 			}
 			// shortcut: very slightly favours some numbers, and only spreads over ranges of up to 2^32 numbers. Reject and redraw if either ever matters.
 			uint64_t rangeSize = static_cast<uint64_t>(max) - static_cast<uint64_t>(min) + 1;
-			return static_cast<intType>(static_cast<uint64_t>(min) + ((static_cast<uint64_t>(m_RNG()) * rangeSize) >> 32));
+			return static_cast<intType>(static_cast<uint64_t>(min) + ((static_cast<uint64_t>(Next()) * rangeSize) >> 32));
 		}
 	};
 

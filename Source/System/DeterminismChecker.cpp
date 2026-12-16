@@ -66,9 +66,43 @@ void DeterminismChecker::StartHistoryUpdate(long long simUpdate) {
 	if (!s_KeepingHistory) {
 		return;
 	}
-	s_History.push_back({simUpdate, {}});
-	if (s_History.size() > c_HistoryUpdates) {
+	if (s_History.size() == c_HistoryUpdates) {
+		// Reuse vector storage across updates, including during heavy particle churn.
+		auto old = std::move(s_History.front());
 		s_History.pop_front();
+		old.Checkpoints.clear();
+		old.Travel.clear();
+		old.Settles.clear();
+		old.TravelOverflow = old.SettleOverflow = false;
+		s_History.push_back(std::move(old));
+	} else {
+		s_History.emplace_back();
+	}
+	s_History.back().SimUpdate = simUpdate;
+}
+
+void DeterminismChecker::RecordTravel(int64_t id, uint64_t draws) {
+	if (!s_History.empty() && draws) {
+		auto& update = s_History.back();
+		if (update.Travel.size() < 512) {
+			update.Travel.emplace_back(id, draws);
+		} else {
+			update.TravelOverflow = true;
+		}
+	}
+}
+
+void DeterminismChecker::RecordSettle(int64_t id, int x, int y, int before, int after, int width, int height) {
+	if (!s_History.empty() && before != after && after >= 0) {
+		auto& update = s_History.back();
+		if (update.Settles.size() < 256) {
+			// Invert TerrainSync::Measure's rounded-down slice boundaries.
+			const int64_t pos = int64_t(y) * width + x;
+			const int slice = int(((pos + 1) * 60 - 1) / (int64_t(width) * height));
+			update.Settles.push_back({id, x, y, before, after, slice});
+		} else {
+			update.SettleOverflow = true;
+		}
 	}
 }
 
@@ -79,6 +113,25 @@ bool DeterminismChecker::WriteHistory(std::ostream& output, long long simUpdate,
 	}
 	for (const auto& [label, hash]: update->Checkpoints) {
 		output << std::format("{}{} {:016x}\n", linePrefix, label, hash);
+	}
+	output << "Lockstep movement at update " << simUpdate << ":";
+	for (const auto& [id, draws]: update->Travel) {
+		output << " " << id << "=" << draws;
+	}
+	output << (update->TravelOverflow ? " truncated\n" : "\n");
+	const int slice = (simUpdate + 1) % 60;
+	int remaining = 256;
+	bool truncated = false;
+	for (auto it = update; it != s_History.rend() && it->SimUpdate > simUpdate - 60; ++it) {
+		truncated |= it->SettleOverflow;
+		for (const auto& change: it->Settles) {
+			if (change.slice == slice && remaining-- > 0) {
+				output << std::format("Lockstep settle at update {}: object {} ({},{}) {}->{}\n", it->SimUpdate, change.id, change.x, change.y, change.before, change.after);
+			}
+		}
+	}
+	if (remaining < 0 || truncated) {
+		output << "Lockstep settle history truncated\n";
 	}
 	return true;
 }
@@ -228,13 +281,27 @@ bool DeterminismChecker::CheckHistory() {
 		return WriteHistory(output, simUpdate, linePrefix) ? std::optional(output.str()) : std::nullopt;
 	};
 
+	RandomGenerator generator;
+	generator.Seed(13);
+	const auto next = generator.PeekNext();
+	expect("peek", generator.DrawCount() == 0 && generator.PeekNext() == next, "no draws");
+	generator.RandomNum<double>();
+	generator.RandomNum<float>();
+	generator.RandomNum<int>(1, 100);
+	expect("raw draw count", generator.DrawCount() == 4, "two draws for a double, one each for a float and an integer");
+
 	KeepHistory(true);
 	StartHistoryUpdate(1);
 	Checkpoint("a", 1);
 	Checkpoint("b", 2);
 	StartHistoryUpdate(2);
 	Checkpoint("c", 3);
-	expect("keeps an update", written(1, "x ") == std::format("x a {:016x}\nx b {:016x}\n", hashOf(1), hashOf(2)), "update 1's two checkpoints, in order");
+	RecordTravel(42, 3);
+	RecordSettle(42, 0, 3, 1, 17, 1, 60);
+	RecordSettle(43, 0, 4, 1, 17, 1, 60);
+	const auto detail = written(2, "");
+	expect("movement and foreground", detail && detail->ends_with("Lockstep movement at update 2: 42=3\nLockstep settle at update 2: object 42 (0,3) 1->17\n"), "draws and only the selected slice");
+	expect("keeps an update", written(1, "x ") == std::format("x a {:016x}\nx b {:016x}\nLockstep movement at update 1:\n", hashOf(1), hashOf(2)), "update 1's two checkpoints, in order");
 	expect("unknown update", !written(3, ""), "nothing for an update that never started");
 
 	for (long long simUpdate = 3; simUpdate <= 181; ++simUpdate) {

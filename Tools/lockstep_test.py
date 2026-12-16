@@ -14,6 +14,7 @@ Run this from the game's working directory. For example:
     python Tools/lockstep_test.py --players 4 --activity GAScripted "Skirmish Defense" "Ketanot Hills" --drop 2 300 --updates 900
     python Tools/lockstep_test.py --players 4 --teams 1 1 2 2 --activity GAScripted "Brain vs Brain" "Fredeleig Bunkers" --drop 2 300 --updates 900
     python Tools/lockstep_test.py --players 2 --force-desync 301 --desync-slots 2
+    python Tools/lockstep_test.py --players 2 --force-desync 105 --terrain-case live:foreground:2 --bandwidth 256 --updates 355
     python Tools/lockstep_test.py --players 4 --activity GAScripted "Skirmish Defense" "Ketanot Hills" --force-desync 301 --desync-slots 2 4 --loss 3
     python Tools/lockstep_test.py --players 4 --teams 1 2 3 4 --activity GAScripted "Skirmish Defense" "Ketanot Hills" --force-gold-desync 301 --desync-slots 3 --updates 900
     python Tools/lockstep_test.py --players 3 --activity GAScripted "Skirmish Defense" "Ketanot Hills" --fog --force-fog-desync 301 --desync-slots 3
@@ -217,14 +218,29 @@ def check_recovery(options, logs, records, stopped):
     assert stopped == expected, f"Departures {stopped} instead of {expected}"
     resumed = re.compile(r"Lockstep resumed: epoch (\d+) update (\d+) hash ([0-9a-f]{16})")
     result = resumed.findall(logs[0])
-    assert len(result) == 1, f"Expected one successful group recovery, got {result}"
-    epoch, boundary, digest = result[0]
+    repeated = bool(options.live_terrain and options.force_desync)
+    assert len(result) == 1 + repeated, f"Unexpected group recoveries {result}"
+    epoch, boundary, digest = result[-1]
     rebuild = bool(options.force_resync or options.force_gold_desync or options.fail_correction)
     assert int(epoch) == int(rebuild), f"Unexpected epoch {epoch}"
+    repairs = re.findall(r"Lockstep repair: update (\d+) type (\w+) reason ([\w-]+) duration (\d+) ms", logs[0])
+    assert [r[0] for r in repairs] == [r[1] for r in result], repairs
+    _, kind, reason, _ = repairs[-1]
+    assert (kind == "rebuild") == rebuild, repairs
+    if repeated:
+        # The second repair must complete inside the 90-update object cooldown.
+        first = int(result[0][1])
+        assert result[0][0] == "0" and repairs[0][1] == "patch" and first < 120 and int(boundary) - first < 90, repairs
+        between = [[row for row in trace if first < int(row.split()[0]) < 120] for trace in records]
+        assert between[0] and all(segment == between[0] for segment in between)
+    if options.live_terrain and not rebuild:
+        assert (kind, reason) == ("tiles", "hash-mismatch"), repairs
+    if options.force_resync:
+        assert reason == "forced", repairs
     if not options.force_resync and options.mesh_case != "reconnect":
         divergent = {int(p) for p in re.findall(r"Lockstep mismatch: P(\d)", logs[0])}
         assert divergent == set(options.desync_slots), f"Unexpected divergent guests {divergent}"
-    fault = 120 if options.live_terrain or options.mesh_case == "reconnect" else options.force_desync or options.force_fog_desync or options.force_gold_desync or options.force_resync
+    fault = options.force_desync or options.force_fog_desync or options.force_gold_desync or options.force_resync or 120
     assert int(boundary) >= fault
 
     def before(trace):
@@ -239,12 +255,13 @@ def check_recovery(options, logs, records, stopped):
         assert before(trace) == prefix, f"P{slot} diverged before fault"
         assert resumed.findall(log) == result, f"P{slot} resumed differently"
         if options.live_terrain:
+            terrain_log = log.split("Lockstep resumed:", 1)[-1] if repeated else log
             if slot > 1:
                 assert "Lockstep live P1 tiles " not in log, f"P{slot} claimed a host transfer"
                 if slot not in options.desync_slots:
                     assert f"Lockstep live P{slot} tiles " not in log, f"P{slot} received unnecessary tiles"
             else:
-                sent = re.findall(r"Lockstep live P1 tiles [1-9]\d* sent to P(\d)", log)
+                sent = re.findall(r"Lockstep live P1 tiles [1-9]\d* sent to P(\d)", terrain_log)
                 assert sorted(map(int, sent)) == sorted(options.desync_slots), sent
             outcome = "rebuilt" if rebuild else "verified"
             assert f"Lockstep live P{slot} {outcome}" in log, f"P{slot} missing final {outcome} outcome"
@@ -277,8 +294,8 @@ def check_recovery(options, logs, records, stopped):
         if 0 < options.bandwidth <= 512 and rebuild:
             assert re.search(r"Lockstep recovery heartbeats: [1-9]\d*", log)
         markers = [i for i, line in enumerate(trace) if line.endswith(" Lockstep correction")]
-        assert len(markers) == 1 and trace[markers[0]].startswith(boundary + " ")
-        after = trace[markers[0]:]
+        assert [trace[i].split()[0] for i in markers] == [r[1] for r in result]
+        after = trace[markers[-1]:]
         assert any(" Activity updated - " in line and int(line.split()[0]) > int(boundary) for line in after)
         traces.append(after)
     if options.force_gold_desync:
@@ -364,8 +381,11 @@ def main():
         terrain_slot = int(case[3])
         if case[1] == "live":
             options.live_terrain = case[2]
-            if options.desync_slots or options.force_resync or options.force_desync or options.force_fog_desync or options.force_gold_desync:
-                parser.error("use the live terrain slot as the only fault")
+            if options.force_desync and (not explicit_roster or options.players != 2 or terrain_slot != 2 or
+                                         not 90 < options.force_desync < 120 or options.fail_correction or options.fail_host_verification):
+                parser.error("a preceding object fault needs --players 2 and a guest fault between updates 91 and 119")
+            if options.desync_slots or options.force_resync or options.force_fog_desync or options.force_gold_desync:
+                parser.error("use the live terrain slot as the fault target")
     options.teams = options.teams or list(range(1, options.players + 1))
     if options.two_cpus and (not explicit_roster or options.activity[1] != "Skirmish Defense" or
                              not options.force_resync or max(options.teams) > 2):
@@ -750,7 +770,8 @@ def main():
             injection = re.search(rf"Injected live:{options.live_terrain} after sample (\d+)", group_logs[terrain_slot - 1])
             assert injection and int(injection[1]) == 120, "Missing live terrain fault"
             injected_at = int(injection[1])
-            mismatch = re.search(r"DESYNC! The machines stopped matching by update (\d+)", group_logs[0])
+            terrain_logs = [log.split("Lockstep resumed:", 1)[-1] for log in group_logs] if options.force_desync else group_logs
+            mismatch = re.search(r"DESYNC! The machines stopped matching by update (\d+)", terrain_logs[0])
             assert mismatch, "Missed live terrain difference"
             first_bad_sample = int(mismatch[1])
             assert 0 < first_bad_sample - injected_at <= 60, first_bad_sample
@@ -758,11 +779,11 @@ def main():
                 assert first_bad_sample == 180, first_bad_sample
             print(f"Injected {options.live_terrain} after sample {injected_at}, first differing sample {first_bad_sample}.")
             for guest in options.desync_slots:
-                repair = re.search(r"copied [1-9]\d* tiles of terrain and fog at update (\d+)", group_logs[guest - 1])
+                repair = re.search(r"copied [1-9]\d* tiles of terrain and fog at update (\d+)", terrain_logs[guest - 1])
                 assert repair and int(repair[1]) >= first_bad_sample, f"P{guest} did not verify a tile correction"
             for log, trace in zip(group_logs, records):
                 assert f"ran {options.updates} updates," in log
-                assert sum(line.endswith(" Lockstep correction") for line in trace) == 1
+                assert sum(line.endswith(" Lockstep correction") for line in trace) == 1 + bool(options.force_desync)
             if not explicit_roster:
                 prefixes = [[line for line in trace if int(line.split()[0]) < injected_at] for trace in records]
                 assert prefixes[0] and prefixes[0] == prefixes[1], "Diverged before terrain fault"

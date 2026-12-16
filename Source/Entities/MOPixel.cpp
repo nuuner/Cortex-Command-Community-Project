@@ -82,6 +82,15 @@ int MOPixel::ReadProperty(const std::string_view& propName, Reader& reader) {
 		m_Atom->SetOwner(this);
 	});
 	MatchProperty("Color", { reader >> m_Color; });
+	MatchProperty("ColorIndex", {
+		int index = 0;
+		reader >> index;
+		if (index < 0 || index > 255) {
+			reader.ReportError("MOPixel color index out of bounds");
+		} else {
+			SetColorIndex(index);
+		}
+	});
 	MatchProperty("MinLethalRange", { reader >> m_MinLethalRange; });
 	MatchProperty("MaxLethalRange", { reader >> m_MaxLethalRange; });
 	MatchProperty("Staininess", { reader >> m_Staininess; });

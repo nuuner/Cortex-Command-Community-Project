@@ -46,6 +46,7 @@ namespace RTE {
 		static const std::string* GetRemotePlayerName(int slot);
 		static bool CheckRemotePlayerNames();
 		static bool CheckWaitInput();
+		static bool CheckCorrectionPackets();
 
 		/// Sets how many simulation updates this machine's input is held back for, instead of having it adapt to the connection as it goes.
 		/// @param inputDelay The number of simulation updates.
@@ -259,6 +260,14 @@ namespace RTE {
 		/// Gets what to show the player in the middle of the screen: who is being waited for, or that the game is paused. Empty when there is nothing to say.
 		static std::string GetOverlayText();
 
+		struct Overlay {
+			std::string title;
+			std::vector<std::pair<SDL_Scancode, std::string>> buttons;
+		};
+		static Overlay GetOverlay();
+		/// Register the stack of buttons actually drawn and return the local cursor position.
+		static SDL_FPoint PlaceButtons(const Overlay& overlay, SDL_Rect bounds, int width, int height);
+
 		/// Takes in one message as if it had arrived from the host, as the joiner, for fuzzing.
 		/// @param text The message.
 		static void FuzzDatagram(std::string_view text);
@@ -361,7 +370,7 @@ namespace RTE {
 
 		/// Uses what has arrived in full from the host, if it is for the simulation update that this machine is at the start of.
 		/// @return Whether this machine's game was rebuilt, and the simulation updates are being counted over.
-		static bool UseReceivedBlob();
+		static bool UseReceivedBlob(bool* tilesOnly = nullptr);
 
 		/// Rebuilds this machine's game from the host's, which both machines do at the start of the same simulation update. The simulation updates are counted over from there.
 		/// @param packed The host's game, as RebuildPacket packs it.

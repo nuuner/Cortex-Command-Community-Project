@@ -1,6 +1,7 @@
 #include "MovableObject.h"
 
 #include "ActivityMan.h"
+#include "DeterminismChecker.h"
 #include "PresetMan.h"
 #include "SceneMan.h"
 #include "ConsoleMan.h"
@@ -1165,7 +1166,13 @@ bool MovableObject::DrawToTerrain(SLTerrain* terrain) {
 
 		terrain->AddUpdatedMaterialArea(Box(tempBitmapPos, static_cast<float>(tempBitmap->w), static_cast<float>(tempBitmap->h)));
 	} else {
-		Draw(terrain->GetFGColorBitmap(), Vector(), DrawMode::g_DrawColor, true);
+		BITMAP* foreground = terrain->GetFGColorBitmap();
+		const int x = m_Pos.GetFloorIntX(), y = m_Pos.GetFloorIntY();
+		const int before = DeterminismChecker::KeepingHistory() ? getpixel(foreground, x, y) : -1;
+		Draw(foreground, Vector(), DrawMode::g_DrawColor, true);
+		if (before >= 0) {
+			DeterminismChecker::RecordSettle(GetUniqueID(), x, y, before, getpixel(foreground, x, y), foreground->w, foreground->h);
+		}
 		Material const* terrMat = g_SceneMan.GetMaterialFromID(g_SceneMan.GetTerrain()->GetMaterialPixel(m_Pos.GetFloorIntX(), m_Pos.GetFloorIntY()));
 		if (GetMaterial()->GetPriority() > terrMat->GetPriority()) {
 			Draw(terrain->GetMaterialBitmap(), Vector(), DrawMode::g_DrawMaterial, true);

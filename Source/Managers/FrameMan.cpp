@@ -30,6 +30,7 @@
 #include "Draw.h"
 
 #include "NetLockstep.h"
+#include "ContentFile.h"
 #include "InstantInput.h"
 
 #include "tracy/Tracy.hpp"
@@ -930,18 +931,39 @@ void FrameMan::Draw() {
 				int lineY = drawScreenGUI->h - 12 - static_cast<int>(chatLines.size() - i) * GetSmallFont()->GetFontHeight();
 				GetSmallFont()->DrawAligned(&playerGUIBitmap, 4, lineY, chatLines[i], GUIFont::Left);
 			}
-			if (std::string overlayText = NetLockstep::GetOverlayText(); !overlayText.empty()) {
+			if (auto overlay = NetLockstep::GetOverlay(); !overlay.title.empty()) {
 				// Pause actions can overlap the editor's item list. Clear that
 				// part of the HUD before shading the scene behind the prompt.
 				const int center = drawScreenGUI->w / 2;
-				const int top = drawScreenGUI->h / 3;
-				const int width = GetLargeFont()->CalculateWidth(overlayText) + 24;
-				const int height = GetLargeFont()->CalculateHeight(overlayText) + 12;
+				auto* font = GetLargeFont();
+				const int row = font->GetFontHeight() + 10;
+				const int titleHeight = font->CalculateHeight(overlay.title);
+				const int buttonHeight = row * static_cast<int>(overlay.buttons.size());
+				const int height = titleHeight + buttonHeight + 12;
+				const int top = std::min(drawScreenGUI->h / 3, (drawScreenGUI->h - height) / 2) + 6;
+				int width = font->CalculateWidth(overlay.title) + 24;
+				for (const auto& [key, label]: overlay.buttons) {
+					width = std::max(width, font->CalculateWidth(label) + 44);
+				}
 				playerGUIBitmap.DrawRectangle(center - width / 2, top - 6, width, height, ColorKeys::g_MaskColor, true);
 				rlZDepth(c_GuiDepth);
 				DrawRectangle(center - width / 2, top - 6, width, height, {static_cast<unsigned char>(g_BlackColor), 0, 0, 195});
 				rlZDepth(c_DefaultDrawDepth);
-				GetLargeFont()->DrawAligned(&playerGUIBitmap, center, top, overlayText, GUIFont::Centre);
+				font->DrawAligned(&playerGUIBitmap, center, top, overlay.title, GUIFont::Centre);
+				const SDL_Rect buttons{center - width / 2 + 8, top + titleHeight, width - 16, buttonHeight};
+				const auto cursor = NetLockstep::PlaceButtons(overlay, buttons, drawScreenGUI->w, drawScreenGUI->h);
+				int y = buttons.y;
+				for (const auto& [key, label]: overlay.buttons) {
+					const bool hover = cursor.x >= buttons.x && cursor.x < buttons.x + buttons.w && cursor.y >= y && cursor.y < y + row;
+					playerGUIBitmap.DrawRectangle(buttons.x, y + 1, buttons.w, row - 2, g_BlackColor, true);
+					playerGUIBitmap.DrawRectangle(buttons.x, y + 1, buttons.w, row - 2, hover ? g_YellowGlowColor : g_WhiteColor, false);
+					font->DrawAligned(&playerGUIBitmap, center, y + 5, label, GUIFont::Centre);
+					y += row;
+				}
+				if (buttonHeight) {
+					static BITMAP* pointer = ContentFile("Base.rte/GUIs/Skins/Cursor.png").GetAsBitmap();
+					draw_sprite(drawScreenGUI, pointer, int(cursor.x), int(cursor.y));
+				}
 			}
 		}
 

@@ -102,7 +102,7 @@ def rebuild_desyncs(lines):
             key, player, part, parts, data = (d["match"], int(d["n"])), int(d["player"]), int(d["part"]), int(d["parts"]), d["data"]
         except (KeyError, ValueError):
             continue
-        if not (1 <= player <= 4 and 1 <= key[1] <= 3 and 1 <= part <= parts <= 256):
+        if not (1 <= player <= 4 and 1 <= key[1] <= 8 and 1 <= part <= parts <= 256):
             continue
         if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", key[0]):
             continue
@@ -150,6 +150,8 @@ def object_notes(text):
             # Alpha 21 and before wrote a loose MOPixel's copy as binary.
             what = "%s %s" % (rows[i + 1].strip(), rows[i + 2].strip().removeprefix("CopyOf = ")) if not rows[i + 1].startswith("!") else "loose MOPixel (binary copy)"
             notes.append("object %s %s" % (ln[17:].rstrip(":"), what))
+        elif ln.startswith("Lockstep repair: "):
+            notes.append(ln.removeprefix("Lockstep "))
         elif "had these objects differently" in ln or "objects from the host's, removed" in ln:
             notes.append(ln.removeprefix("Lockstep: ")[:300])
     return notes

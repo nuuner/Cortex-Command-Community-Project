@@ -81,6 +81,9 @@ namespace RTE {
 		/// Makes the checkpoints from here on belong to a sim update, in the history. The oldest update is dropped once more than c_HistoryUpdates are kept.
 		/// @param simUpdate The sim update that starts.
 		static void StartHistoryUpdate(long long simUpdate);
+		static bool KeepingHistory() { return s_KeepingHistory; }
+		static void RecordTravel(int64_t id, uint64_t draws);
+		static void RecordSettle(int64_t id, int x, int y, int before, int after, int width, int height);
 
 		/// Writes out the checkpoints of a sim update from the history, a line each, in the order they were made.
 		/// @param output Where to write them to.
@@ -127,6 +130,14 @@ namespace RTE {
 		struct HistoryUpdate {
 			long long SimUpdate;
 			std::vector<std::pair<std::string, uint64_t>> Checkpoints;
+			std::vector<std::pair<int64_t, uint64_t>> Travel;
+			struct Settle {
+				int64_t id;
+				int x, y, before, after, slice;
+			};
+			std::vector<Settle> Settles;
+			bool TravelOverflow = false;
+			bool SettleOverflow = false;
 		};
 
 		static constexpr int c_SceneCheckInterval = 60; //!< How many sim updates to go between checking the layers of the Scene.

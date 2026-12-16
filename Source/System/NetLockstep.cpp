@@ -152,7 +152,7 @@ namespace {
 	constexpr size_t c_MaxWantedSize = 800; //!< How long the other machine's answer about which objects it wants can get, in bytes, since it has to fit in a message. It takes a byte for every four objects and tiles there are.
 	constexpr char c_ReloadBlob = 'L'; //!< What the host's game for both machines to rebuild theirs from starts with.
 
-	constexpr int c_MaxEvidenceCaptures = 3; //!< How many desyncs of a match get their evidence sent to the lobby server.
+	constexpr int c_MaxEvidenceCaptures = 8; //!< How many desyncs of a match get their evidence sent to the lobby server.
 	constexpr size_t c_MaxEvidencePieces = 256; //!< The most pieces that the evidence of a desync is sent in. What doesn't fit in them is left out.
 	constexpr size_t c_MaxEvidencePieceSize = 825; //!< How long a piece of the evidence can be once compressed, in bytes. Base64 makes that 1,100 characters, which keeps its datagram within the lobby server's 1,200 bytes.
 	constexpr size_t c_EvidenceSliceSize = 800; //!< How much of a line that is too long for a piece each piece takes, in bytes. That much fits in a piece however badly it compresses.
@@ -176,6 +176,7 @@ namespace {
 	std::string s_Blob; //!< What is being sent or is arriving.
 	std::vector<bool> s_BlobPartsDone; //!< Which parts of it the other machine has confirmed having, or which have arrived.
 	size_t s_BlobPartsLeft = 0; //!< How many parts of it are still to be confirmed, or to arrive.
+	Clock::time_point s_PairRepairStart{};
 	std::string s_ReceivedBlob; //!< What has arrived in full and is yet to be used, which has to wait for the simulation update it is for.
 	int s_VerdictBlobID = 0; //!< The number of the host's state that the other machine has said how it went with, or that this machine has to say it about.
 	bool s_Verdict = false; //!< Whether setting this machine's state to the host's got the machines matching.
@@ -205,6 +206,15 @@ namespace {
 	std::function<void()> s_WaitCallback; //!< What keeps the window alive and drawn while this machine waits for the other one.
 	std::string s_WaitText; //!< What the player is shown about the wait that is going on, if one is.
 	std::optional<MatchAction> s_ConfirmAction;
+	Mask s_WaitKickSlots = 0;
+	struct OverlayMouse {
+		SDL_FPoint cursor{};
+		SDL_Rect bounds{};
+		int width = 0, height = 0;
+		NetLockstep::Overlay displayed;
+		bool clicked = false;
+	};
+	OverlayMouse s_Mouse;
 	int s_KickTarget = -1;
 	std::string s_EndingText; //!< What ended the game, shown over it for a moment before the lobby.
 	std::string s_LagReason; //!< Why this machine's player noticed waiting lately, for the status line, or nothing.
@@ -376,6 +386,44 @@ namespace {
 		}
 		std::memcpy(&value, blob.data(), sizeof(value));
 		blob.remove_prefix(sizeof(value));
+		return true;
+	}
+
+	// Keep small corrections in one datagram. Only digest and correction packets use this envelope.
+	std::string PackCorrection(std::string raw) {
+		if (raw.size() <= c_BlobPartSize || raw.size() > c_MaxBlobSize) {
+			return raw;
+		}
+		std::string packed("Z");
+		AppendValue(packed, static_cast<uint32_t>(raw.size()));
+		const size_t header = packed.size();
+		uLongf size = raw.size() - header - 1;
+		packed.resize(header + size);
+		if (compress2(reinterpret_cast<Bytef*>(packed.data() + header), &size, reinterpret_cast<const Bytef*>(raw.data()), raw.size(), Z_BEST_SPEED) != Z_OK) {
+			return raw;
+		}
+		packed.resize(header + size);
+		return packed;
+	}
+
+	bool UnpackCorrection(std::string& packet) {
+		if (!packet.starts_with('Z')) {
+			return true;
+		}
+		std::string_view input(packet);
+		input.remove_prefix(1);
+		uint32_t length;
+		if (!TakeValue(input, length) || length <= packet.size() || length > c_MaxBlobSize) {
+			return false;
+		}
+		std::string raw(length, '\0');
+		uLongf size = length;
+		uLong consumed = input.size();
+		if (uncompress2(reinterpret_cast<Bytef*>(raw.data()), &size, reinterpret_cast<const Bytef*>(input.data()), &consumed) != Z_OK ||
+		    size != length || consumed != input.size() || (raw.front() != c_DigestBlob && raw.front() != c_ObjectsBlob)) {
+			return false;
+		}
+		packet = std::move(raw);
 		return true;
 	}
 
@@ -790,6 +838,11 @@ namespace {
 		CloseEvidenceCapture();
 	}
 
+	void LogRepair(Clock::time_point start, std::string_view type, std::string_view reason, long long update) {
+		const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
+		s_Log << std::format("Lockstep repair: update {} type {} reason {} duration {} ms", update, type, reason, ms) << std::endl;
+	}
+
 	// The first pixel is in the quiet top row of slice zero. Change it just
 	// after sampling so a purely visual difference must wait a whole sweep.
 	void InjectLiveTerrainFault() {
@@ -1182,6 +1235,11 @@ bool NetLockstep::CheckEvidenceOptOut() {
 	s_StatsDisabled = false;
 	OpenEvidenceCapture(true);
 	bool passed = s_Evidence.IsOpen && s_Evidence.Count == 1;
+	for (int i = 2; i <= 9; ++i) {
+		s_Evidence.IsOpen = false;
+		OpenEvidenceCapture();
+		passed &= s_Evidence.IsOpen == (i <= 8);
+	}
 	SetStatsDisabled();
 	for (bool launch: {false, true}) {
 		s_Evidence = {};
@@ -1496,15 +1554,35 @@ bool NetLockstep::CheckWaitInput() {
 	bool prompt = s_ConfirmAction == MatchAction::Leave;
 	CaptureLocalInput(event);
 	bool draft = prompt && !s_ConfirmAction && s_ChatOpen && s_ChatText == "draft";
+	// Click Leave, then cancel. A second press before redraw must not confirm.
+	auto click = [&](int y) {
+		SDL_Event mouse{};
+		mouse.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+		mouse.button.button = SDL_BUTTON_LEFT;
+		mouse.button.x = 50 * g_WindowMan.GetResMultiplier();
+		mouse.button.y = y * g_WindowMan.GetResMultiplier();
+		CaptureLocalInput(mouse);
+		mouse.type = SDL_EVENT_MOUSE_BUTTON_UP;
+		CaptureLocalInput(mouse);
+	};
+	PlaceButtons(GetOverlay(), {10, 10, 80, 20}, 100, 100);
+	click(20);
+	click(20);
+	const bool clickedLeave = s_ConfirmAction == MatchAction::Leave && !s_LeaveIsWanted;
+	PlaceButtons(GetOverlay(), {10, 10, 80, 40}, 100, 100);
+	click(40);
+	const bool canceled = !s_ConfirmAction && !s_LeaveIsWanted && s_PendingLines.empty();
+	s_Mouse = {};
 	s_ConfirmAction.reset();
 	s_ChatOpen = false;
 	s_ChatText.clear();
 	s_WaitText.clear();
 	s_Active = false;
-	if (!passed || !draft) {
-		std::cerr << "Wait input failed: gameplay blocked=" << passed << " draft preserved=" << draft << std::endl;
+	if (!passed || !draft || !clickedLeave || !canceled) {
+		std::cerr << "Wait input failed: gameplay blocked=" << passed << " draft preserved=" << draft << " clicked leave=" << clickedLeave << " canceled=" << canceled << std::endl;
+		return false;
 	}
-	return passed && draft;
+	return true;
 }
 
 bool NetLockstep::CaptureLocalInput(const SDL_Event& inputEvent) {
@@ -1544,13 +1622,46 @@ bool NetLockstep::CaptureLocalInput(const SDL_Event& inputEvent) {
 			break;
 		case SDL_EVENT_MOUSE_MOTION:
 			if (blocked) {
+				if (s_Mouse.width) {
+					auto& pos = s_Mouse.cursor;
+					const auto& motion = inputEvent.motion;
+					if (SDL_GetWindowRelativeMouseMode(g_WindowMan.GetWindow())) {
+						pos.x = std::clamp(pos.x + motion.xrel, 0.0F, float(s_Mouse.width - 1));
+						pos.y = std::clamp(pos.y + motion.yrel, 0.0F, float(s_Mouse.height - 1));
+					} else {
+						pos = {motion.x / g_UInputMan.GetMouseResMultiplier(), motion.y / g_UInputMan.GetMouseResMultiplier()};
+					}
+				}
 				return true;
 			}
 			playerEvent.motion.which = deviceID;
 			break;
 		case SDL_EVENT_MOUSE_BUTTON_UP:
 		case SDL_EVENT_MOUSE_BUTTON_DOWN:
+			if (inputEvent.type == SDL_EVENT_MOUSE_BUTTON_UP && inputEvent.button.button == SDL_BUTTON_LEFT && std::exchange(s_Mouse.clicked, false)) {
+				return true;
+			}
 			if (blocked && inputEvent.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+				const auto& bounds = s_Mouse.bounds;
+				if (inputEvent.button.button == SDL_BUTTON_LEFT && bounds.h > 0) {
+					// Pair the release with this local press, even if the menu changes before it arrives.
+					s_Mouse.clicked = true;
+					if (!SDL_GetWindowRelativeMouseMode(g_WindowMan.GetWindow())) {
+						s_Mouse.cursor = {inputEvent.button.x / g_WindowMan.GetResMultiplier(), inputEvent.button.y / g_WindowMan.GetResMultiplier()};
+					}
+					const SDL_Point pos{int(s_Mouse.cursor.x), int(s_Mouse.cursor.y)};
+					const auto& shown = s_Mouse.displayed;
+					const auto current = GetOverlay();
+					if (SDL_PointInRect(&pos, &bounds) && !shown.buttons.empty() && current.title == shown.title && current.buttons == shown.buttons) {
+						const auto row = (pos.y - bounds.y) * shown.buttons.size() / bounds.h;
+						const auto key = shown.buttons[row].first;
+						if (key == SDL_SCANCODE_ESCAPE) {
+							HandlePauseKey();
+						} else {
+							HandleSessionKey(key);
+						}
+					}
+				}
 				return true;
 			}
 			playerEvent.button.which = deviceID;
@@ -2806,6 +2917,7 @@ bool NetLockstep::KeepWaiting(Clock::time_point waitStart, Clock::time_point& la
 			s_ConfirmAction.reset();
 		}
 		std::string reconnect;
+		s_WaitKickSlots = 0;
 		if (s_Match && !isLoading) {
 			for (int slot = 0; slot < c_PlayerCount; ++slot) {
 				const int left = s_Match->ReconnectSeconds(slot, now);
@@ -2819,23 +2931,23 @@ bool NetLockstep::KeepWaiting(Clock::time_point waitStart, Clock::time_point& la
 				const auto& name = s_PlayerNames[slot];
 				reconnect += std::format("P{} {} reconnecting... {} s\n", slot + 1, name, left);
 				if (!s_LocalPlayer) {
-					reconnect += std::format("[F{}] Continue without P{}\n", slot + 1, slot + 1);
+					s_WaitKickSlots |= 1 << slot;
 				}
 			}
 		}
 		if (awaitingLaunch && s_LeaveIsWanted && s_LocalPlayer) {
 			s_WaitText = "Leaving... Waiting for the host to respond.";
 		} else if (!reconnect.empty()) {
-			s_WaitText = reconnect + "[Esc] Leave match";
+			reconnect.pop_back();
+			s_WaitText = reconnect;
 		} else if (s_Match && s_Match->AtBoundary()) {
 			const int percent = s_Match->RecoveryPercent();
 			s_WaitText = percent >= 0 && percent < 100 ? std::format("Restoring match... {}%", percent) : "Verifying match...";
-			s_WaitText += "\n[Esc] Leave match";
 		} else if (s_IncomingBlobID != 0 && s_BlobPartsLeft > 0) {
 			// The host's game can take a while to come in, and it keeps coming in until it has, so how much of it has is what the player gets told.
-			s_WaitText = std::format("Getting {}'s game: {}%\nPress [Esc] to leave the game", s_PeerName, 100 * (s_BlobPartsDone.size() - s_BlobPartsLeft) / s_BlobPartsDone.size());
+			s_WaitText = std::format("Getting {}'s game: {}%", s_PeerName, 100 * (s_BlobPartsDone.size() - s_BlobPartsLeft) / s_BlobPartsDone.size());
 		} else {
-			s_WaitText = std::format("Waiting for {}{}... {}\nPress [Esc] to leave the game", peer, isLoading ? " to load" : "", limitS - std::chrono::duration_cast<std::chrono::seconds>(silentFor).count());
+			s_WaitText = std::format("Waiting for {}{}... {}", peer, isLoading ? " to load" : "", limitS - std::chrono::duration_cast<std::chrono::seconds>(silentFor).count());
 		}
 		if (s_WaitCallback) {
 			s_WaitCallback();
@@ -3224,45 +3336,87 @@ bool NetLockstep::IsPaused() {
 	return s_Active && s_Paused;
 }
 
-std::string NetLockstep::GetOverlayText() {
+NetLockstep::Overlay NetLockstep::GetOverlay() {
 	if (!s_EndingText.empty()) {
-		return s_EndingText;
-	} else if (!s_Active) {
-		return "";
-	} else if (!s_WaitText.empty()) {
-		if (s_ConfirmAction == MatchAction::Kick) {
-			return std::format("Continue without P{}?\n[Enter] Confirm        [Esc] Keep waiting", s_KickTarget + 1);
+		return {s_EndingText, {}};
+	}
+	const bool waiting = !s_WaitText.empty();
+	if (!s_Active || (!waiting && !s_Paused)) {
+		return {};
+	}
+	if (!waiting && s_ResumeAtUpdate > 0) {
+		return {std::format("Resuming in {}", 1 + static_cast<long long>(static_cast<float>(s_ResumeAtUpdate - s_SimUpdate) * g_TimerMan.GetDeltaTimeSecs())), {}};
+	}
+	Overlay menu;
+	if (s_ConfirmAction) {
+		std::string confirm;
+		switch (*s_ConfirmAction) {
+			case MatchAction::Leave:
+				menu.title = waiting || s_LocalPlayer ? "Leave this match?" : "Leave and close the session for everyone?";
+				confirm = "Leave";
+				break;
+			case MatchAction::Kick:
+				menu.title = waiting ? std::format("Continue without P{}?", s_KickTarget + 1) : std::format("Kick P{} ({})?", s_KickTarget + 1, s_PlayerNames[s_KickTarget]);
+				confirm = waiting ? "Continue" : "Kick";
+				break;
+			case MatchAction::Restart:
+				menu.title = "Restart this match for everyone?";
+				confirm = "Restart";
+				break;
+			case MatchAction::End:
+				menu.title = "End this match for everyone?";
+				confirm = "End match";
+				break;
+			default:
+				return {};
 		}
-		return s_ConfirmAction ? "Leave this match?\n[Enter] Leave        [Esc] Keep waiting" : s_WaitText;
-	} else if (!s_Paused) {
-		return "";
-	} else if (s_ResumeAtUpdate > 0) {
-		return std::format("Resuming in {}", 1 + static_cast<long long>(static_cast<float>(s_ResumeAtUpdate - s_SimUpdate) * g_TimerMan.GetDeltaTimeSecs()));
-	} else if (s_ConfirmAction == MatchAction::Leave) {
-		return s_LocalPlayer ? "Leave this match?\n[Enter] Leave        [Esc] Cancel" : "Leave and close the session for everyone?\n[Enter] Leave        [Esc] Cancel";
-	} else if (s_ConfirmAction == MatchAction::Kick) {
-		return std::format("Kick P{} ({})?\n[Enter] Kick        [Esc] Cancel", s_KickTarget + 1, s_PlayerNames[s_KickTarget]);
-	} else if (s_ConfirmAction) {
-		return *s_ConfirmAction == MatchAction::Restart ? "Restart this match for everyone?\n[Enter] Restart        [Esc] Cancel" : "End this match for everyone?\n[Enter] End match        [Esc] Cancel";
+		menu.buttons = {{SDL_SCANCODE_RETURN, "[Enter] " + confirm}, {SDL_SCANCODE_ESCAPE, waiting ? "[Esc] Keep waiting" : "[Esc] Cancel"}};
+		return menu;
 	}
-	const auto& owner = s_PlayerNames[s_PausedBy];
-	std::string text = std::format("PAUSED BY P{}  {}\n", s_PausedBy + 1, owner);
-	if (AllowsAction(s_LocalPlayer, MatchAction::Resume)) {
-		text += "[Esc] Resume     ";
+	if (waiting) {
+		menu.title = s_WaitText;
+		if (!s_LeaveIsWanted) {
+			menu.buttons.emplace_back(SDL_SCANCODE_ESCAPE, "[Esc] Leave match");
+		}
+	} else {
+		menu.title = std::format("PAUSED BY P{}  {}", s_PausedBy + 1, s_PlayerNames[s_PausedBy]);
+		if (AllowsAction(s_LocalPlayer, MatchAction::Resume)) {
+			menu.buttons.emplace_back(SDL_SCANCODE_ESCAPE, "[Esc] Resume");
+		}
+		if (!s_LocalPlayer && s_StartedFromMenus) {
+			menu.buttons.emplace_back(SDL_SCANCODE_F8, "[F8] Leave");
+			menu.buttons.emplace_back(SDL_SCANCODE_F9, "[F9] Restart");
+		}
+		menu.buttons.emplace_back(SDL_SCANCODE_F10, s_LocalPlayer ? "[F10] Leave match" : "[F10] End match");
 	}
-	if (s_LocalPlayer) {
-		return text + "[F10] Leave match";
-	}
-	if (!s_StartedFromMenus) {
-		return text + "[F10] End match";
-	}
-	text += "[F8] Leave     [F9] Restart     [F10] End match";
 	for (int slot = 1; slot < c_PlayerCount; ++slot) {
-		if (AllowsAction(s_LocalPlayer, MatchAction::Kick, slot)) {
-			text += std::format("\n[F{}] Kick P{}  {}", slot + 1, slot + 1, s_PlayerNames[slot]);
+		const auto key = static_cast<SDL_Scancode>(SDL_SCANCODE_F1 + slot);
+		if (waiting && (s_WaitKickSlots & (1 << slot))) {
+			menu.buttons.emplace_back(key, std::format("[F{}] Continue without P{}", slot + 1, slot + 1));
+		} else if (!waiting && s_StartedFromMenus && AllowsAction(s_LocalPlayer, MatchAction::Kick, slot)) {
+			menu.buttons.emplace_back(key, std::format("[F{}] Kick P{}  {}", slot + 1, slot + 1, s_PlayerNames[slot]));
 		}
 	}
-	return text;
+	return menu;
+}
+
+std::string NetLockstep::GetOverlayText() {
+	auto overlay = GetOverlay();
+	for (const auto& [key, label]: overlay.buttons) {
+		overlay.title += "\n" + label;
+	}
+	return overlay.title;
+}
+
+SDL_FPoint NetLockstep::PlaceButtons(const Overlay& overlay, SDL_Rect bounds, int width, int height) {
+	if (s_Mouse.width != width || s_Mouse.height != height) {
+		s_Mouse.cursor = {width * 0.5F, height * 0.5F};
+	}
+	s_Mouse.width = width;
+	s_Mouse.height = height;
+	s_Mouse.bounds = bounds;
+	s_Mouse.displayed = overlay;
+	return s_Mouse.cursor;
 }
 
 void NetLockstep::EndGame(const std::string& reason, const char* end, bool restart) {
@@ -3411,6 +3565,7 @@ void NetLockstep::PrepareGameStart() {
 		s_PeerIsGone = false;
 		s_SendWasRefused = false;
 		s_Paused = false;
+		s_Mouse = {};
 		s_ConfirmAction.reset();
 		s_LagReason.clear();
 		s_LagWindowStart = Clock::now();
@@ -3422,6 +3577,7 @@ void NetLockstep::PrepareGameStart() {
 		s_Desynced = false;
 		s_PatchCount = 0;
 		s_LastBlobID = 0;
+		s_PairRepairStart = {};
 		s_IncomingBlobID = 0;
 		s_VerdictBlobID = 0;
 		s_WantedBlobID = 0;
@@ -3968,7 +4124,9 @@ std::string NetLockstep::MakeCorrection(const std::string& digest, size_t tileCo
 		if (encodedTiles) {
 			*encodedTiles = indices.size();
 		}
-		return objectsBlob + objects + tiles;
+		objectsBlob += objects;
+		objectsBlob += tiles;
+		return PackCorrection(std::move(objectsBlob));
 	}
 	return {};
 }
@@ -4075,6 +4233,17 @@ namespace {
 		return wanted;
 	}
 
+	// A second request for objects suggests hidden state that copying them missed.
+	// A dirty tile alone can still be repaired and verified during that hold.
+	bool OnlyTiles(std::string_view wanted, size_t tileCount) {
+		constexpr std::string_view digits = "0123456789abcdef";
+		const auto last = wanted.find_last_not_of('0');
+		if (last == std::string_view::npos || last >= (tileCount + 3) / 4) {
+			return false;
+		}
+		return digits.find(wanted[last]) < (1u << std::min<size_t>(4, tileCount - 4 * last));
+	}
+
 	std::string MakeDigest(std::string& digest, size_t& tileCount) {
 		g_MovableMan.WriteSyncDigest(digest);
 		std::string digestBlob(1, c_DigestBlob);
@@ -4088,9 +4257,21 @@ namespace {
 		}
 		AppendValue(digestBlob, GetGoldHash());
 		tileCount = tileHashes.size();
-		return digestBlob;
+		return PackCorrection(std::move(digestBlob));
 	}
 } // namespace
+
+bool NetLockstep::CheckCorrectionPackets() {
+	const std::string raw = "O" + std::string(8192, 'a');
+	auto packed = PackCorrection(raw);
+	auto trailing = packed + "x";
+	auto truncated = packed.substr(0, packed.size() - 1);
+	if (packed.size() >= raw.size() || !UnpackCorrection(packed) || packed != raw || UnpackCorrection(trailing) || UnpackCorrection(truncated)) {
+		return false;
+	}
+	// The last digit can contain both tiles and objects, with zero padding.
+	return OnlyTiles("040", 7) && !OnlyTiles("08", 7) && !OnlyTiles("", 7) && !OnlyTiles("001", 8);
+}
 
 bool NetLockstep::RecoverGroup() {
 	const bool host = s_LocalPlayer == 0;
@@ -4135,6 +4316,9 @@ bool NetLockstep::RecoverGroup() {
 	uint64_t verified = 0;
 	bool rebuilt = false;
 	bool verifyOnly = false;
+	const bool held = s_SimUpdate - s_LastObjectCorrectionUpdate < c_ObjectCorrectionHoldUpdates;
+	bool tilesOnly = false;
+	std::string_view reason = s_ReloadIsForced ? "forced" : "host-request";
 	if (host) {
 		NetRecovery::Replies answers;
 		bool matched = false;
@@ -4148,7 +4332,8 @@ bool NetLockstep::RecoverGroup() {
 			}
 			matched = VerifyReplies(transfer, transfer.Guests(), answers, verified);
 			verifyOnly = matched;
-		} else if (!s_ReloadIsForced && s_SimUpdate - s_LastObjectCorrectionUpdate >= c_ObjectCorrectionHoldUpdates) {
+			reason = matched ? "reconnect" : "reconnect-mismatch";
+		} else if (!s_ReloadIsForced) {
 			DumpActorsForCorrection();
 			std::string digest;
 			size_t tileCount;
@@ -4156,7 +4341,10 @@ bool NetLockstep::RecoverGroup() {
 			if (!transfer.Request(transfer.Divergent(), request) || !transfer.Collect(transfer.Divergent(), answers, pump)) {
 				return false;
 			}
-			if (const auto wanted = MergeWanted(answers)) {
+			const auto wanted = MergeWanted(answers);
+			tilesOnly = wanted && OnlyTiles(*wanted, tileCount);
+			reason = !wanted ? "digest-refused" : held && !tilesOnly ? "repeated-object-mismatch" : "copy-failed";
+			if (wanted && (!held || tilesOnly)) {
 				const uint64_t seed = s_LocalRandom();
 				size_t encodedTiles = 0;
 				auto objects = std::make_shared<const std::string>(MakeCorrection(digest, tileCount, *wanted, seed, &encodedTiles));
@@ -4180,6 +4368,7 @@ bool NetLockstep::RecoverGroup() {
 						}
 					}
 					matched = VerifyReplies(transfer, transfer.Guests(), answers, verified);
+					reason = matched ? "hash-mismatch" : "verification-failed";
 				}
 			}
 		}
@@ -4247,6 +4436,9 @@ bool NetLockstep::RecoverGroup() {
 			if (request.empty()) {
 				continue;
 			}
+			if (!UnpackCorrection(request)) {
+				return false;
+			}
 			std::string_view payload = request;
 			Tick boundary;
 			char kind;
@@ -4264,6 +4456,11 @@ bool NetLockstep::RecoverGroup() {
 			if (kind == c_ReloadBlob) {
 				if (s_Epoch >= c_MaxReloadCount || ++attempts > c_RebuildAttempts || !RebuildGame(payload)) {
 					return false;
+				}
+				if (correctionReceived) {
+					reason = "verification-failed";
+				} else if (digestReceived) {
+					reason = "partial-unavailable";
 				}
 				rebuilt = success = true;
 				if (s_Group.logEvents && std::getenv("CCCP_NET_TEST_FAIL_REBUILD")) {
@@ -4286,11 +4483,13 @@ bool NetLockstep::RecoverGroup() {
 				}
 				std::string digest;
 				g_MovableMan.WriteSyncDigest(digest);
-				success = !MakeCorrection(digest, GetTileHashes().size(), payload, seed).empty();
+				const auto tileCount = GetTileHashes().size();
+				tilesOnly = OnlyTiles(payload, tileCount);
+				success = !MakeCorrection(digest, tileCount, payload, seed).empty();
 			} else if (!rebuilt && ((!digestReceived && kind == c_DigestBlob) || (digestReceived && kind == c_ObjectsBlob))) {
 				s_ReceivedBlob = std::move(request);
 				++s_LastBlobID;
-				if (UseReceivedBlob()) {
+				if (UseReceivedBlob(&tilesOnly)) {
 					return false; // Strict reader refused an unsafe copy. Never simulate it.
 				}
 				if (kind == c_DigestBlob) {
@@ -4323,6 +4522,8 @@ bool NetLockstep::RecoverGroup() {
 		}
 	}
 
+	LogRepair(start, verifyOnly ? "verify" : rebuilt ? "rebuild" : tilesOnly ? "tiles" : "patch",
+	          verifyOnly ? "reconnect" : rebuilt ? reason : "hash-mismatch", s_SimUpdate);
 	if (verifyOnly) {
 		s_Log << std::format("Lockstep reconnect verified at update {} hash {:016x}", s_SimUpdate, verified) << std::endl;
 		DeterminismCheck("Lockstep reconnect", verified);
@@ -4336,7 +4537,9 @@ bool NetLockstep::RecoverGroup() {
 		++s_Epoch;
 	} else {
 		++s_PatchCount;
-		s_LastObjectCorrectionUpdate = s_SimUpdate;
+		if (!tilesOnly) {
+			s_LastObjectCorrectionUpdate = s_SimUpdate;
+		}
 		ForgetRevealedFog();
 	}
 	s_CorrectionIsWanted = s_ReloadIsForced = false;
@@ -4386,8 +4589,10 @@ bool NetLockstep::CorrectOtherMachine() {
 		return true;
 	};
 
-	if (!s_ReloadIsForced && s_SimUpdate - s_LastObjectCorrectionUpdate >= c_ObjectCorrectionHoldUpdates) {
-		s_LastObjectCorrectionUpdate = s_SimUpdate;
+	const bool held = s_SimUpdate - s_LastObjectCorrectionUpdate < c_ObjectCorrectionHoldUpdates;
+	bool tilesOnly = false;
+	std::string_view reason = "forced";
+	if (!s_ReloadIsForced) {
 		// First the other machine gets to find out which of its objects aren't as this machine has them, and to recreate just those from this machine's copies of them.
 		std::string digest;
 		size_t tileCount;
@@ -4395,7 +4600,9 @@ bool NetLockstep::CorrectOtherMachine() {
 		if (!SendBlob(digestBlob) || !waitForAnswer()) {
 			return false;
 		}
-		if (s_WantedBlobID == s_LastBlobID) {
+		tilesOnly = s_WantedBlobID == s_LastBlobID && OnlyTiles(s_Wanted, tileCount);
+		reason = s_WantedBlobID != s_LastBlobID ? "digest-refused" : held && !tilesOnly ? "repeated-object-mismatch" : "copy-failed";
+		if (s_WantedBlobID == s_LastBlobID && (!held || tilesOnly)) {
 			size_t encodedTiles = 0;
 			const auto correction = MakeCorrection(digest, tileCount, s_Wanted, s_LocalRandom(), &encodedTiles);
 			if (!correction.empty()) {
@@ -4406,6 +4613,7 @@ bool NetLockstep::CorrectOtherMachine() {
 				if (!waitForAnswer()) {
 					return false;
 				}
+				reason = "verification-failed";
 				matching = s_VerdictBlobID == s_LastBlobID && s_Verdict;
 				// A host that carries on as if the copy had taken, rather than rebuilding both games.
 				matching = matching || s_Attack == "copy-then-play";
@@ -4414,6 +4622,10 @@ bool NetLockstep::CorrectOtherMachine() {
 	}
 
 	if (matching) {
+		LogRepair(correctionStart, tilesOnly ? "tiles" : "patch", "hash-mismatch", s_SimUpdate);
+		if (!tilesOnly) {
+			s_LastObjectCorrectionUpdate = s_SimUpdate;
+		}
 		s_Log << "Lockstep live P1 verified" << std::endl;
 		++s_PatchCount;
 		++s_Report.Repairs;
@@ -4437,11 +4649,12 @@ bool NetLockstep::CorrectOtherMachine() {
 	if (!RebuildGame(packed)) {
 		return false;
 	}
+	LogRepair(correctionStart, "rebuild", reason, correctedUpdate);
 	s_Log << std::format("Lockstep: rebuilt both games from this one at update {}, in {:.0f} ms.", correctedUpdate, std::chrono::duration<double, std::milli>(Clock::now() - correctionStart).count()) << std::endl;
 	return true;
 }
 
-bool NetLockstep::UseReceivedBlob() {
+bool NetLockstep::UseReceivedBlob(bool* tilesOnly) {
 	std::string_view blob = s_ReceivedBlob;
 	char kind = 0;
 	long long simUpdate = 0;
@@ -4458,6 +4671,8 @@ bool NetLockstep::UseReceivedBlob() {
 			s_Desynced = true;
 			EndGame("The two games stopped matching.", "desync");
 		} else {
+			LogRepair(s_PairRepairStart, "rebuild", "host-request", simUpdate);
+			s_PairRepairStart = {};
 			s_Log << "Lockstep: rebuilt this game from the host's." << std::endl;
 		}
 		return true;
@@ -4562,9 +4777,15 @@ bool NetLockstep::UseReceivedBlob() {
 	s_ReceivedBlob.clear();
 	s_VerdictBlobID = s_LastBlobID;
 	s_Verdict = matching;
+	const bool tileRepair = tileCount && !recreatedCount && !removedCount;
+	if (tilesOnly) {
+		*tilesOnly = tileRepair;
+	}
 	s_Log << std::format("Lockstep live P{} tiles {} {}", s_LocalPlayer + 1, tileCount, !matching ? "failed" : s_Match ? "received" : "verified") << std::endl;
 	if (matching) {
 		if (!s_Match) {
+			LogRepair(s_PairRepairStart, tileRepair ? "tiles" : "patch", "hash-mismatch", simUpdate);
+			s_PairRepairStart = {};
 			++s_PatchCount;
 			++s_Report.Repairs;
 			s_CorrectionIsWanted = false;
@@ -4752,6 +4973,9 @@ void NetLockstep::HandleBlobPart(const std::string& text) {
 		return;
 	}
 	if (blobID != s_IncomingBlobID || s_Blob.size() != blobSize) {
+		if (!s_AligningPair && s_PairRepairStart == Clock::time_point{}) {
+			s_PairRepairStart = Clock::now();
+		}
 		s_IncomingBlobID = blobID;
 		s_Blob.assign(blobSize, '\0');
 		s_BlobPartsDone.assign(partCount, false);
@@ -4769,6 +4993,11 @@ void NetLockstep::HandleBlobPart(const std::string& text) {
 		s_ReceivedBlob = std::move(s_Blob);
 		if (!s_AligningPair) {
 			s_Report.RepairBytes += static_cast<long long>(s_ReceivedBlob.size());
+			if (!UnpackCorrection(s_ReceivedBlob)) {
+				s_ReceivedBlob.clear();
+				s_VerdictBlobID = s_LastBlobID;
+				s_Verdict = false;
+			}
 		}
 		s_Blob.clear();
 		s_BlobPartsDone.clear();

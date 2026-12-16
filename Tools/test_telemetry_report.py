@@ -204,7 +204,9 @@ assert "relay 1 direct 0" in t.summarize(group)
 # participants on a sparse rematch. Ignore invalid wire slots and counts.
 sparse = t.report_desyncs(pieces("Lockstep participants: 13\n" + h, 1) + pieces(evidence(3), 3))
 assert "player 4's evidence is missing" in sparse and "player 2's evidence is missing" not in sparse
-assert not list(t.rebuild_desyncs(pieces(h, 0) + pieces(h, 5) + pieces(h, 1, n=4)))
+assert not list(t.rebuild_desyncs(pieces(h, 0) + pieces(h, 5) + pieces(h, 1, n=9)))
+repair = "repair: update 187 type tiles reason hash-mismatch duration 300 ms"
+assert repair in t.report_desyncs(pieces(h + "\nLockstep " + repair + "\n", 1, n=8) + pieces(j, 2, n=8))
 assert not list(t.rebuild_desyncs([both[0].replace("parts=003", "parts=999")]))
 
 # P1 found P3 divergent. Comparing the same log with P2 must not assign
