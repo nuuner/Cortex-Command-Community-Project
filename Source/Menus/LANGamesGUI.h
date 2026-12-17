@@ -53,7 +53,6 @@ namespace RTE {
 		std::string m_ListedGames; //!< The games that the list was last filled with, for telling when it has to be filled again.
 		std::string m_SelectedGame; //!< The address or code of the game that is selected in the list, which stays selected when the list is filled again.
 		bool m_NameHadFocus {}; //!< Whether the name box had focus on the last update, for saving the name once it loses it.
-		bool m_AskingForName {}; //!< Whether the player tried to join an online game without a name.
 
 		enum class Filter { All, Online, LAN };
 		Filter m_Filter = Filter::All;

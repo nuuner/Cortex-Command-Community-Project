@@ -121,6 +121,10 @@ def check_drop(options, logs, traces, stopped):
     assert stopped == drops.keys(), f"Missing drop progress markers for {drops.keys() - stopped}"
     if 1 in stopped:
         assert all("Lost the connection to the host." in log and "DESYNC" not in log for log in logs[1:]), "Guest did not report host loss"
+        for log in logs[1:]:
+            timeout = re.search(r"Lockstep timeout: update \d+ loading false silent true stalled \w+ waited (\d+) ms", log)
+            total = re.search(r"updates waited for the other player's input, for (\d+) ms in total", log)
+            assert timeout and total and int(total[1]) >= int(timeout[1]) > 0, "Missing terminal wait in guest stats"
         assert traces[0] and all(trace[:len(traces[0])] == traces[0] for trace in traces[1:]), "Diverged before host loss"
         print("All guests stopped on host loss.")
         return

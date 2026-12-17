@@ -37,8 +37,15 @@ assert "delay_now median 2" in out  # 2, 4, 2, 2
 assert "waited 1.5%" in out
 assert "Highlands Bunkers: desyncs 1 repairs 2" in out
 assert "relay 1 direct 2" in out
-assert "10.0.0.0/24: 2" in out and "10.0.9.0/24: 1" in out
+assert "10.0." not in out and "/24" not in out and t.parse(lines[0])["ip"] is None
+first, second = "src1_" + "a" * 32, "src1_" + "b" * 32
+mixed = t.summarize([line(first), line(first, player=2), line(second, player=3), line(first, match="b"),
+                     line("203.0.113.1", match="c"), line("src1_192.0.2.1", match="d")])
+assert "legacy addresses excluded): 2" in mixed and "203.0.113" not in mixed and "192.0.2" not in mixed
+assert f"{first} in 2 match" in mixed and f"{second} in 1 match" in mixed
 assert t.summarize([]) == "No matches."
+loss = t.summarize([line("10.0.0.1", end="left"), line("10.0.0.2", player=2, link="relay", end="lost", wait_ms=12000)])
+assert "Connection lost in a" in loss and "P1 direct left" in loss and "P2 relay lost after 100s, 10 updates, waited 12000 ms" in loss
 
 # a late lower-seq line does not replace the final report
 late = t.summarize([line("10.0.0.1", seq=2, final=1), line("10.0.0.1", seq=1, final=0, end="running")])
@@ -127,6 +134,18 @@ def pieces(text, player, match="a", n=1, drop=()):
         out.append("1796720120\t10.0.0.1\tdesync\tv=1\tmatch=%s\tplayer=%d\tn=%03d\tpart=%03d\tparts=003\tdata=%s" % (match, player, n, i + 1, data))
     return out
 
+
+def update_evidence(player):
+    detail = ["Lockstep draws at update 299: 1",
+              f"Lockstep draw: UpdateScripts 42 AHuman 'Dummy' draws {2 if player == 1 else 3}",
+              "Lockstep particles at update 299: 1",
+              f"Lockstep particle: 1546 MOPixel live pos 451.98865,{919.9359 if player == 1 else 919.93536}"]
+    return pieces(evidence(player).replace("Lockstep dump", "\n".join(detail) + "\nLockstep dump"), player)
+
+
+report = t.report_desyncs(update_evidence(1) + update_evidence(2))
+assert "Object update RNG differs at entry 1, host UpdateScripts 42 AHuman 'Dummy' draws 2, joiner UpdateScripts 42 AHuman 'Dummy' draws 3" in report
+assert "Particle state differs at entry 1, host 1546 MOPixel live pos 451.98865,919.9359, joiner 1546 MOPixel live pos 451.98865,919.93536" in report
 
 h, j = evidence(1), evidence(2)
 both = pieces(h, 1) + pieces(j, 2)

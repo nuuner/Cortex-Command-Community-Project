@@ -2,12 +2,12 @@
 
 A small UDP server for Cortex Command's online multiplayer. It keeps the list of public games and
 looks up games by invite code. It introduces up to three guests to one host for direct UDP
-connections and relays individual links when punch-through fails. Standard library only, no dependencies.
+connections and relays individual links when punch-through fails. It uses RustCrypto's `hmac` and `sha2` crates for source identifiers.
 
-## Multiplayer Alpha 25
+## Multiplayer Alpha 30
 
-Alpha 25 requires simulation version 24 and **CCO3** for listed and code-only games.
-Alpha 24 clients also use CCO3, but their simulation version is 23. They cannot join Alpha 25 matches. LAN games work offline.
+Alpha 30 requires simulation version 28 and **CCO3** for listed and code-only games.
+Alpha 29 clients also use CCO3, but their simulation version is 27. They cannot join Alpha 30 matches. LAN games work offline.
 
 A host advertises occupied slots and a capacity of two to four, set by the activity. Code-only games
 stay off the public list. An introduction reserves a slot until the host accepts or releases it, or it
@@ -37,7 +37,7 @@ all sessions from the original host socket and removes the listing in one operat
    its own loopback server and disables match reporting.
 2. The simulation version bump alone requires no CCO3 service restart. If a separate server change
    is needed, let existing games finish first. Restarting loses registrations, codes and relays.
-3. Verify listings, invite codes and a relayed match with Alpha 25 test clients before publishing the
+3. Verify listings, invite codes and a relayed match with Alpha 30 test clients before publishing the
    game. Keep the previous client release available until verification succeeds.
 4. Only after verification, manually push a `multiplayer-alpha-*` tag to publish the matching clients. Ask all players
    to upgrade and hosts to recreate their lobbies. CI tests alone do not release or deploy anything.
@@ -150,17 +150,26 @@ The probe registers a private game named `probe` and removes it again. It skips 
 
 Player addresses (public and LAN), game names, player names, activity and scene names, and all relayed
 game traffic. Every match participant may learn the others' IP addresses, including in listed
-games. P1 forwarding and relay traffic are unencrypted. Logs mask the last two bytes of addresses.
+games. P1 forwarding and relay traffic are unencrypted.
 
 Reports use the same match ID for P1 through P4. Clients can disable match and desync reports with
-`-net-no-stats`. A `stats` request carries match numbers (ping, input delay, waits, desyncs) and no names or chat. The server
-stores each report with the full IP address in an hourly file in `STATS_DIR`. It encrypts these files and
-uploads them to a storage bucket (`STATS_ENDPOINT`, `STATS_BUCKET`). The secrets are `B2_KEY_ID`, `B2_APP_KEY`
-and `STATS_FILE_KEY`. On start the container restores the current hour's file from the bucket.
+`-net-no-stats`. A `stats` request carries match numbers (ping, input delay, waits, desyncs). After a desync,
+`desync` pieces carry the game state and the active mods and global scripts. Neither report includes player names or chat.
 
-After a desync the game also sends `desync` pieces, which the server stores with the full IP address like the stats:
-the game's own log of that desync (the state of the game at that moment) and which mods and global scripts are on,
-with no names or chat.
+The server uses the source address in memory for networking and rate limits. Before queuing either kind of
+report for storage, it replaces the source address with a pseudonymous ID. Reports from the same public IPv4
+address share one ID across ports and matches until restart. Multiple players behind a router can share an ID.
+The reporting tool counts distinct IDs, which cannot reliably measure distinct people.
+
+At startup the server draws a new 256-bit key from `/dev/urandom` and keeps it only in memory.
+It stores the first 128 bits of HMAC-SHA-256 over a label and the four address bytes. The labels
+`src1` for telemetry and `log1` for operational logs produce separate IDs. The archive key cannot reproduce them.
+Anyone administering the live server can still observe incoming addresses.
+
+The server writes hourly files in `STATS_DIR`, encrypts them with `STATS_FILE_KEY` and uploads them to
+`STATS_ENDPOINT` and `STATS_BUCKET` using `B2_KEY_ID` and `B2_APP_KEY`. Restoring the current hour at startup
+replaces old address fields with `legacy`. Earlier archives and retained object versions can still contain
+addresses. The reporting tool excludes those fields from summaries.
 
 ## Known limits
 

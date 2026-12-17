@@ -64,6 +64,14 @@ check "restore sends no upload" '! rg -q -- "--upload-file" "$T/log"'
 check "key not in restore curl args" '! rg -q testkey "$T/log"'
 
 reset
+id=src1_0123456789abcdef0123456789abcdef
+printf '1\t192.0.2.1\tv=1\tmatch=a\n2\t192.0.2.1\tdesync\tdata=YWJj\n3\t%s\tv=1\n' "$id" |
+  openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:STATS_FILE_KEY -out "$T/mixed.enc"
+FAKE_GET="$T/mixed.enc" STATS_CURL="$T/fakecurl" sh "$here/upload_stats.sh" restore
+printf '1\tlegacy\tv=1\tmatch=a\n2\tlegacy\tdesync\tdata=YWJj\n3\t%s\tv=1\n' "$id" > "$T/expected"
+check "restore removes legacy IPs from stats and desyncs and retains source IDs" 'cmp "$T/expected" "$T/stats/$cur.log"'
+
+reset
 STATS_CURL="$T/failcurl" sh "$here/upload_stats.sh" restore
 check "failed GET leaves no file" '[ -z "$(ls "$T/stats")" ]'
 echo garbage > "$T/get.bad"

@@ -2927,6 +2927,17 @@ bool NetLockstep::KeepWaiting(Clock::time_point waitStart, Clock::time_point& la
 			reason = awaitingLaunch && s_LocalPlayer ? "The host didn't respond. Disconnected." : "The match stopped progressing.";
 		}
 		const char* end = s_PeerIsGone ? "left" : "lost";
+		if (!s_PeerIsGone) {
+			const double waitedMS = std::chrono::duration<double, std::milli>(now - waitStart).count();
+			s_Log << std::format("Lockstep timeout: update {} loading {} silent {} stalled {} waited {:.0f} ms last heard {:.0f} ms ago.",
+			                     s_SimUpdate, isLoading, wait.silent, wait.stalled, waitedMS, std::chrono::duration<double, std::milli>(now - wait.heard).count()) << std::endl;
+			// A terminal wait returns before the normal update counters run.
+			if (!isLoading && s_WaitCountingStart) {
+				s_WaitedMS += waitedMS;
+				s_StalledMS += waitedMS;
+				++s_StalledUpdateCount;
+			}
+		}
 		s_PeerIsGone = true;
 		s_WaitText.clear();
 		EndGame(reason, end);

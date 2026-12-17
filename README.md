@@ -141,13 +141,17 @@ If you want to change the buildtype afterwards, you can use `meson configure --b
 
 Multiplayer supports LAN games and online games through a lobby server. LAN play works without a server or an internet connection.
 
-* To host, open **Multiplayer → Host Game**. Choose an activity, select **Host on LAN**, **Online (listed)** or **Online (code only)**, then pick a site on the planet. You can also host from Scenario Battle using the Multiplayer dropdown. For an online game, use **Copy** to share the six-character lobby code. Online names can contain up to 32 letters and digits.
+* To host, open **Multiplayer → Host Game**. Choose an activity, select **Host on LAN**, **Online (listed)** or **Online (code only)**, then pick a site on the planet. You can also host from Scenario Battle using the Multiplayer dropdown. For an online game, use **Copy** to share the six-character lobby code.
+
+* If you haven't chosen a name, the game suggests a random one like `MonsualMegaCrab`. It stays the same until you quit. Press Enter to accept it when hosting online, or type your own name to save it. Names can contain up to 32 letters and digits.
 
 * To join, open **Multiplayer**, filter by **LAN** or **Online**, select a game and click **Join Game**. For a private game, enter its code and click **Join by code**. Spaces and lowercase letters are accepted. Use the same game build as the host.
 
 * In the lobby, click the team you want under your player number. Guests click **Ready** once the setup looks right. If the host changes the setup, check it again and ready up. Lobby and match chat support printable ASCII and Russian, Ukrainian and Belarusian letters. Each message can contain up to 80 characters.
 
-* If a mod differs, the host and guest compare checksums and exchange the first differing relative file name or the declared game versions. File contents stay on each computer. Match the indicated files and restart the game to reload them.
+* Use the same enabled mods in the same order. Extra disabled mods are fine. Loaded mods can change which units the game picks at random. If the lobby flags an extra mod, disable it in Mod Manager and restart.
+
+* The lobby ignores differences in a mod's `SupportedGameVersion` value once both games have accepted it. If mod files differ, the host and guest compare checksums to identify the first differing relative file name. File contents stay on each computer. Match the indicated files and restart the game to reload them.
 
 * Other players’ lobby names appear above the health of the actors they control. Your own actor and AI units stay unlabeled. Enemy names follow fog of war and the enemy HUD setting.
 
@@ -161,7 +165,9 @@ Multiplayer supports LAN games and online games through a lobby server. LAN play
 
 * The lobby server sees both players' IP addresses, and relayed traffic passes through it unencrypted. When someone joins an Online game, from the list or by code, the server sends them the host's internet and local network addresses, and sends the host theirs. This happens before the two games connect, so it also happens in relayed games. The list itself has no addresses (only code, name, Activity, Scene and whether the game is full), but anyone can join a listed game that has room. See `Tools/lobby_server/README.md`.
 
-* Opening the Multiplayer screen contacts the server, even to join a LAN game. Hosting `Online` or `Online (code only)` does too. Hosting on the LAN doesn't. Every multiplayer match (lockstep), including LAN and direct ones, also reports match numbers (ping, input delay, waits, desyncs) and the player's IP address to the multiplayer server. After a desync it also sends the state of the game at that moment and which mods and global scripts are on. No names or chat. Single player reports nothing.
+* Opening the Multiplayer screen contacts the server, even to join a LAN game. Hosting `Online` or `Online (code only)` does too. Hosting on the LAN doesn't. By default, multiplayer matches including LAN and direct games report ping, input delay, waits and desyncs. After a desync the game also sends game state and the active mods and global scripts. Reports exclude player names and chat. Use `-net-no-stats` to disable reports. Single player reports nothing.
+
+* The lobby server sees the source IP when it receives a report. The updated server stores a keyed identifier for that address in both match and desync records. Reports from a shared address have the same ID until the server restarts. Earlier archives and servers running older code may still store IP addresses.
 
 * `LobbyServerAddress` in `Settings.ini` (`host:port`) points the game at another server, which you can run from the source in `Tools/lobby_server`. The default is `cccp-mp.fly.dev:27650`. Setting it to `-` turns online play off, and the game then contacts no server.
 

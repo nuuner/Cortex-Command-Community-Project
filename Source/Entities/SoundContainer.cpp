@@ -35,6 +35,7 @@ void SoundContainer::Clear() {
 	m_TopLevelSoundSet->Destroy();
 
 	m_PlayingChannels.clear();
+	m_LoopRequested = false;
 	m_SoundOverlapMode = SoundOverlapMode::OVERLAP;
 
 	m_BusRouting = BusRouting::SFX;
@@ -65,6 +66,7 @@ int SoundContainer::Create(const SoundContainer& reference) {
 	m_TopLevelSoundSet->Create(*reference.m_TopLevelSoundSet);
 
 	m_PlayingChannels.clear();
+	m_LoopRequested = false;
 	m_SoundOverlapMode = reference.m_SoundOverlapMode;
 
 	m_BusRouting = reference.m_BusRouting;
@@ -301,8 +303,18 @@ void SoundContainer::SetPaused(bool paused) {
 	}
 }
 
+void SoundContainer::PlayIfIdle(const Vector& position) {
+	if (IsBeingPlayed()) {
+		// A previous stop can still be pending in the mixer on just one machine.
+		m_LoopRequested = m_Loops == -1;
+	} else {
+		Play(position);
+	}
+}
+
 bool SoundContainer::Play(int player) {
 	if (HasAnySounds()) {
+		m_LoopRequested = m_Loops == -1;
 		m_WasFadedOut = false;
 		if (IsBeingPlayed()) {
 			if (m_SoundOverlapMode == SoundOverlapMode::RESTART) {
@@ -317,6 +329,7 @@ bool SoundContainer::Play(int player) {
 }
 
 bool SoundContainer::Stop(int player) {
+	m_LoopRequested = false;
 	return (HasAnySounds() && IsBeingPlayed()) ? g_AudioMan.StopSoundContainerPlayingChannels(this, player) : false;
 }
 
@@ -325,6 +338,7 @@ bool SoundContainer::Restart(int player) {
 }
 
 void SoundContainer::FadeOut(int fadeOutTime) {
+	m_LoopRequested = false;
 	if (!m_WasFadedOut && IsBeingPlayed()) {
 		m_WasFadedOut = true;
 		return g_AudioMan.FadeOutSoundContainerPlayingChannels(this, fadeOutTime);

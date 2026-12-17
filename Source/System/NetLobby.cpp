@@ -3,6 +3,7 @@
 #include "ActivityMan.h"
 #include "GameActivity.h"
 #include "InputScheme.h"
+#include "LuaMan.h"
 #include "UInputMan.h"
 #include "NetLockstep.h"
 #include "NetRules.h"
@@ -68,7 +69,6 @@ namespace {
 	const std::string c_CheckingModFilesLine = "checking mod files"; //!< The agreement line that says this machine's mods aren't hashed yet. Doesn't start with "mod ", which the match report takes for a mod.
 	struct ModFiles {
 		uint64_t hash = 0;
-		std::string supportedVersion;
 		std::vector<std::pair<std::string, uint64_t>> prefixes; // Running hash after each file, in name order.
 	};
 	std::shared_future<std::map<std::string, ModFiles>> s_ModFileHashes; //!< A hash of each mod's files by its file name, made in the background the first time the lobby is used. Mods don't change while the game runs.
@@ -79,11 +79,33 @@ namespace {
 		return std::string(text.begin(), text.end());
 	}
 
+	// DataModule already validated this declaration. Only normalize the exact version it read.
+	void NormalizeSupportedVersion(std::string& content, std::string_view version) {
+		constexpr std::string_view key = "\tSupportedGameVersion";
+		for (size_t pos = content.find(key); pos != std::string::npos; pos = content.find(key, pos + key.size())) {
+			if (pos && content[pos - 1] != '\n') {
+				continue;
+			}
+			const auto end = content.find('\n', pos);
+			auto line = std::string_view(content).substr(pos, end - pos);
+			line = line.substr(0, line.find("//"));
+			const auto equals = line.find_first_not_of(' ', key.size());
+			if (equals == line.npos || line[equals] != '=') {
+				continue;
+			}
+			const auto start = line.find_first_not_of(' ', equals + 1);
+			if (start != line.npos && line.substr(start, line.find_last_not_of(' ') - start + 1) == version) {
+				content.erase(pos + key.size(), line.size() - key.size());
+				return;
+			}
+		}
+	}
+
 	/// Hashes the files of a mod that decide how its things play out: the INI that the game loaded from it, and its Lua and images. Not sounds or documents, which may differ, nor INI that the mod didn't load, like settings that its scripts write. Line endings don't count, so a Windows checkout with CRLF still matches.
 	/// @param folder The mod's folder, from the working directory.
 	/// @param filesRead The files that the game read, from the working directory with forward slashes, as Reader::GetModuleFilesRead gives them. Those outside the folder are left out.
 	/// @return The hash and the checkpoints used to locate a difference.
-	ModFiles HashModFiles(const std::string& folder, const std::set<std::string>& filesRead) {
+	ModFiles HashModFiles(const std::string& folder, const std::set<std::string>& filesRead, std::string_view supportedVersion = {}) {
 		struct File {
 			std::string Name; //!< Path in the mod, which goes into the hash.
 			std::filesystem::path Path;
@@ -121,6 +143,9 @@ namespace {
 			std::string content{std::istreambuf_iterator<char>(stream), {}};
 			if (file.IsText) {
 				std::erase(content, '\r');
+				if (!supportedVersion.empty() && (StringsEqualCaseInsensitive(file.Name, "Index.ini") || StringsEqualCaseInsensitive(file.Name, "MergedIndex.ini"))) {
+					NormalizeSupportedVersion(content, supportedVersion);
+				}
 			}
 			hasher.AddBytes(content.data(), content.size());
 			result.prefixes.emplace_back(std::move(file.Name), hasher.GetHash());
@@ -147,8 +172,7 @@ namespace {
 			std::map<std::string, ModFiles> hashes;
 			for (const auto& [fileName, folder, version]: mods) {
 				try {
-					hashes[fileName] = HashModFiles(folder, filesRead);
-					hashes[fileName].supportedVersion = version;
+					hashes[fileName] = HashModFiles(folder, filesRead, version);
 				} catch (const std::exception&) {
 					// A mod that can't be read counts as one the other machine doesn't have the same of, rather than ending the game.
 					hashes[fileName] = {};
@@ -216,14 +240,14 @@ namespace {
 		size_t Step() const { return (end - first + 31) / 32; }
 
 		std::string Header() const {
-			return "modcheck\n" + mod + "\n" + (!started ? "version" : std::format("{} {}", first, end)) + "\n";
+			return "modcheck\n" + mod + "\n" + (!started ? "count" : std::format("{} {}", first, end)) + "\n";
 		}
 
 		std::string Message() const {
 			const auto& list = files->prefixes;
 			auto text = Header();
 			if (!started) {
-				return text + std::to_string(list.size()) + " " + files->supportedVersion;
+				return text + std::to_string(list.size());
 			}
 			if (first == end) {
 				if (first == list.size()) {
@@ -245,16 +269,8 @@ namespace {
 			const auto& list = files->prefixes;
 			const auto label = mod.substr(0, 40) + "/";
 			if (!started) {
-				const auto space = message.find(' ');
 				size_t count;
-				if (space == message.npos || !ReadNumber(message.substr(0, space), count)) {
-					return;
-				}
-				const auto other = message.substr(space + 1);
-				const auto& version = files->supportedVersion;
-				if (!version.empty() && version.size() <= 20 && !other.empty() && other != version && other.size() <= 20 &&
-				    other.find_first_not_of("0123456789.-+ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") == other.npos) {
-					detail = std::format("{}Index.ini differs. SupportedGameVersion is {} for you and {} for {}.", label, version, other, peer);
+				if (!ReadNumber(message, count)) {
 					return;
 				}
 				started = true;
@@ -2284,13 +2300,13 @@ std::string NetLobby::GetAgreementText() {
 	text << "game resolution\t" << g_WindowMan.GetResX() << " x " << g_WindowMan.GetResY() << "\n";
 	text << "setting DeltaTime\t" << g_TimerMan.GetDeltaTimeSecs() << "\n";
 	text << "setting EnableCrabBombs\t" << g_SettingsMan.CrabBombsEnabled() << "\n";
-	text << "setting CrabBombThreshold\t" << g_SettingsMan.GetCrabBombThreshold() << "\n";
+	text << "setting CrabBombThreshold\t" << (g_SettingsMan.CrabBombsEnabled() ? g_SettingsMan.GetCrabBombThreshold() : 0) << "\n";
 	text << "setting AutomaticGoldDeposit\t" << g_SettingsMan.GetAutomaticGoldDeposit() << "\n";
 	text << "setting DisableLuaJIT\t" << g_SettingsMan.DisableLuaJIT() << "\n";
 	text << "setting RecommendedMOIDCount\t" << g_SettingsMan.RecommendedMOIDCount() << "\n";
 	text << "setting PathFinderGridNodeSize\t" << g_SettingsMan.GetPathFinderGridNodeSize() << "\n";
 	text << "setting AIUpdateInterval\t" << g_SettingsMan.GetAIUpdateInterval() << "\n";
-	text << "setting NumberOfLuaStatesOverride\t" << g_SettingsMan.GetNumberOfLuaStatesOverride() << "\n";
+	text << "setting Lua state count\t" << g_LuaMan.GetThreadedScriptStates().size() << "\n";
 	text << "setting EnableLuaDebugging\t" << g_SettingsMan.EnableLuaDebugging() << "\n";
 	text << "setting SubPieMenuHoverOpenDelay\t" << g_SettingsMan.GetSubPieMenuHoverOpenDelay() << "\n";
 	text << "setting ScrapCompactingHeight\t" << g_SceneMan.GetScrapCompactingHeight() << "\n";
@@ -2299,7 +2315,9 @@ std::string NetLobby::GetAgreementText() {
 	text << "setting MaxUnheldItems\t" << g_MovableMan.GetMaxDroppedItems() << "\n";
 	std::set<std::string> globalScripts;
 	for (const auto& [scriptName, enabled]: g_SettingsMan.GetEnabledGlobalScriptMap()) {
-		if (enabled) {
+		// Settings can retain scripts from disabled or removed mods. Lookup can fall back to another module.
+		const auto* script = enabled ? g_PresetMan.GetEntityPreset("GlobalScript", scriptName) : nullptr;
+		if (script && script->GetModuleAndPresetName() == scriptName) {
 			globalScripts.insert(scriptName);
 		}
 	}
@@ -2390,11 +2408,17 @@ bool NetLobby::CheckModFilesAgreement() {
 	const auto extra = HashModFiles(Utf8Path(folder), filesRead);
 	auto missing = compare(changedFiles, extra);
 	expect("extra file attributed", missing.first == "You are missing Mappack.rte/Effects/Extra.lua." && missing.second == "Host is missing Mappack.rte/Effects/Extra.lua.");
-	original.supportedVersion = "6.0.0";
-	changedFiles.supportedVersion = "7.0.0";
-	const auto versions = compare(original, changedFiles);
-	expect("supported versions", versions.first == "Mappack.rte/Index.ini differs. SupportedGameVersion is 6.0.0 for you and 7.0.0 for Guest." &&
-	       versions.second.find("7.0.0 for you and 6.0.0 for Host") != std::string::npos);
+	write("Index.ini", "DataModule\n\tSupportedGameVersion = 7.0.0\n\tVersion = 1\n");
+	const auto supported = HashModFiles(Utf8Path(folder), filesRead, "7.0.0");
+	write("Index.ini", "DataModule\r\n\tSupportedGameVersion=7.0.1\r\n\tVersion = 1\r\n");
+	const auto patched = HashModFiles(Utf8Path(folder), filesRead, "7.0.1");
+	expect("loaded version metadata only", supported.hash == patched.hash && supported.prefixes == patched.prefixes);
+	expect("unverified version counted", HashModFiles(Utf8Path(folder), filesRead, "7.0.0").hash != supported.hash);
+	write("Effects/Extra.lua", "return 2");
+	expect("metadata doesn't mask changed Lua", compare(supported, HashModFiles(Utf8Path(folder), filesRead, "7.0.1")).first == "Mappack.rte/Effects/Extra.lua differs from Guest's copy.");
+	write("Effects/Extra.lua", "return 1");
+	write("Index.ini", "DataModule\n\tSupportedGameVersion = 7.0.1\n\tVersion = 2\n");
+	expect("mod version counted", HashModFiles(Utf8Path(folder), filesRead, "7.0.1").hash != supported.hash);
 	ModFiles many;
 	for (int i = 0; i < 1634; ++i) {
 		many.prefixes.emplace_back(std::format("Scenes/{:04}.png", i), i);
@@ -2537,17 +2561,21 @@ bool NetLobby::CheckModFilesAgreement() {
 	expect("ready", roster.Ready(123, previous.Revision, true));
 	roster.ResetReady();
 	expect("stale revision", !roster.ready && !roster.Ready(123, previous.Revision, true) && !MatchesReadySetup(previous, roster.GetSetup()));
-	expect("protocol", !AcceptsVersion(26) && AcceptsVersion(27));
+	expect("protocol", !AcceptsVersion(27) && AcceptsVersion(28));
 	g_PresetMan.Destroy();
 	System::EnableFilePathCaseSensitivity(caseSensitive);
 	std::filesystem::current_path(cwd);
 	std::filesystem::remove_all(folder);
 
 	std::string ownText = "mod Mappack.rte\tversion 1, copy 00a1b2\n";
+	const auto superset = ownText + "mod Extra.rte\tversion 1, copy 123456\nglobal script Extra.rte/Foo\ton\n";
+	expect("extra loaded mod", !Agrees(superset, ownText) && DescribeDisagreement(superset, ownText, "Host").find("Disable Extra.rte") != std::string::npos);
+	expect("required mod", DescribeDisagreement(ownText, superset, "Host").find("Extra.rte") != std::string::npos);
 	expect("platform mismatch", DescribeDisagreement("system\tmacOS or Linux\n", "system\tWindows 64-bit\n", "Renkar").find("different system") != std::string::npos);
 	expect("resolution mismatch", DescribeDisagreement("game resolution\t960 x 540\n", "game resolution\t640 x 360\n", "Renkar").find("different game resolution") != std::string::npos);
-	expect("simulation version", DescribeDisagreement("multiplayer version\t27\n", "multiplayer version\t26\n", "Renkar").find("different multiplayer version") != std::string::npos);
+	expect("simulation version", DescribeDisagreement("multiplayer version\t28\n", "multiplayer version\t27\n", "Renkar").find("different multiplayer version") != std::string::npos);
 	expect("unfinished agreement", !Agrees("checking mod files\tyes\n", "checking mod files\tyes\n"));
+	expect("waiting for identity", DescribeDisagreement(ownText, "", "") == "Waiting for compatibility checks.");
 	std::string differingMod;
 	expect("names the mod", DescribeDisagreement(ownText, "mod Mappack.rte\tversion 1, copy 00c3d4\n", "Renkar", &differingMod) == "Comparing Mappack.rte files with Renkar.");
 	expect("selects the differing mod", differingMod == "Mappack.rte");
@@ -2561,6 +2589,9 @@ std::string NetLobby::DescribeDisagreement(const std::string& ownText, const std
 	}
 	if (Agrees(ownText, peerText)) {
 		return "";
+	}
+	if (peerText.empty()) {
+		return "Waiting for compatibility checks.";
 	}
 	auto readValues = [](const std::string& text) {
 		std::map<std::string, std::string> values;
@@ -2586,7 +2617,7 @@ std::string NetLobby::DescribeDisagreement(const std::string& ownText, const std
 		if (ownValues.contains("invalid scene")) {
 			return "Cannot verify " + map + ". Reload the game after saving or installing the map.";
 		}
-		return map + (IsHosting() ? " differs from " + peerName + "'s copy." : " differs from the host’s copy.") + " Install the same map version.";
+		return map + (IsHosting() ? " differs from " + peerName + "'s copy." : " differs from the host's copy.") + " Install the same map version.";
 	}
 	if (ownValues.contains(c_CheckingModFilesLine)) {
 		return "Checking your mods' files.";
@@ -2596,6 +2627,19 @@ std::string NetLobby::DescribeDisagreement(const std::string& ownText, const std
 	}
 	// The other machine is not to be trusted with how much text it gets shown.
 	auto shown = [](const std::string& text) { return text.substr(0, 48); };
+	// A mod can also add global scripts. Resolve the mod list first.
+	for (const auto& [key, value]: ownValues) {
+		if (key.starts_with("mod ") && key != "mod loading order" && !peerValues.contains(key)) {
+			const auto mod = shown(key.substr(4));
+			return IsHosting() ? peerName + " needs to install or enable " + mod + " and restart." : "Disable " + mod + " in Mod Manager and restart to match the host.";
+		}
+	}
+	for (const auto& [key, value]: peerValues) {
+		if (key.starts_with("mod ") && key != "mod loading order" && !ownValues.contains(key)) {
+			const auto mod = shown(key.substr(4));
+			return IsHosting() ? peerName + " needs to disable " + mod + " and restart." : "Install or enable " + mod + " and restart to match the host.";
+		}
+	}
 	// What only one of the two has comes first, since a mod that one is missing also throws off the loading order.
 	for (const auto& [name, value]: ownValues) {
 		if (!peerValues.contains(name)) {
@@ -2656,7 +2700,7 @@ std::string NetLobby::GetDisagreement() {
 			}
 		}
 		if (!player.compatible) {
-			return player.name + " doesn't match the host's game.";
+			return "Waiting for " + player.name + " to match the host's game.";
 		}
 	}
 	return local.compatible ? "" : "Waiting for compatibility checks.";
@@ -2677,19 +2721,33 @@ std::string NetLobby::GetPlayerName() {
 		name = testName; // For trying things out with two games on one machine, which would both be called the same.
 	} else if (HasPlayerName()) {
 		name = g_SettingsMan.GetPlayerNetworkName();
-	} else {
-		char host[256] = {};
-		gethostname(host, sizeof(host) - 1);
-		name = host;
-		name = name.substr(0, name.find('.'));
 	}
 	name = SettingsMan::PlayerNameSafe(name);
-	return name.empty() ? "Player" : name;
+	if (!name.empty()) {
+		return name;
+	}
+
+	// Pair a stock location with a unit or piece of gear once per process, outside the simulation RNG.
+	static const auto fallback = [] {
+		constexpr std::string_view places[] = {
+		    "Alezer", "Bessor", "Burraki", "Buskur", "Croco", "Danosia", "Dvorak", "Eleann",
+		    "Irthan", "Isoun", "Ketanot", "Kyndal", "Metra", "Monsual", "Imdunt", "Zyss",
+		    "Niylar", "Oshqi", "Paeterra", "Rackur", "Rayvord", "Rhias", "Slodran", "Tithur",
+		    "Treadur", "Turon", "Vesod", "Volar", "Yskely", "Zekarra", "Maginot", "Doainar"};
+		constexpr std::string_view callsigns[] = {
+		    "Bandit", "Brain", "Clone", "Commander", "Dummy", "Hivemind", "Jumper", "Raider",
+		    "Ronin", "Medic", "Sniper", "Skeleton", "Warrior", "Whitebot", "Crab", "MegaCrab",
+		    "Drone", "Turret", "Rocklet", "Dropship", "Digger", "Gunsword", "Blaster", "Lancer",
+		    "Rocket", "Mauler", "Boomstick", "Pulsar", "Nailgun", "Shovel", "Dreadnought", "Engineer"};
+		const auto roll = NewID();
+		return std::format("{}{}", places[roll % std::size(places)], callsigns[(roll / std::size(places)) % std::size(callsigns)]);
+	}();
+	return fallback;
 }
 
 void NetLobby::SetPlayerName(const std::string& name) {
 	std::string clean = SettingsMan::PlayerNameSafe(name);
-	if (clean.empty()) {
+	if (clean.empty() || clean == GetPlayerName()) {
 		return;
 	}
 	g_SettingsMan.SetPlayerNetworkName(clean);

@@ -1,6 +1,7 @@
 // Make sure that binding definition files are always set to NOT use pre-compiled headers and conformance mode (/permissive) otherwise everything will be on fire!
 
 #include "LuaBindingRegisterDefinitions.h"
+#include "NetLockstep.h"
 
 #include "PieSlice.h"
 #include "SoundSet.h"
@@ -1324,7 +1325,7 @@ LuaBindingRegisterFunctionDefinitionForType(EntityLuaBindings, SoundContainer) {
 	    .addFunction("GetTopLevelSoundSet", &SoundContainer::GetTopLevelSoundSet)
 	    .addFunction("SetTopLevelSoundSet", &SoundContainer::SetTopLevelSoundSet)
 	    .addFunction("GetAudibleVolume", &SoundContainer::GetAudibleVolume)
-	    .addFunction("IsBeingPlayed", &SoundContainer::IsBeingPlayed)
+	    .addFunction("IsBeingPlayed", +[](const SoundContainer& sound) { return sound.IsPlayingForScript(NetLockstep::IsActive()); })
 	    .addFunction("Play", (bool(SoundContainer::*)()) & SoundContainer::Play)
 	    .addFunction("Play", (bool(SoundContainer::*)(const int player)) & SoundContainer::Play)
 	    .addFunction("Play", (bool(SoundContainer::*)(const Vector& position)) & SoundContainer::Play)

@@ -3,7 +3,7 @@ mod state;
 
 use std::fs::{create_dir_all, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
-use std::net::{SocketAddr, SocketAddrV4, ToSocketAddrs, UdpSocket};
+use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const DEFAULT_BIND: &str = "0.0.0.0:27650";
@@ -38,7 +38,7 @@ fn stats_file(unix: u64) -> String {
     )
 }
 
-fn store_stats(dir: &str, lines: &[(SocketAddrV4, String)]) -> std::io::Result<()> {
+fn store_stats(dir: &str, lines: &[(String, String)]) -> std::io::Result<()> {
     create_dir_all(dir)?;
     let unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -48,8 +48,8 @@ fn store_stats(dir: &str, lines: &[(SocketAddrV4, String)]) -> std::io::Result<(
         .append(true)
         .open(std::path::Path::new(dir).join(stats_file(unix)))?;
     let mut text = String::new();
-    for (from, line) in lines {
-        text += &format!("{unix}\t{}\t{line}\n", from.ip());
+    for (source, line) in lines {
+        text += &format!("{unix}\t{source}\t{line}\n");
     }
     file.write_all(text.as_bytes())
 }

@@ -1417,7 +1417,8 @@ MovableObject* MovableMan::RemoveParticle(MovableObject* pMOToRem) {
 }
 
 void MovableMan::AddActorToTeamRoster(Actor* pActorToAdd) {
-	if (!pActorToAdd) {
+	// A repaired corpse is still an Actor by type, but belongs to the particle list.
+	if (!IsActor(pActorToAdd)) {
 		return;
 	}
 
@@ -1982,19 +1983,29 @@ void MovableMan::Update() {
 
 	DeterminismCheckSimState("Threaded scripts updated");
 
+	const bool trace = DeterminismChecker::KeepingHistory();
+	auto step = [trace](MovableObject* object, std::string_view phase, auto action) {
+		const auto before = trace ? g_RandomGenerator.DrawCount() : 0;
+		(object->*action)();
+		if (trace && g_RandomGenerator.DrawCount() != before) {
+			DeterminismChecker::RecordDraws(*object, phase, g_RandomGenerator.DrawCount() - before);
+		}
+	};
+	auto updateObject = [&](MovableObject* object) {
+		step(object, "Update", &MovableObject::Update);
+		g_PerformanceMan.StartPerformanceMeasurement(PerformanceMan::ScriptsUpdate);
+		step(object, "UpdateScripts", &MovableObject::UpdateScripts);
+		g_PerformanceMan.StopPerformanceMeasurement(PerformanceMan::ScriptsUpdate);
+		step(object, "ApplyImpulses", &MovableObject::ApplyImpulses);
+	};
+
 	{
 		{
 			ZoneScopedN("Actors Update");
 
 			g_PerformanceMan.StartPerformanceMeasurement(PerformanceMan::ActorsUpdate);
 			for (Actor* actor: m_Actors) {
-				actor->Update();
-
-				g_PerformanceMan.StartPerformanceMeasurement(PerformanceMan::ScriptsUpdate);
-				actor->UpdateScripts();
-				g_PerformanceMan.StopPerformanceMeasurement(PerformanceMan::ScriptsUpdate);
-
-				actor->ApplyImpulses();
+				updateObject(actor);
 			}
 			g_PerformanceMan.StopPerformanceMeasurement(PerformanceMan::ActorsUpdate);
 		}
@@ -2005,13 +2016,7 @@ void MovableMan::Update() {
 			int count = 0;
 			int itemLimit = m_Items.size() - m_MaxDroppedItems;
 			for (iIt = m_Items.begin(); iIt != m_Items.end(); ++iIt, ++count) {
-				(*iIt)->Update();
-
-				g_PerformanceMan.StartPerformanceMeasurement(PerformanceMan::ScriptsUpdate);
-				(*iIt)->UpdateScripts();
-				g_PerformanceMan.StopPerformanceMeasurement(PerformanceMan::ScriptsUpdate);
-
-				(*iIt)->ApplyImpulses();
+				updateObject(*iIt);
 				if (count <= itemLimit) {
 					(*iIt)->SetToSettle(true);
 				}
@@ -2023,14 +2028,8 @@ void MovableMan::Update() {
 
 			g_PerformanceMan.StartPerformanceMeasurement(PerformanceMan::ParticlesUpdate);
 			for (MovableObject* particle: m_Particles) {
-				particle->Update();
-
-				g_PerformanceMan.StartPerformanceMeasurement(PerformanceMan::ScriptsUpdate);
-				particle->UpdateScripts();
-				g_PerformanceMan.StopPerformanceMeasurement(PerformanceMan::ScriptsUpdate);
-
-				particle->ApplyImpulses();
-				particle->RestDetection();
+				updateObject(particle);
+				step(particle, "RestDetection", &MovableObject::RestDetection);
 				// Copy particles that are at rest to the terrain and mark them for deletion.
 				if (particle->IsAtRest()) {
 					particle->SetToSettle(true);
@@ -2043,19 +2042,23 @@ void MovableMan::Update() {
 			ZoneScopedN("Post Update");
 
 			for (Actor* actor: m_Actors) {
-				actor->PostUpdate();
+				step(actor, "PostUpdate", &MovableObject::PostUpdate);
 			}
 
 			for (MovableObject* item: m_Items) {
-				item->PostUpdate();
+				step(item, "PostUpdate", &MovableObject::PostUpdate);
 			}
 
 			for (MovableObject* particle: m_Particles) {
-				particle->PostUpdate();
+				step(particle, "PostUpdate", &MovableObject::PostUpdate);
 			}
 		}
 	} // namespace RTE
 
+	// Keep the pre-travel state and the outcome before deletion or settling can erase the evidence.
+	if (trace) {
+		DeterminismChecker::RecordParticles(m_Particles, m_AddedParticles);
+	}
 	DeterminismCheckSimState("MOs updated");
 
 	//////////////////////////////////////////////////////////////////////

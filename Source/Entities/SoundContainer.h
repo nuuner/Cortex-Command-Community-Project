@@ -118,6 +118,11 @@ namespace RTE {
 		/// @return Whether any sounds are playing.
 		bool IsBeingPlayed() const { return !m_PlayingChannels.empty(); }
 
+		// In lockstep, losing a local mixer channel must not change when a scripted weapon fires.
+		bool IsPlayingForScript(bool lockstep) const { return lockstep && m_Loops == -1 ? m_LoopRequested : IsBeingPlayed(); }
+
+		void PlayIfIdle(const Vector& position);
+
 		/// Adds a channel index to the SoundContainer's collection of playing channels.
 		/// @param channel The channel index to add.
 		void AddPlayingChannel(int channel) { m_PlayingChannels.insert(channel); }
@@ -362,6 +367,7 @@ namespace RTE {
 		float m_Volume; //!< The current natural volume of this SoundContainer's sounds.
 
 		bool m_WasFadedOut; //!< Whether this SoundContainer has had its current playing sounds faded out or not.
+		bool m_LoopRequested;
 		bool m_Paused; //!< Whether this SoundContainer is paused or not.
 		float m_MusicPreEntryTime; //!< The time in MS before the music starts in this SoundContainer.
 		float m_MusicExitTime; //!< The time position in MS at which the music ends in this SoundContainer.

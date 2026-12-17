@@ -4,6 +4,8 @@ use crate::proto::{
     parse, parse_data, AdmissionUpdate, GameLine, Reply, Request, CODE_ALPHABET, CODE_LEN,
     DATA_PREFIX, MAGIC,
 };
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::Duration;
@@ -220,6 +222,7 @@ impl Quota {
 /// `put` and `detach` touch, so they cannot drift from it.
 pub struct State {
     random: Box<dyn FnMut() -> u64>,
+    source_mac: Hmac<Sha256>,
     games: HashMap<String /* secret */, Game>,
     codes: HashMap<String /* code */, String /* secret */>,
     /// Listed games by code: the stable order of the list.
@@ -262,17 +265,12 @@ pub struct State {
     budget_logged: (Option<Duration>, Option<Duration>),
     log: Vec<String>,
     /// Accepted `stats` lines not yet taken.
-    stats: Vec<(SocketAddrV4, String)>,
+    stats: Vec<(String, String)>,
     stats_quota: Quota,
     desync_quota: Quota,
     /// Games `list` looked at, for the complexity test.
     #[cfg(test)]
     visited: std::cell::Cell<usize>,
-}
-
-fn short(a: Ipv4Addr) -> String {
-    let o = a.octets();
-    format!("{}.{}.x.x", o[0], o[1])
 }
 
 /// The one place the size rule lives: the replies one request causes, together, are
@@ -349,8 +347,14 @@ fn pair_ips(a: SocketAddrV4, b: SocketAddrV4) -> Vec<Ipv4Addr> {
 }
 
 impl State {
-    pub fn new(random: Box<dyn FnMut() -> u64>) -> State {
+    pub fn new(mut random: Box<dyn FnMut() -> u64>) -> State {
+        // A fresh in-memory key per server run. Archive readers never need it.
+        let mut key = [0; 32];
+        for chunk in key.chunks_exact_mut(8) {
+            chunk.copy_from_slice(&random().to_le_bytes());
+        }
         State {
+            source_mac: Hmac::new_from_slice(&key).unwrap(),
             random,
             games: HashMap::new(),
             codes: HashMap::new(),
@@ -383,6 +387,16 @@ impl State {
         }
     }
 
+    // Separate the operational log and telemetry IDs. A port change keeps the same ID.
+    fn source_id(&self, domain: &str, ip: Ipv4Addr) -> String {
+        let mut mac = self.source_mac.clone();
+        mac.update(domain.as_bytes());
+        mac.update(&ip.octets());
+        let bytes = mac.finalize().into_bytes();
+        let id = u128::from_be_bytes(bytes[..16].try_into().unwrap());
+        format!("{domain}_{id:032x}")
+    }
+
     fn note(&mut self, line: String) {
         if self.log.len() < LOG_MAX {
             self.log.push(line);
@@ -393,7 +407,7 @@ impl State {
         std::mem::take(&mut self.log)
     }
 
-    pub fn take_stats(&mut self) -> Vec<(SocketAddrV4, String)> {
+    pub fn take_stats(&mut self) -> Vec<(String, String)> {
         std::mem::take(&mut self.stats)
     }
 
@@ -578,8 +592,8 @@ impl State {
         let (joiner, host) = (s.joiner, s.host);
         self.note(format!(
             "relay ended {} <-> {}, {} / {} bytes",
-            short(*joiner.ip()),
-            short(*host.ip()),
+            self.source_id("log1", *joiner.ip()),
+            self.source_id("log1", *host.ip()),
             relay.from_joiner.bytes,
             relay.from_host.bytes
         ));
@@ -680,7 +694,7 @@ impl State {
         e.1 = e.1.saturating_add(1);
         let n = e.1;
         if n == REQUESTS_PER_SEC_PER_IP + 1 {
-            self.note(format!("rate limit hit by {}", short(ip)));
+            self.note(format!("rate limit hit by {}", self.source_id("log1", ip)));
         }
         n <= REQUESTS_PER_SEC_PER_IP
     }
@@ -803,7 +817,10 @@ impl State {
                             // recreate a closed listing. Return every quota slot at once.
                             self.release_sessions(&game.code);
                             game.held_until = now + GAME_TTL;
-                            self.note(format!("disbanded game from {}", short(*from.ip())));
+                            self.note(format!(
+                                "disbanded game from {}",
+                                self.source_id("log1", *from.ip())
+                            ));
                         } else {
                             game.held_until = now + CODE_HOLD;
                         }
@@ -844,7 +861,7 @@ impl State {
                     STATS_PER_IP_PER_MIN,
                     STATS_BYTES_PER_DAY,
                 ) {
-                    self.stats.push((from, line));
+                    self.stats.push((self.source_id("src1", *from.ip()), line));
                 }
             }
             Request::Desync { line } => {
@@ -856,7 +873,7 @@ impl State {
                     DESYNC_PER_IP_PER_MIN,
                     DESYNC_BYTES_PER_DAY,
                 ) {
-                    self.stats.push((from, line));
+                    self.stats.push((self.source_id("src1", *from.ip()), line));
                 }
             }
         }
@@ -945,7 +962,10 @@ impl State {
         let total = self.expiry.len() - usize::from(was_listed);
         let mine = self.by_ip.get(from.ip()).copied().unwrap_or(0) - usize::from(was_here);
         if total >= MAX_GAMES || mine >= MAX_GAMES_PER_IP {
-            self.note(format!("host refused for {}", short(*from.ip())));
+            self.note(format!(
+                "host refused for {}",
+                self.source_id("log1", *from.ip())
+            ));
             return;
         }
         let existed = old.is_some();
@@ -985,7 +1005,10 @@ impl State {
         if existed {
             self.detach(&secret);
         } else {
-            self.note(format!("new game from {}", short(*from.ip())));
+            self.note(format!(
+                "new game from {}",
+                self.source_id("log1", *from.ip())
+            ));
         }
         self.put(secret, game);
     }
@@ -1018,7 +1041,10 @@ impl State {
             if g.full || self.occupied(&code) >= g.capacity {
                 send(&mut out, from, Reply::Full(code), budget);
             } else {
-                self.note(format!("join refused for {}", short(*from.ip())));
+                self.note(format!(
+                    "join refused for {}",
+                    self.source_id("log1", *from.ip())
+                ));
             }
             return out;
         }
@@ -1038,8 +1064,8 @@ impl State {
         if introduce(&s, &link, budget, &mut out) {
             self.note(format!(
                 "joined {} -> {}",
-                short(*from.ip()),
-                short(*host.ip())
+                self.source_id("log1", *from.ip()),
+                self.source_id("log1", *host.ip())
             ));
             self.put_session(s, link);
         }
@@ -1376,8 +1402,8 @@ impl State {
         }
         self.note(format!(
             "relayed {} <-> {}",
-            short(*joiner.ip()),
-            short(*host.ip())
+            self.source_id("log1", *joiner.ip()),
+            self.source_id("log1", *host.ip())
         ));
         send_all(out, both, budget);
     }
@@ -2129,11 +2155,11 @@ mod tests {
         assert_eq!(lan_of(&s, Duration::ZERO, &code), Some(a("9.9.9.7:55")));
     }
     #[test]
-    fn logs_hide_names_and_shorten_addresses() {
+    fn logs_hide_names_and_addresses() {
         let mut s = st();
         host(&mut s, Duration::ZERO, "9.9.3.4:1000", "-").unwrap();
         let log = s.take_log().join("\n");
-        assert!(log.contains("9.9.x.x") && !log.contains("9.9.3") && !log.contains("Bob"));
+        assert!(log.contains("log1_") && !log.contains("9.9.") && !log.contains("Bob"));
     }
     #[test]
     fn lan_of_answers_only_for_listed_games() {
@@ -3105,11 +3131,13 @@ mod tests {
         s.handle(S, a("2.2.2.2:2000"), &i.guest_data(b"12 a\n"));
         s.expire(500 * S);
         let log = s.take_log().join("\n");
-        assert!(log.contains("joined 2.2.x.x -> 1.1.x.x"));
+        let host = s.source_id("log1", Ipv4Addr::new(1, 1, 1, 1));
+        let guest = s.source_id("log1", Ipv4Addr::new(2, 2, 2, 2));
+        assert!(log.contains(&format!("joined {guest} -> {host}")));
         assert!(log.contains("relayed"));
         assert!(
-            log.contains("relay ended 1.1.x.x <-> 2.2.x.x, 0 / 49 bytes")
-                || log.contains("relay ended 2.2.x.x <-> 1.1.x.x, 49 / 0 bytes")
+            log.contains(&format!("relay ended {host} <-> {guest}, 0 / 49 bytes"))
+                || log.contains(&format!("relay ended {guest} <-> {host}, 49 / 0 bytes"))
         );
     }
     #[test]
@@ -3345,11 +3373,30 @@ mod tests {
         assert!(s.handle(S, a("1.2.3.4:5"), &stats_dgram()).is_empty());
         let got = s.take_stats();
         assert_eq!(got.len(), 1);
-        assert_eq!(got[0].0, a("1.2.3.4:5"));
+        assert_eq!(got[0].0, s.source_id("src1", *a("1.2.3.4:5").ip()));
         assert!(got[0].1.starts_with("v=1\tmatch=0123456789abcdef\tseq=1\t"));
         assert!(s.take_stats().is_empty());
         assert!(s.handle(S, a("1.2.3.4:5"), b"CCO3 stats\nv=1").is_empty());
         assert!(s.take_stats().is_empty());
+    }
+    #[test]
+    fn telemetry_ids_are_scoped_to_the_server_run() {
+        let mut s = st();
+        let ip = *a("1.2.3.4:5").ip();
+        s.handle(S, a("1.2.3.4:5"), &stats_dgram());
+        s.handle(S, a("1.2.3.4:77"), &desync_dgram());
+        s.handle(S, a("1.2.3.5:5"), &stats_dgram());
+        let rows = s.take_stats();
+        let id = &rows[0].0;
+        assert_eq!(id, &rows[1].0);
+        assert_ne!(id, &rows[2].0);
+        assert_ne!(id, &s.source_id("log1", ip));
+        let restarted = State::new(Box::new(|| 123));
+        assert_ne!(id, &restarted.source_id("src1", ip));
+        assert_eq!(
+            restarted.source_id("src1", ip),
+            "src1_16ffdec1b2854349e9a2560d22a4a9e0"
+        );
     }
     #[test]
     fn stats_are_limited_per_ip_per_minute() {
@@ -3401,7 +3448,7 @@ mod tests {
                 assert!(s.handle(now, a(from), datagram.as_bytes()).is_empty());
                 assert_eq!(
                     s.take_stats(),
-                    vec![(a(from), line)],
+                    vec![(s.source_id("src1", *a(from).ip()), line)],
                     "report {seq} of player {player}"
                 );
             }
@@ -3449,9 +3496,10 @@ mod tests {
         }
         let lines = s.take_stats();
         assert_eq!(lines.len(), 8);
-        for (i, (from, line)) in lines.iter().enumerate() {
+        for (i, (source, line)) in lines.iter().enumerate() {
+            assert_eq!(source, &lines[0].0);
             assert!(line.contains("match=0123456789abcdef\t"));
-            assert!(line.contains(&format!("player={}\t", from.port())));
+            assert!(line.contains(&format!("player={}\t", i / 2 + 1)));
             assert_eq!(line.starts_with("desync\t"), i % 2 == 1);
         }
     }
@@ -3463,7 +3511,7 @@ mod tests {
         assert_eq!(s.budget.0, before);
         let got = s.take_stats();
         assert_eq!(got.len(), 1);
-        assert_eq!(got[0].0, a("1.2.3.4:5"));
+        assert_eq!(got[0].0, s.source_id("src1", *a("1.2.3.4:5").ip()));
         assert!(got[0]
             .1
             .starts_with("desync\tv=1\tmatch=0123456789abcdef\t"));

@@ -18,10 +18,12 @@
 #include "MovableObject.h"
 #include "MovableMan.h"
 #include "MOPixel.h"
+#include "DeterminismChecker.h"
 #include "PresetMan.h"
 #include "Reader.h"
 #include "Scene.h"
 #include "SettingsMan.h"
+#include "SoundContainer.h"
 #include "Writer.h"
 
 #include "allegro.h"
@@ -121,12 +123,36 @@ bool SecurityCheck::CheckStrictReading() {
 	// An Activity isn't a SceneObject, so this is written as a save names its preset.
 	const std::string activity = "GAScripted\n\tCopyOf = Duel";
 	const std::string human = CopyText("AHuman");
+	SoundContainer loop;
+	loop.SetLoopSetting(-1);
+	loop.AddPlayingChannel(1);
+	expect("mixer alone cannot start a simulation loop", !loop.IsPlayingForScript(true) && loop.IsPlayingForScript(false));
+	loop.PlayIfIdle(Vector());
+	loop.RemovePlayingChannel(1);
+	expect("losing a mixer channel cannot stop a simulation loop", loop.IsPlayingForScript(true) && !loop.IsPlayingForScript(false));
+	loop.Stop();
+	expect("stop works without a mixer channel", !loop.IsPlayingForScript(true));
 	expect("copy texts to change", !pixel.empty() && !rotating.empty() && !human.empty());
 
 	auto colored = ReadCopy(pixel, true);
 	auto* restored = dynamic_cast<MOPixel*>(colored.entity.get());
 	expect("runtime pixel color", pixel.find("ColorIndex = ") != std::string::npos && !colored.failed && restored && restored->GetColorIndex() == 231);
 	expect("named pixel hash and guest-only particle", restored && MovableMan::CheckParticleSync(*restored));
+	if (restored) {
+		DeterminismChecker::KeepHistory(true);
+		DeterminismChecker::StartHistoryUpdate(42);
+		for (int i = 0; i < 257; ++i) {
+			DeterminismChecker::RecordDraws(*restored, "Update", 2);
+		}
+		DeterminismChecker::RecordParticles(std::deque<MovableObject*>(257, restored), {restored});
+		std::ostringstream history;
+		DeterminismChecker::WriteHistory(history, 42, "");
+		DeterminismChecker::KeepHistory(false);
+		const auto text = history.str();
+		auto has = [&](std::string_view value) { return text.find(value) != std::string::npos; };
+		expect("bounded object draws", has("draws at update 42: 256 truncated") && has("Lockstep draw: Update "));
+		expect("bounded particle history includes spawns", has("particles at update 42: 256 truncated") && has("MOPixel new pos") && has("color 231 "));
+	}
 	expect("invalid pixel color", failsWith(pixel + "\n\tColorIndex = 256", "out of bounds"));
 	expect("include", failsWith(pixel + "\n\tIncludeFile = Base.rte/Index.ini", "IncludeFile"));
 	const std::string outsidePath = "Base.rte/../../attack-test/attack.lua";
@@ -161,6 +187,12 @@ bool SecurityCheck::CheckStrictReading() {
 	expect("class name", failsWith(activity + "\n\tLuaClassName = a;b", "Lua name"));
 	ReadCopyResult realCopy = ReadCopy(human, true);
 	expect("real copy", realCopy.entity && !realCopy.failed);
+	if (auto* actor = dynamic_cast<Actor*>(realCopy.entity.get())) {
+		actor->SetTeam(Activity::TeamOne);
+		g_MovableMan.AddActorToTeamRoster(actor);
+		expect("unregistered actor kept off team roster", g_MovableMan.GetTeamRoster(Activity::TeamOne)->empty());
+		g_MovableMan.RemoveActorFromTeamRoster(actor);
+	}
 	if (realCopy.failed) {
 		std::cerr << "  because: " << realCopy.failure << std::endl;
 	}
@@ -2806,7 +2838,7 @@ bool SecurityCheck::CheckLobbyServerMessages() {
 	using Kind = Reply::Kind;
 	const std::string token = "0123456789abcdef";
 	const std::string key = "fedcba9876543210";
-	expect("online admission: simulation 27", NetLobby::c_SimVersion == 27);
+	expect("online admission: simulation 28", NetLobby::c_SimVersion == 28);
 	expect("online admission: rejects old service", Parse("CCO2 mismatch\nK7M2QX").What == Kind::None);
 	const std::string pair = "CCO3 pair\nf123456789abcdef\n42\n00000000000000ab\n3\n" + token + "\n" + key + "\n8.8.4.4:5000\n192.168.1.5:5000";
 	const Reply offer = Parse(pair);
@@ -2956,6 +2988,16 @@ bool SecurityCheck::CheckSettingsNames() {
 	const std::string path = (std::filesystem::temp_directory_path() / "cccp_names_check.ini").string();
 	const std::vector<std::pair<std::string, std::string>> cases = {{"//x", "x"}, {"/* hi", "hi"}, {"a=b", "ab"}, {"x=", "x"}, {"Mr / Blob", "MrBlob"}, {"plain name", "plainname"}};
 	bool passed = true;
+	if (!std::getenv("CCCP_NET_NAME")) {
+		g_SettingsMan.SetPlayerNetworkName("");
+		const auto generated = NetLobby::GetPlayerName();
+		NetLobby::SetPlayerName(generated);
+		passed = !NetLobby::HasPlayerName() && !generated.empty() && generated != "Player" && SettingsMan::PlayerNameSafe(generated) == generated;
+		g_SettingsMan.SetPlayerNetworkName("Dummy");
+		passed = passed && NetLobby::GetPlayerName() == generated;
+		g_SettingsMan.SetPlayerNetworkName("Chosen42");
+		passed = passed && NetLobby::HasPlayerName() && NetLobby::GetPlayerName() == "Chosen42";
+	}
 	for (const auto& [typed, expected] : cases) {
 		g_SettingsMan.SetPlayerNetworkName(typed);
 		g_SettingsMan.SetLobbyServerAddress("host.example:27650");

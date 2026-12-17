@@ -415,7 +415,8 @@ void ScenarioActivityConfigGUI::RefreshLANIcons() {
 			continue;
 		}
 		const auto team = roster.GetSetup().PlayerTeams[slot];
-		m_StatusLabels[slot]->SetText(!player.compatible ? "Mismatch" : team < 0 ? "Choosing" : !slot ? "Host" : roster.ready & (1 << slot) ? "Ready" : "Waiting");
+		// Compatibility is also false during initial checks. The message below explains any actual mismatch.
+		m_StatusLabels[slot]->SetText(!player.compatible ? "Not ready" : team < 0 ? "Choosing" : !slot ? "Host" : roster.ready & (1 << slot) ? "Ready" : "Waiting");
 		label->SetText(player.name);
 	}
 	std::array<int, 4> devices;
@@ -489,15 +490,16 @@ int ScenarioActivityConfigGUI::GetPickedReach() {
 	return m_PickedReach;
 }
 
-bool ScenarioActivityConfigGUI::StartHostingGame(NetLobby::Reach reach) {
+bool ScenarioActivityConfigGUI::StartHostingGame(NetLobby::Reach reach, bool nameConfirmed) {
 	if (!m_CanHost) {
 		return false;
 	}
 	m_HostError.clear();
 	m_MultiplayerComboBox->SetSelectedIndex(static_cast<int>(reach) + 1);
-	// Online the game goes by the player's name, so it waits for them to set one.
-	if (reach != NetLobby::Reach::LAN && !NetLobby::HasPlayerName()) {
+	if (reach != NetLobby::Reach::LAN && !nameConfirmed && !NetLobby::HasPlayerName()) {
+		m_PlayerNameTextBox->SetText(NetLobby::GetPlayerName());
 		m_GUIControlManager->GetManager()->SetFocus(m_PlayerNameTextBox);
+		m_PlayerNameTextBox->SetSelection(0, static_cast<int>(m_PlayerNameTextBox->GetText().size()));
 		return false;
 	}
 	if (!NetLobby::StartHosting(reach)) {
@@ -968,7 +970,7 @@ bool ScenarioActivityConfigGUI::Update(int mouseX, int mouseY) {
 		errorMessage = m_HostError;
 		canStart = false;
 	} else if (IsAskingForName()) {
-		errorMessage = "Set your name first, on the line below.";
+		errorMessage = "Press Enter to use this name or type your own.";
 		canStart = false;
 	}
 	// A LAN game is kept going whatever is wrong with the teams, since the player who joins is who puts that right.
@@ -1220,9 +1222,8 @@ bool ScenarioActivityConfigGUI::HandleInputEvents() {
 				}
 			} else if (guiEvent.GetControl() == m_PlayerNameTextBox && guiEvent.GetMsg() == GUITextBox::Enter) {
 				NetLobby::SetPlayerName(m_PlayerNameTextBox->GetText());
-				m_PlayerNameTextBox->SetText(NetLobby::HasPlayerName() ? NetLobby::GetPlayerName() : "");
-				if (IsAskingForName() && NetLobby::HasPlayerName()) {
-					StartHostingGame(static_cast<NetLobby::Reach>(GetPickedReach()));
+				if (IsAskingForName()) {
+					StartHostingGame(static_cast<NetLobby::Reach>(GetPickedReach()), true);
 				}
 			} else if (guiEvent.GetControl() == m_ActivityDifficultySlider) {
 				m_ActivityDifficultyLabel->SetText(" " + Activity::GetDifficultyString(m_ActivityDifficultySlider->GetValue()));

@@ -8,6 +8,8 @@
 #include "TimerMan.h"
 
 #include "Activity.h"
+#include "MOPixel.h"
+#include "Material.h"
 #include "Scene.h"
 #include "SLTerrain.h"
 
@@ -72,6 +74,9 @@ void DeterminismChecker::StartHistoryUpdate(long long simUpdate) {
 		s_History.pop_front();
 		old.Checkpoints.clear();
 		old.Travel.clear();
+		old.Draws.clear();
+		old.Particles.clear();
+		old.DrawOverflow = old.ParticleOverflow = false;
 		old.Settles.clear();
 		old.TravelOverflow = old.SettleOverflow = false;
 		s_History.push_back(std::move(old));
@@ -89,6 +94,43 @@ void DeterminismChecker::RecordTravel(int64_t id, uint64_t draws) {
 		} else {
 			update.TravelOverflow = true;
 		}
+	}
+}
+
+void DeterminismChecker::RecordDraws(const MovableObject& object, std::string_view phase, uint64_t draws) {
+	if (s_History.empty() || !draws) {
+		return;
+	}
+	auto& update = s_History.back();
+	if (update.Draws.size() >= 256) {
+		update.DrawOverflow = true;
+		return;
+	}
+	// The phase and class names are static. The object can be gone by the time the peer reports a mismatch.
+	auto& draw = update.Draws.emplace_back(object.GetUniqueID(), phase, object.GetClassName(), draws);
+	const auto& preset = object.GetPresetName();
+	const auto length = preset.copy(draw.preset, sizeof(draw.preset) - 1);
+	draw.preset[length] = '\0';
+}
+
+void DeterminismChecker::RecordParticles(const std::deque<MovableObject*>& live, const std::deque<MovableObject*>& added) {
+	if (s_History.empty()) {
+		return;
+	}
+	auto& update = s_History.back();
+	// Bound work even in particle storms and leave room for newly spawned particles.
+	constexpr size_t limit = 256;
+	const size_t liveCount = std::min(live.size(), limit - std::min(added.size(), limit / 2));
+	const size_t addedCount = std::min(added.size(), limit - liveCount);
+	update.ParticleOverflow = liveCount < live.size() || addedCount < added.size();
+	for (size_t i = 0; i < liveCount + addedCount; ++i) {
+		const bool fresh = i >= liveCount;
+		const MovableObject* p = fresh ? added[i - liveCount] : live[i];
+		const auto* pixel = typeid(*p) == typeid(MOPixel) ? static_cast<const MOPixel*>(p) : nullptr;
+		update.Particles.push_back({p->GetUniqueID(), p->GetClassName(), p->GetPrevPos().m_X, p->GetPrevPos().m_Y, p->GetPrevVel().m_X, p->GetPrevVel().m_Y,
+		                            p->GetPos().m_X, p->GetPos().m_Y, p->GetVel().m_X, p->GetVel().m_Y, p->GetRotAngle(), p->GetAngularVel(),
+		                            pixel ? pixel->GetColorIndex() : -1, pixel && pixel->GetAtom() ? pixel->GetMaterial()->GetIndex() : -1,
+		                            p->HitWhatTerrMaterial(), p->HitWhatMOID(), p->IsHFlipped(), fresh, p->ToDelete(), p->ToSettle()});
 	}
 }
 
@@ -119,6 +161,18 @@ bool DeterminismChecker::WriteHistory(std::ostream& output, long long simUpdate,
 		output << " " << id << "=" << draws;
 	}
 	output << (update->TravelOverflow ? " truncated\n" : "\n");
+	output << std::format("Lockstep draws at update {}: {}{}\n", simUpdate, update->Draws.size(), update->DrawOverflow ? " truncated" : "");
+	for (const auto& draw: update->Draws) {
+		std::string preset(draw.preset);
+		std::replace_if(preset.begin(), preset.end(), [](unsigned char c) { return c < 32; }, '_');
+		output << std::format("Lockstep draw: {} {} {} '{}' draws {}\n", draw.phase, draw.id, draw.type, preset, draw.count);
+	}
+	output << std::format("Lockstep particles at update {}: {}{}\n", simUpdate, update->Particles.size(), update->ParticleOverflow ? " truncated" : "");
+	for (const auto& p: update->Particles) {
+		output << std::format("Lockstep particle: {} {} {} pos {},{} vel {},{} -> pos {},{} vel {},{} rot {},{} flip {} color {} mat {} hitTerrain {} hitMO {} delete {} settle {}\n",
+		                      p.id, p.type, p.added ? "new" : "live", p.x0, p.y0, p.vx0, p.vy0, p.x, p.y, p.vx, p.vy,
+		                      p.angle, p.spin, p.flipped, p.color, p.material, p.hitTerrain, p.hitMO, p.deleted, p.settle);
+	}
 	const int slice = (simUpdate + 1) % 60;
 	int remaining = 256;
 	bool truncated = false;
@@ -300,8 +354,8 @@ bool DeterminismChecker::CheckHistory() {
 	RecordSettle(42, 0, 3, 1, 17, 1, 60);
 	RecordSettle(43, 0, 4, 1, 17, 1, 60);
 	const auto detail = written(2, "");
-	expect("movement and foreground", detail && detail->ends_with("Lockstep movement at update 2: 42=3\nLockstep settle at update 2: object 42 (0,3) 1->17\n"), "draws and only the selected slice");
-	expect("keeps an update", written(1, "x ") == std::format("x a {:016x}\nx b {:016x}\nLockstep movement at update 1:\n", hashOf(1), hashOf(2)), "update 1's two checkpoints, in order");
+	expect("movement and foreground", detail && detail->ends_with("Lockstep movement at update 2: 42=3\nLockstep draws at update 2: 0\nLockstep particles at update 2: 0\nLockstep settle at update 2: object 42 (0,3) 1->17\n"), "draws and only the selected slice");
+	expect("keeps an update", written(1, "x ") == std::format("x a {:016x}\nx b {:016x}\nLockstep movement at update 1:\nLockstep draws at update 1: 0\nLockstep particles at update 1: 0\n", hashOf(1), hashOf(2)), "update 1's two checkpoints, in order");
 	expect("unknown update", !written(3, ""), "nothing for an update that never started");
 
 	for (long long simUpdate = 3; simUpdate <= 181; ++simUpdate) {

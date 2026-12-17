@@ -170,8 +170,6 @@ void LANGamesGUI::UpdateGamesList() {
 	const bool noLANGames = m_Filter == Filter::Online || games.empty() || games.front().Online;
 	if (NetLobby::IsJoined()) {
 		m_GamesStatusLabel->SetText("Connecting to " + NetLobby::GetHostName() + "...");
-	} else if (m_AskingForName && !NetLobby::HasPlayerName()) {
-		m_GamesStatusLabel->SetText("Set your name first.");
 	} else if (!NetLobby::GetError().empty()) {
 		m_GamesStatusLabel->SetText(NetLobby::GetError());
 	} else if (!NetLockstep::GetLastGameEnding().empty()) {
@@ -235,9 +233,11 @@ LANGamesGUI::UpdateResult LANGamesGUI::Update() {
 	bool nameHasFocus = m_PlayerNameTextBox->HasFocus();
 	if (m_NameHadFocus && !nameHasFocus) {
 		NetLobby::SetPlayerName(m_PlayerNameTextBox->GetText());
+	} else if (!m_NameHadFocus && nameHasFocus && !NetLobby::HasPlayerName()) {
+		m_PlayerNameTextBox->SetSelection(0, static_cast<int>(m_PlayerNameTextBox->GetText().size()));
 	}
 	m_NameHadFocus = nameHasFocus;
-	if (std::string name = NetLobby::HasPlayerName() ? NetLobby::GetPlayerName() : ""; !nameHasFocus && m_PlayerNameTextBox->GetText() != name) {
+	if (std::string name = NetLobby::GetPlayerName(); !nameHasFocus && m_PlayerNameTextBox->GetText() != name) {
 		m_PlayerNameTextBox->SetText(name);
 	}
 
@@ -265,12 +265,6 @@ LANGamesGUI::UpdateResult LANGamesGUI::Update() {
 					g_GUISound.ButtonPressSound()->Play();
 					// The game is copied, since joining it stops the browsing that the list of games belongs to.
 					NetLobby::Game game = byCode ? NetLobby::Game{} : NetLobby::GetGames()[selectedIndex];
-					// Online games go by the player's name.
-					m_AskingForName = (byCode || game.Online) && !NetLobby::HasPlayerName();
-					if (m_AskingForName) {
-						m_GUIControlManager->GetManager()->SetFocus(m_PlayerNameTextBox);
-						continue;
-					}
 					NetLockstep::ClearLastGameEnding();
 					if (byCode) {
 						NetLobby::JoinByCode(m_GameCodeTextBox->GetText());

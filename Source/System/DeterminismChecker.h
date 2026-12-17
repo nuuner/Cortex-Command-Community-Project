@@ -15,6 +15,8 @@
 
 namespace RTE {
 
+	class MovableObject;
+
 	/// Accumulates a hash of the values added to it. Adding the same values in the same order always results in the same hash.
 	class StateHasher {
 
@@ -83,6 +85,8 @@ namespace RTE {
 		static void StartHistoryUpdate(long long simUpdate);
 		static bool KeepingHistory() { return s_KeepingHistory; }
 		static void RecordTravel(int64_t id, uint64_t draws);
+		static void RecordDraws(const MovableObject& object, std::string_view phase, uint64_t draws);
+		static void RecordParticles(const std::deque<MovableObject*>& live, const std::deque<MovableObject*>& added);
 		static void RecordSettle(int64_t id, int x, int y, int before, int after, int width, int height);
 
 		/// Writes out the checkpoints of a sim update from the history, a line each, in the order they were made.
@@ -131,6 +135,23 @@ namespace RTE {
 			long long SimUpdate;
 			std::vector<std::pair<std::string, uint64_t>> Checkpoints;
 			std::vector<std::pair<int64_t, uint64_t>> Travel;
+			struct Draw {
+				int64_t id;
+				std::string_view phase, type;
+				uint64_t count;
+				char preset[49];
+			};
+			struct Particle {
+				int64_t id;
+				std::string_view type;
+				float x0, y0, vx0, vy0, x, y, vx, vy, angle, spin;
+				int color, material, hitTerrain, hitMO;
+				bool flipped, added, deleted, settle;
+			};
+			std::vector<Draw> Draws;
+			std::vector<Particle> Particles;
+			bool DrawOverflow = false;
+			bool ParticleOverflow = false;
 			struct Settle {
 				int64_t id;
 				int x, y, before, after, slice;

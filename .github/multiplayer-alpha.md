@@ -1,13 +1,15 @@
-A test build of LAN and online multiplayer for the Cortex Command Community Project. Expect bugs.
+**Update together before playing.** Multiplayer Alpha 30 uses multiplayer version 28. Players on Alpha 29 or earlier can't join.
 
-## What's new in Multiplayer Alpha 29
+## What's new in Alpha 30
 
-**Everyone in the lobby needs multiplayer version 27.** Update together before hosting or joining. Alpha 28 and earlier builds cannot join Alpha 29 games.
-
-- **Terrain synchronization.** The game checks particle colors before they settle and keeps those colors when restoring a match.
-- **Smaller repairs.** The host compresses corrections and can send changed tiles even shortly after another repair. The game checks the result before resuming.
-- **Clickable controls.** Click an action while paused or waiting for a player. The keyboard shortcuts still work.
-- **Desync reports.** With reporting enabled, up to eight incidents per match include detailed evidence. Logs record movement-related random draws, recent particle settlements and recovery times.
+- **Player names.** If you haven't chosen a name, the lobby picks one of 1,024 combinations such as `DvorakDigger` or `MonsualMegaCrab`. It lasts until you quit. The lobby no longer uses your computer name as a fallback.
+- **Mod compatibility.** The lobby tells you which mods to enable or disable. If both games can load a mod, a difference in its `SupportedGameVersion` value alone won't block you.
+- **Game settings.** The lobby compares the number of Lua workers actually running. It ignores settings for missing scripts and the crab bomb threshold when crab bombs are off.
+- **Match recovery.** Fixed a crash when a repair put a dead unit back on the team roster.
+- **Bunker Breach.** Reloading preserves the defenders' reinforcement budget and the attackers' major attack timer. Games without a CPU team skip AI data when saving.
+- **Solaris.** Local sound playback could change when the weapon fired after a quick trigger release. Firing now follows the simulation clock.
+- **Diagnostics.** Desync reports include a sample of particle movement and random number use. Connection reports now count the final wait before a timeout.
+- **Telemetry privacy.** Once the lobby server is updated, new reports will use an ID that changes each time the server restarts. Earlier archives may still contain IP addresses.
 
 ### Known limits
 
@@ -25,11 +27,12 @@ There is no Intel Mac build.
 
 ## Who can play together
 
-- Use the same build, game resolution and mods. Windows players need other Windows players. macOS and Linux players can play together.
+- Use the same build, game resolution and enabled mods in the same load order. Extra disabled mods are fine. Windows players need other Windows players. macOS and Linux players can play together.
 - For LAN, use the same local network. Guest networks and VPNs may block discovery.
-- Online games need a name of up to 32 letters and digits. Anyone can join a listed game with room. Share a private code only with people you trust.
+- When hosting online, press Enter to accept the suggested name or type your own to save it. Names allow up to 32 letters and digits. Anyone can join a listed game with room. Share a private code only with people you trust.
 - **All players may learn one another's IP addresses**, including in publicly listed games. The online server also sees your address. Forwarding through the host or server does not encrypt traffic or guarantee that your address stays private.
-- The Multiplayer screen and online hosts contact the lobby service (`cccp-mp.fly.dev:27650`). LAN hosting needs no service. Match reports can include your IP address, timing and game state after a desync. Launch with `-net-no-stats` to disable reports. Set `LobbyServerAddress = -` in `Userdata/Settings.ini` to disable online play and reporting.
+- The Multiplayer screen and online hosts contact the lobby service (`cccp-mp.fly.dev:27650`). You can host a LAN game offline.
+- Multiplayer games, including LAN games, report match timing by default. After a desync they also send game state, active mods and global scripts. The server sees your IP address when it receives a report. Launch with `-net-no-stats` to disable reports. Set `LobbyServerAddress = -` in `Userdata/Settings.ini` to disable online play and reporting.
 
 ## Start a game
 
@@ -72,11 +75,11 @@ When a guest leaves, gets kicked or times out, the other players keep their slot
 ## Problems
 
 - **Missing game** — Check the build, network and firewall. For online games check the server version too.
-- **Lobby mismatch** — Check the named setting or file. If the mod differs, move the old mod folder out of `Mods`, install a fresh copy from the same archive on both computers and restart the game.
+- **Lobby mismatch** — Check the named setting or file. After changing enabled mods in Mod Manager, restart the game. If copies of a mod differ, move the old mod folder out of `Mods`, install a fresh copy from the same archive on both computers and restart the game.
 - **Custom scene mismatch** — Check that everyone has the same scene definition and images. After editing or installing a scene, restart the game to reload it. Terrain repairs apply to the current match and leave your installed files untouched.
 - **Lag** — Use wired connections where possible. Each computer needs upload capacity for every other player. P1 may also forward traffic. The slowest required link affects everyone. A guest departure can briefly pause the group while the remaining players agree on the last input to keep.
 - **Mac Wi-Fi** — A cable can help. The earlier alpha workaround, `sudo ifconfig awdl0 down`, disables the Apple wireless direct link interface until Wi-Fi restarts.
-- **Bug reports** — Collect each player's log from the game folder, plus `LogConsole.txt` and, after a crash, `AbortLog.txt`. Include the activity, scene and slots.
+- **Bug reports** — Collect each player's log from the game folder, plus `LogConsole.txt` and, after a crash, `AbortLog.txt`. Include the activity, scene and slots. Check logs for names, addresses and local file paths before sharing them publicly.
 
 | Player | Log |
 | --- | --- |
@@ -87,6 +90,7 @@ When a guest leaves, gets kicked or times out, the other players keep their slot
 
 ## Earlier alphas
 
+- Alpha 29 improved particle synchronization, reduced repair sizes, added clickable pause controls and expanded desync reports.
 - Alpha 28 added automatic reconnects, recovery progress and the option to continue without a missing guest.
 - Alpha 27 identified the first differing mod file or game version and added Cyrillic lobby chat.
 - Alpha 26 added player names above controlled actors, local fullscreen switching and a notice when the multiplayer console is unavailable.

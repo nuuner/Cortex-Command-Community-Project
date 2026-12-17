@@ -74,7 +74,7 @@ def read_game(lines):
         elif (match := re.match(r"Lockstep input: (player \d+) on device \d+, (.*)", line)) and update is not None:
             samples.setdefault((epoch, update), {})[match.group(1)] = re.sub(r"(, drawn aim ahead.*|\.)$", "", match.group(2))
         elif match := DESYNC.match(line):
-            desyncs.append({"update": int(match.group(1)), "parts": read_parts(match.group(2)), "checkpoints": [], "movement": None, "settles": [], "truncated": set(), "dump": None})
+            desyncs.append({"update": int(match.group(1)), "parts": read_parts(match.group(2)), "checkpoints": [], "movement": None, "settles": [], "expected": {}, "truncated": set(), "dump": None})
         elif desyncs and (match := re.fullmatch(r"Lockstep movement at update (\d+):(.*)", line)):
             if int(match[1]) + 1 == desyncs[-1]["update"]:
                 entries = match[2].split()
@@ -82,6 +82,17 @@ def read_game(lines):
                     entries.pop()
                     desyncs[-1]["truncated"].add("movement")
                 desyncs[-1]["movement"] = entries
+        elif desyncs and (match := re.fullmatch(r"Lockstep (draws|particles) at update (\d+): (\d{1,3})( truncated)?", line)):
+            if int(match[2]) + 1 == desyncs[-1]["update"]:
+                field = match[1]
+                desyncs[-1][field] = []
+                desyncs[-1]["expected"][field] = int(match[3])
+                if match[4]:
+                    desyncs[-1]["truncated"].add(field)
+        elif desyncs and (match := re.fullmatch(r"Lockstep (draw|particle): (.+)", line)):
+            field = match[1] + "s"
+            if field in desyncs[-1]:
+                desyncs[-1][field].append(match[2])
         elif desyncs and line == "Lockstep settle history truncated":
             desyncs[-1]["truncated"].add("settles")
         elif desyncs and line.startswith("Lockstep settle at update "):
@@ -220,12 +231,20 @@ def compare_game(number, count, host_lines, joiner_lines):
         report.append(f"  DESYNC by update {update}: {', '.join(states)}.")
         report += ["  " + line for line in compare_checkpoints(host["checkpoints"], joiner["checkpoints"])]
         if host["update"] == joiner["update"]:
-            for field, label in (("movement", "Movement RNG (object=draws)"), ("settles", "Foreground settlement")):
-                left, right = host[field], joiner[field]
+            for field, label in (("movement", "Movement RNG (object=draws)"), ("draws", "Object update RNG"),
+                                 ("particles", "Particle state"), ("settles", "Foreground settlement")):
+                left, right = host.get(field), joiner.get(field)
+                if left is None or right is None:
+                    if (left is None) != (right is None):
+                        report.append(f"  {label} history missing on the {'host' if left is None else 'joiner'}.")
+                    continue
+                if any(field in side["expected"] and len(side[field]) != side["expected"][field] for side in (host, joiner)):
+                    report.append(f"  {label} history incomplete. Skipping comparison.")
+                    continue
                 incomplete = [name for name, side in (("host", host), ("joiner", joiner)) if field in side["truncated"]]
                 if incomplete:
                     report.append(f"  {label} history truncated on {' and '.join(incomplete)}. Only recorded entries can be compared.")
-                if host["movement"] is None or joiner["movement"] is None:
+                if field == "settles" and (host["movement"] is None or joiner["movement"] is None):
                     continue
                 count = min(len(left), len(right)) if incomplete else max(len(left), len(right))
                 for i in range(count):
@@ -252,7 +271,7 @@ def host_diagnostics(lines, guest):
     for line in lines:
         if tag := re.match(r"Lockstep mismatch: P([2-4]) ", line):
             include = int(tag[1]) == guest
-        elif not line.startswith(("Lockstep: DESYNC!", "Lockstep checkpoint ", "Lockstep movement ", "Lockstep settle ", "Lockstep dump ", "Lockstep actor:")):
+        elif not line.startswith(("Lockstep: DESYNC!", "Lockstep checkpoint ", "Lockstep movement ", "Lockstep draws ", "Lockstep draw: ", "Lockstep particles ", "Lockstep particle: ", "Lockstep settle ", "Lockstep dump ", "Lockstep actor:")):
             include = True
         if transfer := re.fullmatch(r"Lockstep live P1 tiles \d+ sent to P([2-4])", line):
             if int(transfer[1]) != guest:
@@ -313,6 +332,14 @@ def self_check():
     movement = ["10:00:03 Lockstep movement at update 299: 11=4 42=3", "10:00:03 Lockstep settle at update 298: object 42 (0,3) 1->17"]
     differences = "\n".join(compare(log(*host_args, movement), log(*joiner_args, [movement[0].replace("42=3", "42=1")])))
     assert "host 42=3, joiner 42=1" in differences and "object 42 (0,3)" in differences
+    detail = ["Lockstep draws at update 299: 1", "Lockstep draw: Update 42 MOPixel 'Bullet' draws 2",
+              "Lockstep particles at update 299: 1", "Lockstep particle: 42 MOPixel live color 5"]
+    missing = "\n".join(compare(log(*host_args, detail), log(*joiner_args, detail[:-1])))
+    assert "Particle state history incomplete" in missing and "Particle state differs" not in missing
+    capped_detail = [detail[0] + " truncated", *detail[1:]]
+    report = "\n".join(compare(log(*host_args, detail), log(*joiner_args, capped_detail)))
+    assert "Object update RNG history truncated on joiner" in report and "differs at entry" not in report
+    assert not list(host_diagnostics(["Lockstep mismatch: P3 epoch 0", *detail], 2))
     full = "Lockstep movement at update 299:" + "".join(f" {i}=1" for i in range(512))
     capped = [full + " truncated", *([movement[1]] * 256), "Lockstep settle history truncated"]
     for other, sides in (([full, *([movement[1]] * 256)], "host"), (capped, "host and joiner")):

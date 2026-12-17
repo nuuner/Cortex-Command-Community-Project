@@ -37,7 +37,8 @@ def parse(line):
         d.update({k: int(d[k]) for k in NUMERIC})
     except ValueError:
         return None
-    d["ip"] = f[1]
+    # Keep the existing field for callers, but never return an address from older archives.
+    d["ip"] = f[1] if re.fullmatch(r"src1_[0-9a-f]{32}", f[1]) else None
     return d
 
 
@@ -80,9 +81,19 @@ def summarize(lines):
     # own link. Count each match once even when P1's record is missing.
     links = Counter("relay" if any(r["link"] == "relay" for r in m) else "direct" for m in matches.values())
     out.append("relay %d direct %d" % (links["relay"], links["direct"]))
-    nets = Counter(".".join(m[0]["ip"].split(".")[:3]) + ".0/24" for m in matches.values())
-    out.append("By IP /24:")
-    out += ["  %s: %d" % kv for kv in nets.most_common(10)]
+    for match, seats in sorted(matches.items()):
+        if any(r["end"] == "lost" for r in seats):
+            out.append(f"Connection lost in {match}")
+            for r in sorted(seats, key=lambda seat: seat["player"]):
+                out.append(f"  P{r['player']} {r['link']} {r['end']} after {r['played_s']}s, "
+                           f"{r.get('updates', '?')} updates, waited {r['wait_ms']} ms, "
+                           f"worst ping {r['ping_worst']} ms, worst frame {r.get('frame_worst_ms', '?')} ms")
+    sources = Counter()
+    for seats in matches.values():
+        sources.update({r["ip"] for r in seats if r["ip"]})
+    out.append(f"Distinct source IDs (reset on server restart, legacy addresses excluded): {len(sources)}")
+    for source, count in sources.most_common(10):
+        out.append(f"  {source} in {count} match(es)")
     return "\n".join(out)
 
 

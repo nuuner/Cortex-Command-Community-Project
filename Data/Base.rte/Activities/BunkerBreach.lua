@@ -287,22 +287,24 @@ end
 function BunkerBreach:OnSave()
 	self:SaveNumber("AI.isAttackerTeam", self.AI.isAttackerTeam and 1 or 0);
 	self:SaveNumber("AI.isDefenderTeam", self.AI.isDefenderTeam and 1 or 0);
+	if self.CPUTeam == Activity.NOTEAM then
+		return;
+	end
 
 	self:SaveNumber("AI.difficultyRatio", self.AI.difficultyRatio);
 	self:SaveNumber("AI.maxDiggerCount", self.AI.maxDiggerCount);
 	self:SaveNumber("AI.spawnTimer.ElapsedSimTimeMS", self.AI.spawnTimer.ElapsedSimTimeMS);
 	self:SaveNumber("AI.spawnTimer.SimTimeLimitMS", self.AI.spawnTimer:GetSimTimeLimitMS());
-
 	self:SaveNumber("AI.maxCrabCount", self.AI.maxCrabCount);
-	self:SaveNumber("AI.majorAttackTimer.ElapsedSimTimeMS", self.AI.spawnTimer.ElapsedSimTimeMS);
-	self:SaveNumber("AI.majorAttackTimer.SimTimeLimitMS", self.AI.spawnTimer:GetSimTimeLimitMS());
-	self:SaveNumber("AI.initialMajorAttackDelay", self.AI.initialMajorAttackDelay or 0);
-	self:SaveNumber("AI.isLaunchingMajorAttack", self.AI.isLaunchingMajorAttack and 1 or 0);
 
-	self:SaveNumber("AI.internalReinforcementBudget", self.AI.internalReinforcementBudget or 0);
-
-	-- If any internal reinforcements are queued to spawn, we can't save them, so spawn them right away.
-	if self.AI.isDefenderTeam then
+	if self.AI.isAttackerTeam then
+		self:SaveNumber("AI.majorAttackTimer.ElapsedSimTimeMS", self.AI.majorAttackTimer.ElapsedSimTimeMS);
+		self:SaveNumber("AI.majorAttackTimer.SimTimeLimitMS", self.AI.majorAttackTimer:GetSimTimeLimitMS());
+		self:SaveNumber("AI.initialMajorAttackDelay", self.AI.initialMajorAttackDelay);
+		self:SaveNumber("AI.isLaunchingMajorAttack", self.AI.isLaunchingMajorAttack and 1 or 0);
+	elseif self.AI.isDefenderTeam then
+		self:SaveNumber("AI.internalReinforcementBudget", self.AI.internalReinforcementBudget);
+		-- Queued reinforcements can't be saved, so spawn them right away.
 		self:UpdateInternalReinforcementSpawning(true);
 	end
 end
@@ -322,13 +324,16 @@ function BunkerBreach:ResumeLoadedGame()
 		self.AI.spawnTimer:SetSimTimeLimitMS(self:LoadNumber("AI.spawnTimer.SimTimeLimitMS"));
 
 		self.AI.maxCrabCount = self:LoadNumber("AI.maxCrabCount");
-		self.AI.majorAttackTimer = Timer();
-		self.AI.majorAttackTimer.ElapsedSimTimeMS = self:LoadNumber("AI.majorAttackTimer.ElapsedSimTimeMS");
-		self.AI.majorAttackTimer:SetSimTimeLimitMS(self:LoadNumber("AI.majorAttackTimer.SimTimeLimitMS"));
-		self.AI.initialMajorAttackDelay = self:LoadNumber("AI.initialMajorAttackDelay");
-		self.AI.isLaunchingMajorAttack = self:LoadNumber("AI.isLaunchingMajorAttack") ~= 0
-
-		self.AI.internalReinforcementBudget = self:LoadNumber("AI.internalReinforcementBudget") ~= 0;
+		if self.AI.isAttackerTeam then
+			self.AI.majorAttackTimer = Timer();
+			self.AI.majorAttackTimer.ElapsedSimTimeMS = self:LoadNumber("AI.majorAttackTimer.ElapsedSimTimeMS");
+			self.AI.majorAttackTimer:SetSimTimeLimitMS(self:LoadNumber("AI.majorAttackTimer.SimTimeLimitMS"));
+			self.AI.initialMajorAttackDelay = self:LoadNumber("AI.initialMajorAttackDelay");
+			self.AI.isLaunchingMajorAttack = self:LoadNumber("AI.isLaunchingMajorAttack") ~= 0;
+		elseif self.AI.isDefenderTeam then
+			self.AI.internalReinforcementBudget = self:LoadNumber("AI.internalReinforcementBudget");
+			self.AI.internalReinforcementDoorsAndActorsToSpawn = {};
+		end
 	end
 end
 

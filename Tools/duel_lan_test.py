@@ -39,7 +39,7 @@ from compare_lockstep_logs import compare
 from lockstep_test import MACOS_ARGS
 from telemetry_report import is_desync, rebuild_desyncs, report_desyncs
 
-SIM_VERSION = 27  # NetLobby::c_SimVersion
+SIM_VERSION = 28  # NetLobby::c_SimVersion
 MATCHES = 4  # Ended by the host, won, restarted by the host, and lost when the host freezes the joiner.
 
 HOST = """wait 5500
@@ -620,7 +620,9 @@ def verify(run, role, long_agreement=False, online=None, force_resync=None, chat
 
 
 def stored_lines(stats_dir):
-    return [line for path in sorted(stats_dir.glob("*.log")) for line in path.read_text().splitlines()]
+    lines = [line for path in sorted(stats_dir.glob("*.log")) for line in path.read_text().splitlines()]
+    assert all(re.match(r"^\d+\tsrc1_[0-9a-f]{32}\t", line) for line in lines), "Unexpected telemetry source field"
+    return lines
 
 
 def check_stats(stats_dir):
@@ -891,10 +893,6 @@ def check_host_menu(exe, output):
 click 480 178
 wait 2300
 shot empty
-click 313 177
-type Rook
-key 40
-wait 300
 click 652 177
 wait 2400
 click 100 72
@@ -904,6 +902,9 @@ click 604 160
 wait 500
 shot picked
 click 848 190
+wait 500
+shot suggested
+key 40
 wait 1800
 shot hosted
 click 320 53
@@ -915,13 +916,17 @@ quit""")
     try:
         env = dict(os.environ, CCCP_UI_SCRIPT=str(run / "steps"), CCCP_LOBBY_SERVER=address,
                    CCCP_SETTINGSPATH=str(run / "Userdata/Settings.ini"))
+        env.pop("CCCP_NET_NAME", None)
         with (run / "process.log").open("w") as log:
             subprocess.run([exe, *MACOS_ARGS, "-net-no-stats"], cwd=run, env=env, stdout=log,
                            stderr=subprocess.STDOUT, check=True, timeout=60)
         hosted = check_roles(output, {"host": {"hosted": dict(hosting="1", online="1", activity="Base.rte/Skirmish Defense"),
                                                "local": dict(hosting="0", online="0", code="")}})["host"]["hosted"]
         assert len(hosted["code"]) == 6 and hosted["hosting_text"].startswith("Code: " + hosted["code"]), hosted
-        print("Host Game, private visibility and return to local setup passed")
+        name = hosted["names"].split(",")[0]
+        assert re.fullmatch(r"[A-Z][a-z]+[A-Z][a-zA-Z]+", name), hosted
+        assert name not in (run / "Userdata/Settings.ini").read_text()
+        print("Host Game, suggested name, private visibility and return to local setup passed")
     finally:
         server.terminate()
         server.wait(timeout=10)

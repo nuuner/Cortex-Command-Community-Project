@@ -57,8 +57,9 @@ namespace RTE {
 
 		/// Starts hosting a game from this screen, once the player has a name if it is online.
 		/// @param reach Who can join it.
+		/// @param nameConfirmed Whether the player accepted the suggested online name.
 		/// @return Whether that worked.
-		bool StartHostingGame(NetLobby::Reach reach);
+		bool StartHostingGame(NetLobby::Reach reach, bool nameConfirmed = false);
 
 		/// Sets the screen up the way a game was hosted from it, and hosts it again, for the players to get back to after their game. The screen has to be enabled for the game's Activity and Scene.
 		/// @param setup How the game was set up.

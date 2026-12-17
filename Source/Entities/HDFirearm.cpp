@@ -552,8 +552,8 @@ void HDFirearm::Activate() {
 		if (m_DeactivationSound && m_DeactivationSound->IsBeingPlayed()) {
 			m_DeactivationSound->FadeOut();
 		}
-		if (m_ActiveSound && !m_ActiveSound->IsBeingPlayed() && (m_ActiveSound->GetLoopSetting() == -1 || !wasActivated)) {
-			m_ActiveSound->Play(this->m_Pos);
+		if (m_ActiveSound && (m_ActiveSound->GetLoopSetting() == -1 || !wasActivated)) {
+			m_ActiveSound->PlayIfIdle(m_Pos);
 		}
 		if (m_PreFireSound && !wasActivated && !m_PreFireSound->IsBeingPlayed()) {
 			m_PreFireSound->Play(this->m_Pos);
@@ -578,7 +578,7 @@ void HDFirearm::Deactivate() {
 }
 
 void HDFirearm::StopActivationSound() {
-	if (m_ActiveSound && m_ActiveSound->IsBeingPlayed())
+	if (m_ActiveSound)
 		m_ActiveSound->Stop();
 
 	// TODO: Also stop any animation
