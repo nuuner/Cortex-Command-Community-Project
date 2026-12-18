@@ -31,7 +31,7 @@ namespace RTE {
 
 		/// A game that a machine on the network is hosting.
 		struct Game {
-			std::string Address; //!< The address of the host.
+			uint64_t LANID = 0; //!< Random for each new LAN lobby, shared by its interfaces.
 			int Port = 0; //!< The port that the host plays on.
 			std::string HostName; //!< What the host calls itself.
 			std::string Activity; //!< The name of the Activity that is set up.
@@ -42,6 +42,11 @@ namespace RTE {
 			int Capacity = 0;
 			int Version = 0;
 			std::string Code; //!< The code that the lobby server knows an online game by.
+			struct LANAddress {
+				uint32_t ip; //!< Observed IPv4 source in network byte order.
+				std::chrono::steady_clock::time_point heard;
+			};
+			std::vector<LANAddress> Addresses;
 		};
 
 		/// How a game is set up, which is all that the two machines need to agree on to start the same one.
@@ -121,7 +126,7 @@ namespace RTE {
 
 		/// Joins a game that is being hosted. An online game is joined by its code, see JoinByCode.
 		/// @return Whether that could be tried. It takes hearing from the host for it to have worked, see HasPeer.
-		static bool Join(const Game& game);
+		static bool Join(Game game);
 
 		/// Joins an online game by its code, through the lobby server.
 		/// @param typedCode The code as the player typed it.

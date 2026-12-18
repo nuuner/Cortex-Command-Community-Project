@@ -135,7 +135,9 @@ If you want to change the buildtype afterwards, you can use `meson configure --b
 
 * LAN games don't show up on Windows: Windows Firewall asks whether to let Cortex Command onto the network the first time it hosts or looks for games. Allow it on private networks, or add it under Windows Security > Firewall & network protection > Allow an app through firewall.
 
-* **A LAN game appears but the host doesn't answer.** The list uses UDP port 47530. Joining uses a separate UDP port chosen when the host opens the lobby. Check that both players are on the same local network and that both firewalls allow the game there. Try **Online (code only)** if LAN traffic is blocked. For a bug report, include the LAN join messages from both players' `LogConsole.txt` files.
+* **A LAN game appears but the host doesn't answer.** The list uses UDP port 47530. Joining uses a separate UDP port chosen when the host opens the lobby. If the guest sees several addresses for the same lobby, it checks up to four and requests a slot on the first one that responds. Check that both players are on the same local network and that both firewalls allow the game there. Try **Online (code only)** if LAN traffic is blocked.
+
+* **Reporting a failed LAN join.** Close the lobby and quit the game on both machines. Share the LAN lines from each `LogConsole.txt`. The host totals include retries and cover the whole lobby. Zero join requests means no valid request reached the host. A send failure means the local system rejected a reply. An unconfirmed slot means the host sent a reply but never received the guest's confirmation.
 
 * A Windows build can only play games against another Windows build for now, as its math functions round differently from those on macOS and Linux. The lobby says so rather than starting the game.
 

@@ -35,6 +35,7 @@
 #include <format>
 #include <fstream>
 #include <future>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -48,6 +49,7 @@
 
 #include "NetLobbyServer.h"
 #include "NetMesh.h"
+#include "NetRoutes.h"
 #include "NetSocket.h"
 
 using namespace RTE;
@@ -193,11 +195,16 @@ namespace {
 	int s_AnnounceSocket = -1; //!< The socket that announcements are listened for on when browsing, or sent from when hosting.
 	int s_GameSocket = -1; //!< The socket that the lobby talks over, and that the game then gets played over.
 	int s_GamePort = 0; //!< The port that the hosted game is on.
-	sockaddr_in s_PeerAddress{}; //!< The host's address while joining a LAN game.
+	uint64_t s_LANID = 0;
+	std::vector<NetRoutes::Candidate> s_LANPaths;
+	constexpr size_t c_MaxLANPaths = 4; //!< Bound probe traffic even if more interfaces announce the same lobby.
 	Clock::time_point s_LastSend; //!< When the other machine was last told how things are.
 	Clock::time_point s_LastAnnouncement; //!< When the hosted game was last announced.
 	int s_LANRequestsSent = 0;
-	std::vector<Clock::time_point> s_GamesLastHeardFrom; //!< When each of the games on the network was last heard from.
+	int s_LANProbesSent = 0;
+	struct {
+		uint64_t probes, requests, replies, sendFailures;
+	} s_LANHostStats{};
 
 	std::vector<std::string> SplitLines(const std::string& text) {
 		std::vector<std::string> lines;
@@ -347,6 +354,7 @@ namespace {
 		uint64_t nonce = 0;
 		std::string token;
 		bool relayed = false;
+		bool slotReplySent = false;
 		Clock::time_point admitted{};
 		uint64_t pendingRevision = 0; //!< First refresh containing this reservation, cleared on confirmation.
 		ModCheck check;
@@ -980,7 +988,6 @@ void NetLobby::StartBrowsing() {
 	}
 	StartHashingModFiles();
 	s_Games.clear();
-	s_GamesLastHeardFrom.clear();
 	s_AnnounceSocket = NetSocket::OpenUDP();
 	// Several games on one machine can all listen for announcements this way. Windows has no SO_REUSEPORT, and needs only SO_REUSEADDR for it.
 	NetSocket::Enable(s_AnnounceSocket, SO_REUSEADDR);
@@ -1029,7 +1036,9 @@ bool NetLobby::StartHosting(Reach reach) {
 	s_LastAnnouncement = {};
 	s_State = State::Hosting;
 	s_HostedReach = reach;
-	if (reach != Reach::LAN) {
+	if (reach == Reach::LAN) {
+		s_LANID = NewID();
+	} else {
 		s_LastHostRequestTime = {};
 		s_LastHostRequest.clear();
 		StartServerLookup();
@@ -1124,12 +1133,11 @@ void NetLobby::SetPicking(bool picking) {
 	}
 }
 
-bool NetLobby::Join(const Game& game) {
+bool NetLobby::Join(Game game) {
 	if (game.Online) {
-		std::string hostName = game.HostName;
 		bool isJoining = JoinByCode(game.Code);
 		if (isJoining) {
-			s_PeerName = hostName;
+			s_PeerName = game.HostName;
 		}
 		return isJoining;
 	}
@@ -1138,17 +1146,22 @@ bool NetLobby::Join(const Game& game) {
 		s_Error = "This host uses a different multiplayer version.";
 		return false;
 	}
-	sockaddr_in address{};
-	address.sin_family = AF_INET;
-	address.sin_port = htons(static_cast<uint16_t>(game.Port));
 	s_GameSocket = NetSocket::OpenUDP();
-	if (s_GameSocket < 0 || inet_pton(AF_INET, game.Address.c_str(), &address.sin_addr) != 1) {
+	if (s_GameSocket < 0 || !game.LANID || game.Port <= 0 || game.Port > 65535 || game.Addresses.empty() || game.Addresses.size() > c_MaxLANPaths) {
 		NetSocket::Close(s_GameSocket);
 		s_Error = "Can't connect to " + game.HostName + ".";
 		return false;
 	}
-	s_PeerAddress = address;
+	s_LANID = game.LANID;
+	for (const auto& source: game.Addresses) {
+		auto& endpoint = s_LANPaths.emplace_back().endpoint;
+		endpoint.sin_family = AF_INET;
+		endpoint.sin_port = htons(static_cast<uint16_t>(game.Port));
+		endpoint.sin_addr.s_addr = source.ip;
+	}
 	s_PeerName = game.HostName;
+	s_JoinTime = {};
+	s_LANProbesSent = 0;
 	s_LANRequestsSent = 0;
 	s_LastSend = {};
 	s_JoinNonce = NewID();
@@ -1187,6 +1200,11 @@ bool NetLobby::JoinByCode(const std::string& typedCode) {
 }
 
 void NetLobby::Leave() {
+	if (IsHosting() && !IsOnline()) {
+		g_ConsoleMan.PrintString(std::format("Lobby: LAN host totals (probes={}, join requests={}, replies sent={}, send failures={}).",
+		                                    s_LANHostStats.probes, s_LANHostStats.requests, s_LANHostStats.replies, s_LANHostStats.sendFailures));
+	}
+	s_LANHostStats = {};
 	s_LobbyChat.clear();
 	s_LastChat = {};
 	s_AwaitingChatEcho = false;
@@ -1210,6 +1228,8 @@ void NetLobby::Leave() {
 	s_LastIdentity.clear();
 	s_LocalPlayer = 0;
 	s_JoinNonce = 0;
+	s_LANID = 0;
+	s_LANPaths.clear();
 	s_Cancelled = s_Returning = false;
 	s_ReturnedAt = {};
 	s_PeerName.clear();
@@ -1235,7 +1255,6 @@ void NetLobby::Leave() {
 	s_RelayedTime.reset();
 	s_State = State::Idle;
 	s_Games.clear();
-	s_GamesLastHeardFrom.clear();
 	s_HasPeer = false;
 	s_Ready = false;
 	s_Starting = false;
@@ -1480,46 +1499,69 @@ void NetLobby::ReturnFromStart(NetLinks&& links, std::string_view reason) {
 
 void NetLobby::HandleAnnouncement(const std::string& text, const sockaddr_in& sender) {
 	std::vector<std::string> lines = SplitLines(text);
-	if (lines.size() < 6 || lines[0] != c_AnnounceMark) {
+	if ((lines.size() != 9 && lines.size() != 10) || lines[0] != c_AnnounceMark || sender.sin_family != AF_INET || !sender.sin_addr.s_addr) {
 		return;
 	}
-	char address[INET_ADDRSTRLEN] = {};
-	inet_ntop(AF_INET, &sender.sin_addr, address, sizeof(address));
-	Game game{address, 0, lines[3].substr(0, 32), lines[4].substr(0, 64), lines[5].substr(0, 64), lines[2] == "1"};
-	if (!ReadNumber(lines[1], game.Port) || game.Port <= 0 || game.Port > 65535) {
+	Game game{0, 0, lines[3].substr(0, 32), lines[4].substr(0, 64), lines[5].substr(0, 64)};
+	if (!ReadNumber(lines[1], game.Port) || game.Port <= 0 || game.Port > 65535 ||
+	    !ReadNumber(lines[6], game.Version) || !ReadNumber(lines[7], game.Occupied) || !ReadNumber(lines[8], game.Capacity) ||
+	    game.Occupied < 1 || game.Capacity < 2 || game.Occupied > game.Capacity || game.Capacity > 4) {
 		return;
 	}
-	if (lines.size() >= 9) {
-		if (!ReadNumber(lines[6], game.Version) || !ReadNumber(lines[7], game.Occupied) || !ReadNumber(lines[8], game.Capacity) ||
-		    game.Occupied < 1 || game.Capacity < 2 || game.Occupied > game.Capacity || game.Capacity > 4) {
+	game.Full = game.Occupied == game.Capacity;
+	if (lines.size() == 10) {
+		if (!ReadNumber(lines[9], game.LANID) || !game.LANID) {
 			return;
 		}
-		game.Full = game.Occupied == game.Capacity;
+	} else if (AcceptsVersion(game.Version)) {
+		return;
 	}
-	// The games on the network come before the online ones.
-	size_t networkGames = static_cast<size_t>(std::find_if(s_Games.begin(), s_Games.end(), [](const Game& listed) { return listed.Online; }) - s_Games.begin());
-	// A host on this same machine is heard both directly and over the network, and only has to be listed once.
-	size_t index = 0;
-	while (index < networkGames && (s_Games[index].Port != game.Port || s_Games[index].HostName != game.HostName)) {
-		++index;
-	}
-	if (index == networkGames && networkGames < 32) {
-		s_Games.emplace(s_Games.begin() + static_cast<std::ptrdiff_t>(index));
-		s_GamesLastHeardFrom.emplace(s_GamesLastHeardFrom.begin() + static_cast<std::ptrdiff_t>(index));
-		++networkGames;
-	}
-	if (index < networkGames) {
-		// The direct way to a host on this machine is the one that is sure to work.
-		if (s_Games[index].Address == "127.0.0.1") {
-			game.Address = s_Games[index].Address;
+	// LAN rows precede the online list. Only merge interfaces of the same lobby.
+	auto listed = std::find_if(s_Games.begin(), s_Games.end(), [&](const Game& row) {
+		return row.Online || (row.LANID == game.LANID && row.Port == game.Port && row.Version == game.Version && row.HostName == game.HostName);
+	});
+	if (listed == s_Games.end() || listed->Online) {
+		if (listed - s_Games.begin() >= 32) {
+			return;
 		}
-		s_Games[index] = game;
-		s_GamesLastHeardFrom[index] = Clock::now();
+		listed = s_Games.emplace(listed);
 	}
+	const auto ip = sender.sin_addr.s_addr;
+	auto& paths = listed->Addresses;
+	auto path = std::ranges::find(paths, ip, &Game::LANAddress::ip);
+	if (path != paths.end()) {
+		path->heard = Clock::now();
+	} else if (paths.size() < c_MaxLANPaths) {
+		paths.push_back({ip, Clock::now()});
+	} else {
+		return;
+	}
+	game.Addresses = std::move(paths);
+	*listed = std::move(game);
 }
 
 void NetLobby::HandleHostSide(const std::string& received, const sockaddr_in& sender) {
 	if (!IsHosting() || received.size() > NetFragments::c_MaxDatagramSize) {
+		return;
+	}
+	auto reply = [&](std::string_view text) {
+		const bool sent = SendOnGameSocket(text, &sender);
+		if (!IsOnline()) {
+			if (sent) {
+				++s_LANHostStats.replies;
+			} else {
+				++s_LANHostStats.sendFailures;
+			}
+		}
+		return sent;
+	};
+	if (!IsOnline() && received.starts_with("L probe\n")) {
+		const auto fields = SplitLines(received);
+		uint64_t id, challenge;
+		if (fields.size() == 3 && ReadNumber(fields[1], id) && id == s_LANID && ReadNumber(fields[2], challenge) && challenge) {
+			++s_LANHostStats.probes;
+			reply(std::format("L path\n{}", challenge));
+		}
 		return;
 	}
 	std::string_view hello = received;
@@ -1553,9 +1595,11 @@ void NetLobby::HandleHostSide(const std::string& received, const sockaddr_in& se
 		}
 	} else if (lines[3] != "-") {
 		return;
+	} else {
+		++s_LANHostStats.requests;
 	}
 	auto answer = [&](const std::string& message) {
-		SendOnGameSocket(header + std::format("L reply\n{}\n{}", nonce, message), &sender);
+		return reply(header + std::format("L reply\n{}\n{}", nonce, message));
 	};
 	auto revoked = std::ranges::find_if(s_Revoked, [&](const Revoked& old) { return old.nonce == nonce || (!token.empty() && old.token == token); });
 	if (revoked != s_Revoked.end()) {
@@ -1574,7 +1618,7 @@ void NetLobby::HandleHostSide(const std::string& received, const sockaddr_in& se
 	}
 	int slot = 1;
 	for (; slot < 4; ++slot) {
-		const auto& guest = s_Guests[slot];
+		auto& guest = s_Guests[slot];
 		if (IsOnline() ? token == guest.token : IsSameAddress(sender, guest.address)) {
 			if (nonce != guest.nonce) {
 				return;
@@ -1583,7 +1627,7 @@ void NetLobby::HandleHostSide(const std::string& received, const sockaddr_in& se
 				return;
 			}
 			if (IsSameAddress(sender, guest.address)) {
-				answer(std::format("{}\n{}", slot, s_Roster.GetPlayer(slot).session));
+				guest.slotReplySent |= answer(std::format("{}\n{}", slot, s_Roster.GetPlayer(slot).session));
 				return;
 			}
 			// A pending direct path may be one-way. Never redirect a live connection.
@@ -1621,7 +1665,7 @@ void NetLobby::HandleHostSide(const std::string& received, const sockaddr_in& se
 		s_Links->AddOffer(slot, intro->Peer);
 	}
 	if (!s_Guests[slot].pendingRevision) {
-		answer(std::format("{}\n{}", slot, s_Roster.GetPlayer(slot).session));
+		s_Guests[slot].slotReplySent = answer(std::format("{}\n{}", slot, s_Roster.GetPlayer(slot).session));
 	}
 }
 
@@ -1816,7 +1860,8 @@ void NetLobby::UpdateRoster() {
 			const auto deadline = IsOnline() && player.name.empty() ? c_PunchTime + c_RelayTimeout : timeout;
 			if (now - s_Links->LastHeard(slot) > deadline || (player.name.empty() && now - s_Guests[slot].admitted > deadline)) {
 				if (!IsOnline() && player.name.empty()) {
-					g_ConsoleMan.PrintString("Lobby: LAN join request received, but the guest never confirmed its slot.");
+					g_ConsoleMan.PrintString(s_Guests[slot].slotReplySent ? "Lobby: LAN slot unconfirmed after sending a reply." :
+					                                                       "Lobby: LAN join request received, but every slot reply failed to send.");
 				}
 				RemoveGuest(slot);
 			} else if (player.name.empty()) {
@@ -1919,7 +1964,7 @@ void NetLobby::HandleServerMessage(std::string_view datagram, const sockaddr_in&
 	// Anything else that the server sends is not what this machine is waiting for, and is dropped.
 	if (s_State == State::Browsing && reply.What == Kind::Games && reply.Page == s_ListingPage) {
 		for (const NetLobbyServer::ListedGame& listed: reply.Games) {
-			s_Listing.push_back({"", 0, listed.Name, listed.Activity, listed.Scene, listed.Full, true, listed.Occupied, listed.Capacity, c_SimVersion, listed.Code});
+			s_Listing.push_back({0, 0, listed.Name, listed.Activity, listed.Scene, listed.Full, true, listed.Occupied, listed.Capacity, c_SimVersion, listed.Code});
 		}
 		if (reply.More && s_ListingPage + 1 < c_ListPages) {
 			SendToServer(s_ListSocket, NetLobbyServer::List(std::to_string(c_SimVersion), ++s_ListingPage), true);
@@ -1929,11 +1974,9 @@ void NetLobby::HandleServerMessage(std::string_view datagram, const sockaddr_in&
 		s_ListingPage = -1;
 		s_HasOnlineListing = true;
 		auto firstOnline = std::find_if(s_Games.begin(), s_Games.end(), [](const Game& game) { return game.Online; });
-		s_GamesLastHeardFrom.resize(static_cast<size_t>(firstOnline - s_Games.begin()));
 		s_Games.erase(firstOnline, s_Games.end());
 		for (Game& game: s_Listing) {
 			s_Games.push_back(std::move(game));
-			s_GamesLastHeardFrom.push_back(now);
 		}
 		s_Listing.clear();
 	} else if (s_State == State::Hosting && s_HostedReach != Reach::LAN) {
@@ -2110,12 +2153,9 @@ void NetLobby::Update(Clock::time_point now) {
 			Fuzzing::SaveSeed("lobby-announce", text);
 			HandleAnnouncement(text, sender);
 		}
-		for (size_t index = s_Games.size(); index-- > 0;) {
-			// Online games stay until a listing no longer has them.
-			if (!s_Games[index].Online && now - s_GamesLastHeardFrom[index] > c_Timeout) {
-				s_Games.erase(s_Games.begin() + static_cast<std::ptrdiff_t>(index));
-				s_GamesLastHeardFrom.erase(s_GamesLastHeardFrom.begin() + static_cast<std::ptrdiff_t>(index));
-			}
+		for (auto game = s_Games.begin(); game != s_Games.end() && !game->Online;) {
+			std::erase_if(game->Addresses, [&](const auto& path) { return now - path.heard > c_Timeout; });
+			game = game->Addresses.empty() ? s_Games.erase(game) : std::next(game);
 		}
 		for (int received; s_ListSocket >= 0 && (received = NetSocket::ReceiveNow(s_ListSocket, buffer, sizeof(buffer), reinterpret_cast<sockaddr*>(&sender), &senderSize)) > 0; senderSize = sizeof(sender)) {
 			HandleServerMessage(std::string_view(buffer, static_cast<size_t>(received)), sender);
@@ -2135,7 +2175,7 @@ void NetLobby::Update(Clock::time_point now) {
 			if (datagram.size() > NetFragments::c_MaxDatagramSize) {
 				continue;
 			}
-			if (datagram.starts_with("L hello\n") ||
+			if (datagram.starts_with("L hello\n") || (!IsOnline() && datagram.starts_with("L probe\n")) ||
 			    (IsFromServer(sender) && datagram.starts_with(NetLobbyServer::c_DataPrefix) && datagram.size() > NetFragments::c_RelayHeaderBytes &&
 			     datagram.substr(NetFragments::c_RelayHeaderBytes).starts_with("L hello\n"))) {
 				if (!IsOnline()) {
@@ -2153,9 +2193,9 @@ void NetLobby::Update(Clock::time_point now) {
 			s_LastAnnouncement = now;
 			const int occupied = std::popcount(s_Roster.occupied);
 			const int capacity = GetCapacity();
-			Announce(std::format("{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}", c_AnnounceMark, s_GamePort, occupied >= capacity ? 1 : 0,
+			Announce(std::format("{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}", c_AnnounceMark, s_GamePort, occupied >= capacity ? 1 : 0,
 			                     GetPlayerName().substr(0, 32), ShortPresetName(s_Setup.ActivityPreset).substr(0, 64),
-			                     ShortPresetName(s_Setup.ScenePreset).substr(0, 64), c_SimVersion, occupied, capacity));
+			                     ShortPresetName(s_Setup.ScenePreset).substr(0, 64), c_SimVersion, occupied, capacity, s_LANID));
 		} else if (s_HostedReach != Reach::LAN) {
 			UpdateHosting();
 		}
@@ -2184,7 +2224,17 @@ void NetLobby::Update(Clock::time_point now) {
 				}
 				datagram.remove_prefix(NetFragments::c_RelayHeaderBytes);
 			} else if (s_JoinCode.empty()) {
-				if (!IsSameAddress(sender, s_PeerAddress)) {
+				auto path = std::ranges::find_if(s_LANPaths, [&](const auto& p) { return IsSameAddress(sender, p.endpoint); });
+				if (path == s_LANPaths.end()) {
+					continue;
+				}
+				if (s_LANPaths.size() > 1) {
+					constexpr std::string_view prefix = "L path\n";
+					uint64_t challenge;
+					if (datagram.starts_with(prefix) && ReadNumber(datagram.substr(prefix.size()), challenge) && path->Confirm(challenge)) {
+						s_LANPaths.front() = *path;
+						s_LANPaths.resize(1);
+					}
 					continue;
 				}
 			} else if (s_RelayRequested || s_ForceRelay || IsFromServer(sender) || !s_Session ||
@@ -2262,19 +2312,29 @@ void NetLobby::Update(Clock::time_point now) {
 		} else if (s_RelayedTime && now - *s_RelayedTime > c_RelayTimeout) {
 			LeaveBecause("Can't connect to " + s_PeerName + ".");
 			return;
-		} else if (s_JoinCode.empty() && s_LastSend == Clock::time_point{}) {
+		} else if (s_JoinCode.empty() && s_JoinTime == Clock::time_point{}) {
 			// Start at the first attempt, even if the socket rejects the send.
 			s_JoinTime = now;
 		} else if (s_JoinCode.empty() && now - s_JoinTime > c_Timeout) {
-			g_ConsoleMan.PrintString(std::format("Lobby: sent {} LAN join requests without a valid reply.", s_LANRequestsSent));
-			LeaveBecause(s_LANRequestsSent ? "No LAN reply. Check both firewalls or try an online code." : "Couldn't send a LAN join request. Check your network.");
+			g_ConsoleMan.PrintString(std::format("Lobby: sent {} LAN join requests and {} route probes without a valid join reply.", s_LANRequestsSent, s_LANProbesSent));
+			const bool sent = s_LANPaths.size() > 1 ? s_LANProbesSent > 0 : s_LANRequestsSent > 0;
+			LeaveBecause(sent ? "No LAN reply. Check both firewalls or try an online code." : "Couldn't send a LAN join request. Check your network.");
+			return;
+		}
+		// Different guest interfaces can have different source IPs. Reserve a slot on only one.
+		if (s_LANPaths.size() > 1) {
+			for (auto& path: s_LANPaths) {
+				if (path.Challenge(now) && SendOnGameSocket(std::format("L probe\n{}\n{}", s_LANID, path.nonce), &path.endpoint)) {
+					++s_LANProbesSent;
+				}
+			}
 			return;
 		}
 		if (s_LastSend == Clock::time_point{} || now - s_LastSend > c_SendInterval) {
 			s_LastSend = now;
 			if (s_RelayedTime) {
 				SendToServer(s_GameSocket, NetLobbyServer::RelayHeader(s_Session->Token, s_Session->Key) + joinText(), false);
-			} else if (SendOnGameSocket(joinText(), &s_PeerAddress)) {
+			} else if (!s_LANPaths.empty() && SendOnGameSocket(joinText(), &s_LANPaths.front().endpoint)) {
 				++s_LANRequestsSent;
 			}
 		}

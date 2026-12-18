@@ -529,6 +529,21 @@ static bool CheckPermissions() {
 	return allPassed;
 }
 
+// A successful UDP send can return before the loopback socket becomes readable.
+// Wait for the event under test, keeping the sender and receiver progressing.
+template <typename Step>
+static bool PumpUntil(Step step) {
+	using namespace std::chrono_literals;
+	const auto deadline = NetLinks::Clock::now() + 1s;
+	do {
+		if (step()) {
+			return true;
+		}
+		std::this_thread::sleep_for(1ms);
+	} while (NetLinks::Clock::now() < deadline);
+	return false;
+}
+
 static bool CheckRoster() {
 	bool allPassed = true;
 	auto expect = [&allPassed](std::string_view name, bool passed) {
@@ -668,9 +683,57 @@ static bool CheckRoster() {
 	expect("LAN full retry cannot claim a freed slot", receivedFull() && NetLobby::GetRoster().occupied == 7);
 	NetLobby::Leave();
 
+	// One host on two interfaces, and another with the same name and game port.
+	const auto listing = std::format("CCCPLAN1\n{}\n0\nPlayer\nDuel\nHills\n{}\n1\n2\n", ntohs(address.sin_port), NetLobby::c_SimVersion);
+	sockaddr_in other = address;
+	other.sin_addr.s_addr = htonl(INADDR_LOOPBACK + 1);
+	NetLobby::HandleAnnouncement(listing + "0", address);
+	NetLobby::HandleAnnouncement(listing + "42extra", address);
+	expect("reject invalid LAN identifiers", NetLobby::GetGames().empty());
+	NetLobby::HandleAnnouncement(listing + "42", other);
+	NetLobby::HandleAnnouncement(listing + "42", address);
+	NetLobby::HandleAnnouncement(listing + "42", other);
+	expect("one listing per LAN host", NetLobby::GetGames().size() == 1 && NetLobby::GetGames().front().Addresses.size() == 2);
+	NetLobby::HandleAnnouncement(listing + "43", other);
+	expect("same-name LAN hosts stay separate", NetLobby::GetGames().size() == 2);
+	if (!NetLobby::GetGames().empty()) {
+		expect("join multi-interface host", NetLobby::Join(NetLobby::GetGames().front()));
+		NetLobby::Update();
+		sockaddr_in client{};
+		auto receive = [&]() -> std::string {
+			char data[128];
+			socklen_t size = sizeof(client);
+			if (!NetSocket::WaitToReceive(extra.Socket(), 200)) {
+				return {};
+			}
+			const int n = NetSocket::ReceiveNow(extra.Socket(), data, sizeof(data), reinterpret_cast<sockaddr*>(&client), &size);
+			return n > 0 ? std::string(data, n) : "";
+		};
+		const auto probe = receive();
+		constexpr std::string_view prefix = "L probe\n42\n";
+		expect("check reachability before reserving a seat", probe.starts_with(prefix));
+		if (probe.starts_with(prefix)) {
+			auto reply = [&](int fd, const std::string& text) {
+				sendto(fd, text.data(), static_cast<int>(text.size()), 0, reinterpret_cast<sockaddr*>(&client), sizeof(client));
+			};
+			const auto answer = "L path\n" + probe.substr(prefix.size());
+			reply(first.Socket(), answer);
+			reply(extra.Socket(), "L path\n0");
+			NetLobby::Update();
+			expect("ignore wrong endpoint and challenge", !NetSocket::WaitToReceive(extra.Socket(), 10));
+			reply(extra.Socket(), answer);
+			expect("join the responding interface", PumpUntil([&] {
+				NetLobby::Update();
+				return NetSocket::WaitToReceive(extra.Socket(), 0);
+			}) && receive().starts_with("L hello\n"));
+		}
+	}
+	NetLobby::Leave();
+
 	// A stalled menu can delay the first update longer than the entire LAN timeout.
 	using namespace std::chrono_literals;
-	NetLobby::Game game{"127.0.0.1", ntohs(address.sin_port)};
+	NetLobby::Game game{42, ntohs(address.sin_port)};
+	game.Addresses.push_back({address.sin_addr.s_addr, std::chrono::steady_clock::now()});
 	game.Version = NetLobby::c_SimVersion;
 	expect("start LAN join", NetLobby::Join(game));
 	const auto firstUpdate = std::chrono::steady_clock::now() + 4s;
@@ -933,21 +996,6 @@ static bool CheckMeshBoundary() {
 		       later && !later->removed && later->inputs[1].empty() && later->inputs[2] == Lines{"chat"});
 	}
 	return allPassed;
-}
-
-// A successful UDP send can return before the loopback socket becomes readable.
-// Wait for the event under test, keeping the sender and receiver progressing.
-template <typename Step>
-static bool PumpUntil(Step step) {
-	using namespace std::chrono_literals;
-	const auto deadline = NetLinks::Clock::now() + 1s;
-	do {
-		if (step()) {
-			return true;
-		}
-		std::this_thread::sleep_for(1ms);
-	} while (NetLinks::Clock::now() < deadline);
-	return false;
 }
 
 // Start directly after launch to isolate the control and history paths.
@@ -1267,6 +1315,10 @@ static bool CheckMatchWaits() {
 		const auto verification = scope + "V" + initial;
 		bool hold = true;
 		host.Links().SetSender([&](int, const sockaddr_in&, std::string_view wire) {
+			// A synchronous probe round trip can take zero clock ticks on release builds.
+			if (wire.starts_with("CCP1")) {
+				std::this_thread::sleep_for(10us);
+			}
 			if (hold && wire.ends_with("start 3 05")) {
 				++releases;
 				release = wire;
@@ -1290,10 +1342,11 @@ static bool CheckMatchWaits() {
 		host.SetTarget(5);
 		host.Loaded(42);
 		player.Loaded(mismatch ? 43 : 42);
-		for (int i = 0; i < 8; ++i) {
+		expect("launch agreement or rejection", PumpUntil([&] {
 			host.Pump();
 			player.Pump();
-		}
+			return !host.Error().empty() || (host.LaunchAgreementComplete() && player.LaunchAgreementComplete());
+		}));
 		if (mismatch) {
 			expect("different load cancels", !host.ReleasedForPlay() && !host.Error().empty() && !player.ReleasedForPlay());
 			continue;
@@ -1471,7 +1524,7 @@ static bool CheckGroupLaunch() {
 			matches[1]->Pump();
 		}
 		bool crossed = false;
-		for (int round = 0; round < 200; ++round) {
+		expect("group release or rejection", PumpUntil([&] {
 			for (auto& match: matches) {
 				if (match) {
 					match->Pump();
@@ -1483,11 +1536,8 @@ static bool CheckGroupLaunch() {
 					}
 				}
 			}
-			if (!matches[0]->Error().empty() || std::all_of(matches.begin(), matches.end(), [](const auto& m) { return !m || m->ReleasedForPlay(); })) {
-				break;
-			}
-			std::this_thread::sleep_for(1ms);
-		}
+			return !matches[0]->Error().empty() || std::all_of(matches.begin(), matches.end(), [](const auto& m) { return !m || m->ReleasedForPlay(); });
+		}));
 		if (test == Launch::CancelEarly) {
 			expect("cancel before release", matches[0]->Error().find("could not load") != std::string::npos &&
 			       !matches[0]->ReleasedForPlay() && !matches[0]->Take());

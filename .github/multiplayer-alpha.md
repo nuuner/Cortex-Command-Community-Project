@@ -2,9 +2,10 @@
 
 ## What's new in Alpha 31
 
+- **Multiple network connections.** If the same LAN lobby appears over Wi-Fi, Ethernet or a VPN, it gets one listing. Joining checks up to four addresses and requests a seat through the first one that answers.
 - **LAN joins.** The three-second timeout starts when the guest first tries to send a request. A menu stall after clicking Join no longer uses up that time.
 - **Full lobbies.** If the first reply gets lost, a LAN host repeats the full-game message when the guest retries.
-- **Connection troubleshooting.** The game tells guests whether it failed to send a request or received no valid reply. The guest logs how many requests went out. The host logs when a guest leaves a slot unconfirmed. These messages stay local and contain no IP addresses.
+- **Connection troubleshooting.** The host logs how many requests arrived, how many replies went out and whether any failed to send. The guest logs how many requests it sent before a timeout. These messages stay local and contain no IP addresses.
 
 ### Known limits
 
@@ -70,7 +71,7 @@ When a guest leaves, gets kicked or times out, the other players keep their slot
 ## Problems
 
 - **Missing game** — Check the build, network and firewall. For online games check the server version too.
-- **LAN game appears but the host doesn't answer** — Check that both firewalls allow the game on your local network. Joining uses a separate UDP port from discovery. Try **Online (code only)** or share the LAN join messages from both players' `LogConsole.txt` files.
+- **LAN game appears but the host doesn't answer** — Check that both firewalls allow the game on your local network. Try **Online (code only)** if LAN traffic is blocked. To report a failed join, close the lobby, quit the game and share the LAN lines from both players' `LogConsole.txt` files.
 - **Lobby mismatch** — Check the named setting or file. After changing enabled mods in Mod Manager, restart the game. If copies of a mod differ, move the old mod folder out of `Mods`, install a fresh copy from the same archive on both computers and restart the game.
 - **Custom scene mismatch** — Check that everyone has the same scene definition and images. After editing or installing a scene, restart the game to reload it. Terrain repairs apply to the current match and leave your installed files untouched.
 - **Lag** — Use wired connections where possible. Each computer needs upload capacity for every other player. P1 may also forward traffic. The slowest required link affects everyone. A guest departure can briefly pause the group while the remaining players agree on the last input to keep.

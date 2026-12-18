@@ -89,9 +89,9 @@ LANGamesGUI::LANGamesGUI(AllegroScreen* guiScreen, GUIInputWrapper* guiInput) {
 }
 
 namespace {
-	/// LAN announcements can reuse an address and port under a different host name.
+	/// An adapter appearing or disappearing must not change the selected lobby.
 	std::string GetGameKey(const NetLobby::Game& game) {
-		return game.Online ? game.Code : std::format("{}:{}:{}", game.Address, game.Port, game.HostName);
+		return game.Online ? game.Code : std::format("{}:{}:{}:{}", game.LANID, game.Port, game.Version, game.HostName);
 	}
 } // namespace
 
@@ -263,13 +263,11 @@ LANGamesGUI::UpdateResult LANGamesGUI::Update() {
 				bool byCode = guiEvent.GetControl() == m_JoinByCodeButton;
 				if (byCode || (m_JoinGameButton->GetEnabled() && selectedIndex >= 0 && selectedIndex < static_cast<int>(NetLobby::GetGames().size()))) {
 					g_GUISound.ButtonPressSound()->Play();
-					// The game is copied, since joining it stops the browsing that the list of games belongs to.
-					NetLobby::Game game = byCode ? NetLobby::Game{} : NetLobby::GetGames()[selectedIndex];
 					NetLockstep::ClearLastGameEnding();
 					if (byCode) {
 						NetLobby::JoinByCode(m_GameCodeTextBox->GetText());
 					} else {
-						NetLobby::Join(game);
+						NetLobby::Join(NetLobby::GetGames()[selectedIndex]);
 					}
 				}
 			}

@@ -1015,6 +1015,11 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None, serv
             if disband != "mode":
                 expected["planet"] = dict(hosting="1", peer="1", hosting_text="Hosting a LAN game with Testjoin.")
             check_roles(output, {"host": expected, "join": {"host_gone": dict(joined="0", error="Testhost closed the game.")}})
+            console = (output / "host/LogConsole.txt").read_text(encoding="utf-8", errors="replace")
+            summaries = [line for line in console.splitlines() if line.startswith("Lobby: LAN host totals")]
+            assert len(summaries) == 1 and re.fullmatch(
+                r"Lobby: LAN host totals \(probes=0, join requests=[1-9]\d*, replies sent=[1-9]\d*, send failures=0\)\.", summaries[0]
+            ), summaries
             if disband == "solo":
                 blocked = lan_checks(output / "host")["blocked"]
                 assert blocked["hosting"] == "1" and "cannot fit" in blocked["error"], blocked

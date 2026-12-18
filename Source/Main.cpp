@@ -1012,8 +1012,8 @@ int main(int argc, char** argv) {
 	DeterminismChecker::Stop();
 	InputRecorder::Stop();
 	NetLockstep::Stop();
-	// A game hosted online leaves the server's list at once, rather than seconds after its host quit.
-	if (NetLobby::IsOnline()) {
+	// Remove online listings and finish the LAN host log before the console shuts down.
+	if (NetLobby::IsOnline() || NetLobby::IsHosting()) {
 		NetLobby::Leave();
 	}
 
