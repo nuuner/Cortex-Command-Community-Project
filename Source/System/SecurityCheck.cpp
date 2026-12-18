@@ -641,16 +641,41 @@ static bool CheckRoster() {
 	sockaddr_in address{};
 	address.sin_family = AF_INET;
 	address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-	NetLinks first(1, NetSocket::OpenUDP()), second(2, NetSocket::OpenUDP());
-	auto joinLAN = [&](int fd) {
+	NetLinks first(1, NetSocket::OpenUDP()), second(2, NetSocket::OpenUDP()), third(3, NetSocket::OpenUDP()), extra(1, NetSocket::OpenUDP());
+	auto bindGuest = [&](int fd) {
 		address.sin_port = 0;
 		socklen_t size = sizeof(address);
 		expect("pending endpoint", fd >= 0 && bind(fd, reinterpret_cast<sockaddr*>(&address), size) == 0 &&
 		       getsockname(fd, reinterpret_cast<sockaddr*>(&address), &size) == 0);
-		NetLobby::HandleHostSide(std::format("L hello\n{}\n{}\n-", NetLobby::c_SimVersion, 1 + fd), address);
 	};
-	joinLAN(first.Socket());
-	joinLAN(second.Socket());
+	sockaddr_in client{};
+	auto receive = [&]() -> std::string {
+		char data[128];
+		socklen_t size = sizeof(client);
+		if (!NetSocket::WaitToReceive(extra.Socket(), 200)) {
+			return {};
+		}
+		const int n = NetSocket::ReceiveNow(extra.Socket(), data, sizeof(data), reinterpret_cast<sockaddr*>(&client), &size);
+		return n > 0 ? std::string(data, n) : "";
+	};
+	const auto lobby = NetLobby::GetLANID();
+	const auto stale = lobby == 1 ? 2 : 1;
+	auto hello = [&](int nonce, uint64_t id) {
+		NetLobby::HandleHostSide(std::format("L hello\n{}\n{}\n{}", NetLobby::c_SimVersion, nonce, id), address);
+	};
+	bindGuest(extra.Socket());
+	NetLobby::HandleHostSide(std::format("L probe\n{}\n111", stale), address);
+	NetLobby::HandleHostSide(std::format("L probe\n{}\n222", lobby), address);
+	expect("only the current LAN lobby answers probes without taking a seat", receive() == "L path\n222" && NetLobby::GetRoster().occupied == 1);
+	NetLobby::HandleHostSide(std::format("L hello\n{}\n332\n-", NetLobby::c_SimVersion), address);
+	expect("LAN admission requires a lobby ID", NetLobby::GetRoster().occupied == 1);
+	hello(333, stale);
+	expect("a stale LAN listing cannot reserve a seat", receive() == "L reply\n333\nexpired" && NetLobby::GetRoster().occupied == 1);
+	const auto extraAddress = address;
+	bindGuest(first.Socket());
+	hello(1 + first.Socket(), lobby);
+	bindGuest(second.Socket());
+	hello(1 + second.Socket(), lobby);
 	const auto pending = NetLobby::GetRoster().GetSetup();
 	expect("pending identities", !NetLobby::HasPeer() && pending.Occupied == 7);
 	expect("pending capacity", !NetLobby::CanSelect(duel) && !NetLobby::CanSelect(nullptr) && NetLobby::CanSelect(activity));
@@ -660,27 +685,21 @@ static bool CheckRoster() {
 	       NetLobby::GetError().find("cannot fit") != std::string::npos);
 	const auto oldSlot = NetLobby::GetRoster().GetPlayer(2).session;
 	NetLobby::Kick(2);
-	NetLobby::HandleHostSide(std::format("L hello\n{}\n{}\n-", NetLobby::c_SimVersion, 1 + second.Socket()), address);
+	hello(1 + second.Socket(), lobby);
 	expect("kicked guest's delayed hello stays revoked", NetLobby::GetRoster().occupied == 3);
-	NetLobby::HandleHostSide(std::format("L hello\n{}\n{}\n-", NetLobby::c_SimVersion, 1000 + second.Socket()), address);
+	hello(1000 + second.Socket(), lobby);
 	expect("manual rejoin at the same endpoint", NetLobby::GetRoster().occupied == 7 && NetLobby::GetRoster().GetPlayer(2).session != oldSlot);
-	NetLinks third(3, NetSocket::OpenUDP()), extra(1, NetSocket::OpenUDP());
-	joinLAN(third.Socket());
-	joinLAN(extra.Socket());
+	bindGuest(third.Socket());
+	hello(1 + third.Socket(), lobby);
+	address = extraAddress;
 	const int nonce = 1 + extra.Socket();
-	auto receivedFull = [&] {
-		char buffer[128];
-		if (!NetSocket::WaitToReceive(extra.Socket(), 200)) {
-			return false;
-		}
-		const int size = NetSocket::ReceiveNow(extra.Socket(), buffer, sizeof(buffer));
-		return size > 0 && std::string_view(buffer, size) == std::format("L reply\n{}\nfull", nonce);
-	};
-	expect("LAN full reply", receivedFull() && NetLobby::GetRoster().occupied == 15);
+	const auto full = std::format("L reply\n{}\nfull", nonce);
+	hello(nonce, lobby);
+	expect("LAN full reply", receive() == full && NetLobby::GetRoster().occupied == 15);
 	// Lose the first rejection, then retry after a slot opens.
 	NetLobby::Kick(3);
-	NetLobby::HandleHostSide(std::format("L hello\n{}\n{}\n-", NetLobby::c_SimVersion, nonce), address);
-	expect("LAN full retry cannot claim a freed slot", receivedFull() && NetLobby::GetRoster().occupied == 7);
+	hello(nonce, lobby);
+	expect("LAN full retry cannot claim a freed slot", receive() == full && NetLobby::GetRoster().occupied == 7);
 	NetLobby::Leave();
 
 	// One host on two interfaces, and another with the same name and game port.
@@ -696,19 +715,11 @@ static bool CheckRoster() {
 	expect("one listing per LAN host", NetLobby::GetGames().size() == 1 && NetLobby::GetGames().front().Addresses.size() == 2);
 	NetLobby::HandleAnnouncement(listing + "43", other);
 	expect("same-name LAN hosts stay separate", NetLobby::GetGames().size() == 2);
+	using namespace std::chrono_literals;
 	if (!NetLobby::GetGames().empty()) {
 		expect("join multi-interface host", NetLobby::Join(NetLobby::GetGames().front()));
-		NetLobby::Update();
-		sockaddr_in client{};
-		auto receive = [&]() -> std::string {
-			char data[128];
-			socklen_t size = sizeof(client);
-			if (!NetSocket::WaitToReceive(extra.Socket(), 200)) {
-				return {};
-			}
-			const int n = NetSocket::ReceiveNow(extra.Socket(), data, sizeof(data), reinterpret_cast<sockaddr*>(&client), &size);
-			return n > 0 ? std::string(data, n) : "";
-		};
+		const auto start = std::chrono::steady_clock::now();
+		NetLobby::Update(start);
 		const auto probe = receive();
 		constexpr std::string_view prefix = "L probe\n42\n";
 		expect("check reachability before reserving a seat", probe.starts_with(prefix));
@@ -719,26 +730,35 @@ static bool CheckRoster() {
 			const auto answer = "L path\n" + probe.substr(prefix.size());
 			reply(first.Socket(), answer);
 			reply(extra.Socket(), "L path\n0");
-			NetLobby::Update();
+			NetLobby::Update(start);
 			expect("ignore wrong endpoint and challenge", !NetSocket::WaitToReceive(extra.Socket(), 10));
 			reply(extra.Socket(), answer);
-			expect("join the responding interface", PumpUntil([&] {
-				NetLobby::Update();
-				return NetSocket::WaitToReceive(extra.Socket(), 0);
-			}) && receive().starts_with("L hello\n"));
+			// Hold the clock at the probe deadline while loopback delivers the reply.
+			const auto confirmed = start + 3s;
+			std::string request;
+			expect("join the responding interface with the selected LAN ID", PumpUntil([&] {
+				NetLobby::Update(confirmed);
+				if (NetSocket::WaitToReceive(extra.Socket(), 0)) {
+					request = receive();
+				}
+				return request.starts_with("L hello\n");
+			}) && request.ends_with("\n42"));
+			NetLobby::Update(confirmed + 3s);
+			expect("LAN join gets a full reply window after probing", NetLobby::IsJoined() && receive() == request);
+			NetLobby::Update(confirmed + 3001ms);
+			expect("LAN retries after probing expire", !NetLobby::IsJoined());
 		}
 	}
 	NetLobby::Leave();
 
 	// A stalled menu can delay the first update longer than the entire LAN timeout.
-	using namespace std::chrono_literals;
 	NetLobby::Game game{42, ntohs(address.sin_port)};
 	game.Addresses.push_back({address.sin_addr.s_addr, std::chrono::steady_clock::now()});
 	game.Version = NetLobby::c_SimVersion;
 	expect("start LAN join", NetLobby::Join(game));
 	const auto firstUpdate = std::chrono::steady_clock::now() + 4s;
 	NetLobby::Update(firstUpdate);
-	expect("delayed first LAN request", NetLobby::IsJoined() && NetSocket::WaitToReceive(extra.Socket(), 200));
+	expect("delayed first LAN request", NetLobby::IsJoined() && receive().ends_with("\n42"));
 	NetLobby::Update(firstUpdate + 3s);
 	expect("LAN join gets the full reply window", NetLobby::IsJoined());
 	NetLobby::Update(firstUpdate + 3001ms);

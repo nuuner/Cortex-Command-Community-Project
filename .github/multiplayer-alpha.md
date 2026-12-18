@@ -3,7 +3,7 @@
 ## What's new in Alpha 31
 
 - **Multiple network connections.** If the same LAN lobby appears over Wi-Fi, Ethernet or a VPN, it gets one listing. Joining checks up to four addresses and requests a seat through the first one that answers.
-- **LAN joins.** The three-second timeout starts when the guest first tries to send a request. A menu stall after clicking Join no longer uses up that time.
+- **LAN joins.** Guests get three seconds for a reply after the first join attempt, even if the menu stalled or checking addresses took time. The host checks the lobby ID before assigning a seat so an old listing can't send you into a different game.
 - **Full lobbies.** If the first reply gets lost, a LAN host repeats the full-game message when the guest retries.
 - **Connection troubleshooting.** The host logs how many requests arrived, how many replies went out and whether any failed to send. The guest logs how many requests it sent before a timeout. These messages stay local and contain no IP addresses.
 

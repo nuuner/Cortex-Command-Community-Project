@@ -1095,6 +1095,7 @@ std::string NetLobby::GetHostingText() {
 
 const NetRoster& NetLobby::GetRoster() { return s_Roster; }
 int NetLobby::GetLocalPlayer() { return s_LocalPlayer; }
+uint64_t NetLobby::GetLANID() { return s_LANID; }
 uint64_t NetLobby::GetMatchID() { return s_MatchID; }
 bool NetLobby::WasCancelled() { return s_Cancelled && !s_Returning; }
 
@@ -1587,20 +1588,26 @@ void NetLobby::HandleHostSide(const std::string& received, const sockaddr_in& se
 	}
 	const std::string token = IsOnline() ? lines[3] : "";
 	auto intro = std::ranges::find_if(s_Introductions, [&](const Introduction& i) { return i.Peer.Token == token; });
+	auto answer = [&](const std::string& message) {
+		return reply(header + std::format("L reply\n{}\n{}", nonce, message));
+	};
 	if (IsOnline()) {
 		if (intro == s_Introductions.end() || Clock::now() - intro->Time > c_IntroductionTime ||
 		    (relayed ? !intro->Relayed || header != NetLobbyServer::RelayHeader(token, intro->Peer.Key) :
 		               s_ForceRelay || intro->RelayIsAsked || intro->Relayed || (!IsSameAddress(sender, intro->Peer.Public) && !IsSameAddress(sender, intro->Peer.LAN)))) {
 			return;
 		}
-	} else if (lines[3] != "-") {
-		return;
 	} else {
+		uint64_t id;
+		if (!ReadNumber(lines[3], id) || !id) {
+			return;
+		}
+		if (id != s_LANID) {
+			answer("expired");
+			return;
+		}
 		++s_LANHostStats.requests;
 	}
-	auto answer = [&](const std::string& message) {
-		return reply(header + std::format("L reply\n{}\n{}", nonce, message));
-	};
 	auto revoked = std::ranges::find_if(s_Revoked, [&](const Revoked& old) { return old.nonce == nonce || (!token.empty() && old.token == token); });
 	if (revoked != s_Revoked.end()) {
 		// A lost LAN rejection must not turn into a timeout or a reservation for a departed guest.
@@ -2234,6 +2241,7 @@ void NetLobby::Update(Clock::time_point now) {
 					if (datagram.starts_with(prefix) && ReadNumber(datagram.substr(prefix.size()), challenge) && path->Confirm(challenge)) {
 						s_LANPaths.front() = *path;
 						s_LANPaths.resize(1);
+						s_JoinTime = now; // Probing must not use up the seat request's reply window.
 					}
 					continue;
 				}
@@ -2276,7 +2284,7 @@ void NetLobby::Update(Clock::time_point now) {
 			return;
 		}
 		auto joinText = [] {
-			return std::format("L hello\n{}\n{}\n{}", c_SimVersion, s_JoinNonce, s_Session ? s_Session->Token : "-");
+			return std::format("L hello\n{}\n{}\n{}", c_SimVersion, s_JoinNonce, s_Session ? s_Session->Token : std::to_string(s_LANID));
 		};
 		// The host's introduction can be lost independently of ours. Repeating
 		// join from the same socket asks for both notices under the same token.

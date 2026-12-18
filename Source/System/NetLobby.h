@@ -159,6 +159,7 @@ namespace RTE {
 
 		static const NetRoster& GetRoster();
 		static int GetLocalPlayer();
+		static uint64_t GetLANID();
 		static uint64_t GetMatchID();
 		static int GetCapacity();
 		static bool CanSelect(const GameActivity* activity);
