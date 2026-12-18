@@ -2,6 +2,7 @@
 
 #include "NetRules.h"
 
+#include <chrono>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -188,7 +189,7 @@ namespace RTE {
 		static void Leave();
 
 		/// Sends and receives what there is to. Has to be called every frame while the menus that use this are showing.
-		static void Update();
+		static void Update(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
 
 		/// Takes in an announcement of a game on the network, while browsing.
 		/// @param text What arrived.

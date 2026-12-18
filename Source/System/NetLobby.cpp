@@ -1149,7 +1149,6 @@ bool NetLobby::Join(const Game& game) {
 	}
 	s_PeerAddress = address;
 	s_PeerName = game.HostName;
-	s_JoinTime = Clock::now();
 	s_LANRequestsSent = 0;
 	s_LastSend = {};
 	s_JoinNonce = NewID();
@@ -2098,8 +2097,7 @@ void NetLobby::UpdateHosting() {
 	}
 }
 
-void NetLobby::Update() {
-	auto now = Clock::now();
+void NetLobby::Update(Clock::time_point now) {
 	char buffer[16384];
 	TakeServerLookup();
 	UpdateServerStatus();
@@ -2264,12 +2262,15 @@ void NetLobby::Update() {
 		} else if (s_RelayedTime && now - *s_RelayedTime > c_RelayTimeout) {
 			LeaveBecause("Can't connect to " + s_PeerName + ".");
 			return;
+		} else if (s_JoinCode.empty() && s_LastSend == Clock::time_point{}) {
+			// Start at the first attempt, even if the socket rejects the send.
+			s_JoinTime = now;
 		} else if (s_JoinCode.empty() && now - s_JoinTime > c_Timeout) {
 			g_ConsoleMan.PrintString(std::format("Lobby: sent {} LAN join requests without a valid reply.", s_LANRequestsSent));
 			LeaveBecause(s_LANRequestsSent ? "No LAN reply. Check both firewalls or try an online code." : "Couldn't send a LAN join request. Check your network.");
 			return;
 		}
-		if (now - s_LastSend > c_SendInterval) {
+		if (s_LastSend == Clock::time_point{} || now - s_LastSend > c_SendInterval) {
 			s_LastSend = now;
 			if (s_RelayedTime) {
 				SendToServer(s_GameSocket, NetLobbyServer::RelayHeader(s_Session->Token, s_Session->Key) + joinText(), false);

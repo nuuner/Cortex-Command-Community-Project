@@ -667,6 +667,20 @@ static bool CheckRoster() {
 	NetLobby::HandleHostSide(std::format("L hello\n{}\n{}\n-", NetLobby::c_SimVersion, nonce), address);
 	expect("LAN full retry cannot claim a freed slot", receivedFull() && NetLobby::GetRoster().occupied == 7);
 	NetLobby::Leave();
+
+	// A stalled menu can delay the first update longer than the entire LAN timeout.
+	using namespace std::chrono_literals;
+	NetLobby::Game game{"127.0.0.1", ntohs(address.sin_port)};
+	game.Version = NetLobby::c_SimVersion;
+	expect("start LAN join", NetLobby::Join(game));
+	const auto firstUpdate = std::chrono::steady_clock::now() + 4s;
+	NetLobby::Update(firstUpdate);
+	expect("delayed first LAN request", NetLobby::IsJoined() && NetSocket::WaitToReceive(extra.Socket(), 200));
+	NetLobby::Update(firstUpdate + 3s);
+	expect("LAN join gets the full reply window", NetLobby::IsJoined());
+	NetLobby::Update(firstUpdate + 3001ms);
+	expect("LAN retries do not extend the timeout", !NetLobby::IsJoined() && !NetLobby::GetError().empty());
+	NetLobby::Leave();
 	return allPassed;
 }
 
