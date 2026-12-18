@@ -627,13 +627,15 @@ static bool CheckRoster() {
 	address.sin_family = AF_INET;
 	address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 	NetLinks first(1, NetSocket::OpenUDP()), second(2, NetSocket::OpenUDP());
-	for (int fd: {first.Socket(), second.Socket()}) {
+	auto joinLAN = [&](int fd) {
 		address.sin_port = 0;
 		socklen_t size = sizeof(address);
 		expect("pending endpoint", fd >= 0 && bind(fd, reinterpret_cast<sockaddr*>(&address), size) == 0 &&
 		       getsockname(fd, reinterpret_cast<sockaddr*>(&address), &size) == 0);
 		NetLobby::HandleHostSide(std::format("L hello\n{}\n{}\n-", NetLobby::c_SimVersion, 1 + fd), address);
-	}
+	};
+	joinLAN(first.Socket());
+	joinLAN(second.Socket());
 	const auto pending = NetLobby::GetRoster().GetSetup();
 	expect("pending identities", !NetLobby::HasPeer() && pending.Occupied == 7);
 	expect("pending capacity", !NetLobby::CanSelect(duel) && !NetLobby::CanSelect(nullptr) && NetLobby::CanSelect(activity));
@@ -647,6 +649,23 @@ static bool CheckRoster() {
 	expect("kicked guest's delayed hello stays revoked", NetLobby::GetRoster().occupied == 3);
 	NetLobby::HandleHostSide(std::format("L hello\n{}\n{}\n-", NetLobby::c_SimVersion, 1000 + second.Socket()), address);
 	expect("manual rejoin at the same endpoint", NetLobby::GetRoster().occupied == 7 && NetLobby::GetRoster().GetPlayer(2).session != oldSlot);
+	NetLinks third(3, NetSocket::OpenUDP()), extra(1, NetSocket::OpenUDP());
+	joinLAN(third.Socket());
+	joinLAN(extra.Socket());
+	const int nonce = 1 + extra.Socket();
+	auto receivedFull = [&] {
+		char buffer[128];
+		if (!NetSocket::WaitToReceive(extra.Socket(), 200)) {
+			return false;
+		}
+		const int size = NetSocket::ReceiveNow(extra.Socket(), buffer, sizeof(buffer));
+		return size > 0 && std::string_view(buffer, size) == std::format("L reply\n{}\nfull", nonce);
+	};
+	expect("LAN full reply", receivedFull() && NetLobby::GetRoster().occupied == 15);
+	// Lose the first rejection, then retry after a slot opens.
+	NetLobby::Kick(3);
+	NetLobby::HandleHostSide(std::format("L hello\n{}\n{}\n-", NetLobby::c_SimVersion, nonce), address);
+	expect("LAN full retry cannot claim a freed slot", receivedFull() && NetLobby::GetRoster().occupied == 7);
 	NetLobby::Leave();
 	return allPassed;
 }

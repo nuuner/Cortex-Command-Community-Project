@@ -196,7 +196,7 @@ namespace {
 	sockaddr_in s_PeerAddress{}; //!< The host's address while joining a LAN game.
 	Clock::time_point s_LastSend; //!< When the other machine was last told how things are.
 	Clock::time_point s_LastAnnouncement; //!< When the hosted game was last announced.
-	Clock::time_point s_PeerLastHeardFrom; //!< When the other machine was last heard from.
+	int s_LANRequestsSent = 0;
 	std::vector<Clock::time_point> s_GamesLastHeardFrom; //!< When each of the games on the network was last heard from.
 
 	std::vector<std::string> SplitLines(const std::string& text) {
@@ -358,6 +358,7 @@ namespace {
 		uint64_t nonce;
 		std::string token;
 		Clock::time_point time;
+		bool full;
 	};
 	std::vector<Revoked> s_Revoked;
 	std::string s_HostAgreement;
@@ -562,10 +563,9 @@ namespace {
 	}
 
 	// Only small introductions are sent outside NetLinks.
-	void SendOnGameSocket(std::string_view text, const sockaddr_in* to) {
-		if (text.size() <= NetFragments::c_MaxDatagramSize) {
-			sendto(s_GameSocket, text.data(), static_cast<int>(text.size()), 0, reinterpret_cast<const sockaddr*>(to), sizeof(*to));
-		}
+	bool SendOnGameSocket(std::string_view text, const sockaddr_in* to) {
+		return text.size() <= NetFragments::c_MaxDatagramSize &&
+		       sendto(s_GameSocket, text.data(), static_cast<int>(text.size()), 0, reinterpret_cast<const sockaddr*>(to), sizeof(*to)) == static_cast<int>(text.size());
 	}
 
 	/// Sends an announcement to every network that this machine is on, and to this machine itself, for trying things out with two games on one machine.
@@ -645,12 +645,12 @@ namespace {
 		bool Relayed = false;
 	};
 	std::vector<Introduction> s_Introductions; //!< The ones of the last 30 s.
-	// Ignore retries for a revoked session without excluding its address or name.
-	void Revoke(uint64_t nonce, std::string token) {
+	// Reject retries for a revoked session without excluding its address or name.
+	void Revoke(uint64_t nonce, std::string token, bool full = false) {
 		if (s_Revoked.size() == 64) {
 			s_Revoked.erase(s_Revoked.begin());
 		}
-		s_Revoked.push_back({nonce, token, Clock::now()});
+		s_Revoked.push_back({nonce, token, Clock::now(), full});
 		if (!token.empty()) {
 			std::erase_if(s_Introductions, [&](const Introduction& intro) { return intro.Peer.Token == token; });
 			if (s_Released.size() < 64 && std::ranges::find(s_Released, token) == s_Released.end()) {
@@ -1149,7 +1149,8 @@ bool NetLobby::Join(const Game& game) {
 	}
 	s_PeerAddress = address;
 	s_PeerName = game.HostName;
-	s_PeerLastHeardFrom = Clock::now();
+	s_JoinTime = Clock::now();
+	s_LANRequestsSent = 0;
 	s_LastSend = {};
 	s_JoinNonce = NewID();
 	s_State = State::Joined;
@@ -1544,9 +1545,6 @@ void NetLobby::HandleHostSide(const std::string& received, const sockaddr_in& se
 		return;
 	}
 	const std::string token = IsOnline() ? lines[3] : "";
-	if (std::ranges::any_of(s_Revoked, [&](const Revoked& old) { return old.nonce == nonce || (!token.empty() && old.token == token); })) {
-		return;
-	}
 	auto intro = std::ranges::find_if(s_Introductions, [&](const Introduction& i) { return i.Peer.Token == token; });
 	if (IsOnline()) {
 		if (intro == s_Introductions.end() || Clock::now() - intro->Time > c_IntroductionTime ||
@@ -1560,6 +1558,14 @@ void NetLobby::HandleHostSide(const std::string& received, const sockaddr_in& se
 	auto answer = [&](const std::string& message) {
 		SendOnGameSocket(header + std::format("L reply\n{}\n{}", nonce, message), &sender);
 	};
+	auto revoked = std::ranges::find_if(s_Revoked, [&](const Revoked& old) { return old.nonce == nonce || (!token.empty() && old.token == token); });
+	if (revoked != s_Revoked.end()) {
+		// A lost LAN rejection must not turn into a timeout or a reservation for a departed guest.
+		if (!IsOnline() && revoked->full) {
+			answer("full");
+		}
+		return;
+	}
 	if (!AcceptsVersion(version)) {
 		answer("version");
 		if (!token.empty() && std::ranges::find(s_Guests, token, &Guest::token) == s_Guests.end()) {
@@ -1594,7 +1600,7 @@ void NetLobby::HandleHostSide(const std::string& received, const sockaddr_in& se
 	if (slot == 4) {
 		if (s_Starting || (slot = s_Roster.Join(NewID(), GetCapacity())) < 0) {
 			answer("full");
-			Revoke(nonce, token);
+			Revoke(nonce, token, true);
 			return;
 		}
 		s_Guests[slot].nonce = nonce;
@@ -1810,6 +1816,9 @@ void NetLobby::UpdateRoster() {
 			// same pending session time to finish its relay handshake.
 			const auto deadline = IsOnline() && player.name.empty() ? c_PunchTime + c_RelayTimeout : timeout;
 			if (now - s_Links->LastHeard(slot) > deadline || (player.name.empty() && now - s_Guests[slot].admitted > deadline)) {
+				if (!IsOnline() && player.name.empty()) {
+					g_ConsoleMan.PrintString("Lobby: LAN join request received, but the guest never confirmed its slot.");
+				}
 				RemoveGuest(slot);
 			} else if (player.name.empty()) {
 				complete = false;
@@ -2255,16 +2264,17 @@ void NetLobby::Update() {
 		} else if (s_RelayedTime && now - *s_RelayedTime > c_RelayTimeout) {
 			LeaveBecause("Can't connect to " + s_PeerName + ".");
 			return;
-		} else if (s_JoinCode.empty() && now - s_PeerLastHeardFrom > c_Timeout) {
-			LeaveBecause(s_PeerName + " didn't answer.");
+		} else if (s_JoinCode.empty() && now - s_JoinTime > c_Timeout) {
+			g_ConsoleMan.PrintString(std::format("Lobby: sent {} LAN join requests without a valid reply.", s_LANRequestsSent));
+			LeaveBecause(s_LANRequestsSent ? "No LAN reply. Check both firewalls or try an online code." : "Couldn't send a LAN join request. Check your network.");
 			return;
 		}
 		if (now - s_LastSend > c_SendInterval) {
 			s_LastSend = now;
 			if (s_RelayedTime) {
 				SendToServer(s_GameSocket, NetLobbyServer::RelayHeader(s_Session->Token, s_Session->Key) + joinText(), false);
-			} else {
-				SendOnGameSocket(joinText(), &s_PeerAddress);
+			} else if (SendOnGameSocket(joinText(), &s_PeerAddress)) {
+				++s_LANRequestsSent;
 			}
 		}
 	}
