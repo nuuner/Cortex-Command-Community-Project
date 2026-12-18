@@ -2572,7 +2572,7 @@ bool NetLobby::CheckModFilesAgreement() {
 	expect("ready", roster.Ready(123, previous.Revision, true));
 	roster.ResetReady();
 	expect("stale revision", !roster.ready && !roster.Ready(123, previous.Revision, true) && !MatchesReadySetup(previous, roster.GetSetup()));
-	expect("protocol", !AcceptsVersion(27) && AcceptsVersion(28));
+	expect("Alpha 31 protocol", !AcceptsVersion(28) && AcceptsVersion(29) && !AcceptsVersion(30));
 	g_PresetMan.Destroy();
 	System::EnableFilePathCaseSensitivity(caseSensitive);
 	std::filesystem::current_path(cwd);
@@ -2584,7 +2584,7 @@ bool NetLobby::CheckModFilesAgreement() {
 	expect("required mod", DescribeDisagreement(ownText, superset, "Host").find("Extra.rte") != std::string::npos);
 	expect("platform mismatch", DescribeDisagreement("system\tmacOS or Linux\n", "system\tWindows 64-bit\n", "Renkar").find("different system") != std::string::npos);
 	expect("resolution mismatch", DescribeDisagreement("game resolution\t960 x 540\n", "game resolution\t640 x 360\n", "Renkar").find("different game resolution") != std::string::npos);
-	expect("simulation version", DescribeDisagreement("multiplayer version\t28\n", "multiplayer version\t27\n", "Renkar").find("different multiplayer version") != std::string::npos);
+	expect("simulation version", DescribeDisagreement("multiplayer version\t29\n", "multiplayer version\t28\n", "Renkar").find("different multiplayer version") != std::string::npos);
 	expect("unfinished agreement", !Agrees("checking mod files\tyes\n", "checking mod files\tyes\n"));
 	expect("waiting for identity", DescribeDisagreement(ownText, "", "") == "Waiting for compatibility checks.");
 	std::string differingMod;

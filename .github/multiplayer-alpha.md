@@ -1,15 +1,10 @@
-**Update together before playing.** Multiplayer Alpha 30 uses multiplayer version 28. Players on Alpha 29 or earlier can't join.
+**Everyone in the lobby needs Alpha 31.** It uses multiplayer version 29. Update together and have the host create a new lobby.
 
-## What's new in Alpha 30
+## What's new in Alpha 31
 
-- **Player names.** If you haven't chosen a name, the lobby picks one of 1,024 combinations such as `DvorakDigger` or `MonsualMegaCrab`. It lasts until you quit. The lobby no longer uses your computer name as a fallback.
-- **Mod compatibility.** The lobby tells you which mods to enable or disable. If both games can load a mod, a difference in its `SupportedGameVersion` value alone won't block you.
-- **Game settings.** The lobby compares the number of Lua workers actually running. It ignores settings for missing scripts and the crab bomb threshold when crab bombs are off.
-- **Match recovery.** Fixed a crash when a repair put a dead unit back on the team roster.
-- **Bunker Breach.** Reloading preserves the defenders' reinforcement budget and the attackers' major attack timer. Games without a CPU team skip AI data when saving.
-- **Solaris.** Local sound playback could change when the weapon fired after a quick trigger release. Firing now follows the simulation clock.
-- **Diagnostics.** Desync reports include a sample of particle movement and random number use. Connection reports now count the final wait before a timeout.
-- **Telemetry privacy.** Once the lobby server is updated, new reports will use an ID that changes each time the server restarts. Earlier archives may still contain IP addresses.
+- **LAN joins.** The three-second timeout starts when the guest first tries to send a request. A menu stall after clicking Join no longer uses up that time.
+- **Full lobbies.** If the first reply gets lost, a LAN host repeats the full-game message when the guest retries.
+- **Connection troubleshooting.** The game tells guests whether it failed to send a request or received no valid reply. The guest logs how many requests went out. The host logs when a guest leaves a slot unconfirmed. These messages stay local and contain no IP addresses.
 
 ### Known limits
 
@@ -75,6 +70,7 @@ When a guest leaves, gets kicked or times out, the other players keep their slot
 ## Problems
 
 - **Missing game** — Check the build, network and firewall. For online games check the server version too.
+- **LAN game appears but the host doesn't answer** — Check that both firewalls allow the game on your local network. Joining uses a separate UDP port from discovery. Try **Online (code only)** or share the LAN join messages from both players' `LogConsole.txt` files.
 - **Lobby mismatch** — Check the named setting or file. After changing enabled mods in Mod Manager, restart the game. If copies of a mod differ, move the old mod folder out of `Mods`, install a fresh copy from the same archive on both computers and restart the game.
 - **Custom scene mismatch** — Check that everyone has the same scene definition and images. After editing or installing a scene, restart the game to reload it. Terrain repairs apply to the current match and leave your installed files untouched.
 - **Lag** — Use wired connections where possible. Each computer needs upload capacity for every other player. P1 may also forward traffic. The slowest required link affects everyone. A guest departure can briefly pause the group while the remaining players agree on the last input to keep.
@@ -90,6 +86,7 @@ When a guest leaves, gets kicked or times out, the other players keep their slot
 
 ## Earlier alphas
 
+- Alpha 30 added random fallback names, clearer mod checks and private telemetry IDs. It fixed match recovery, Bunker Breach saves and Solaris firing timing.
 - Alpha 29 improved particle synchronization, reduced repair sizes, added clickable pause controls and expanded desync reports.
 - Alpha 28 added automatic reconnects, recovery progress and the option to continue without a missing guest.
 - Alpha 27 identified the first differing mod file or game version and added Cyrillic lobby chat.
