@@ -147,10 +147,8 @@ namespace RTE {
 		// Internal variables
 		int m_KnobPosition;
 		int m_KnobSize;
-		bool m_KnobGrabbed;
-		int m_KnobGrabPos;
-		int m_EndThickness;
-		int m_OldValue;
+		int m_KnobGrabPos = 0;
+		int m_EndThickness = 0;
 
 		/// Create the slider bitmap to draw.
 		void BuildBitmap();
@@ -158,6 +156,9 @@ namespace RTE {
 		/// Builds the background line for the slider
 		/// @param Section Section, SrcImage.
 		void BuildLine(const std::string& Section, GUIBitmap* SrcImage);
+
+		int MousePosition(int x, int y) const;
+		int KnobTravel() const;
 
 		/// Calculates the knob position and size.
 		void CalculateKnob();

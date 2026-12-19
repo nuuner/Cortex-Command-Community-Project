@@ -16,6 +16,9 @@ namespace RTE {
 	class GUIControlManager;
 	class GUIButton;
 	class GUITab;
+	class GUILabel;
+	class GUISlider;
+	class GUIEvent;
 
 	/// Handling for the settings menu screen composition and sub-menu interaction.
 	class SettingsGUI {
@@ -58,6 +61,7 @@ namespace RTE {
 			InputSettingsMenu,
 			GameplaySettingsMenu,
 			MiscSettingsMenu,
+			OnlineSettingsMenu,
 			SettingsMenuCount
 		};
 
@@ -76,6 +80,12 @@ namespace RTE {
 		GUIButton* m_BackToMainButton;
 		std::array<GUITab*, SettingsMenuScreen::SettingsMenuCount> m_SettingsMenuTabs;
 
+		GUICollectionBox* m_OnlineSettingsBox;
+		GUILabel* m_ChatHeightLabel;
+		GUISlider* m_ChatHeightSlider;
+		GUILabel* m_ChatVolumeLabel;
+		GUISlider* m_ChatVolumeSlider;
+
 #pragma region Settings Menu Handling
 		/// Disables the settings menu tabber and back buttons. This is used when a settings sub-menu dialog box is active.
 		void DisableSettingsMenuNavigation(bool disable) const;
@@ -84,6 +94,9 @@ namespace RTE {
 		/// @param activeMenu Which settings menu screen to display. See the SettingsMenuScreen enumeration.
 		/// @param playButtonPressSound Whether to play a sound if the menu screen change is triggered by a button/tab press.
 		void SetActiveSettingsMenuScreen(SettingsMenuScreen activeMenu, bool playButtonPressSound = true);
+
+		void UpdateChatLabels() const;
+		void HandleOnlineSettings(GUIEvent& guiEvent);
 #pragma endregion
 
 		// Disallow the use of some implicit methods.

@@ -104,7 +104,7 @@ bool GUIFont::Load(GUIScreen* Screen, const std::string& Filename) {
 	return true;
 }
 
-void GUIFont::Draw(GUIBitmap* Bitmap, int X, int Y, const std::string& Text, unsigned long Shadow) {
+void GUIFont::Draw(GUIBitmap* Bitmap, int X, int Y, std::string_view Text, unsigned long Shadow) {
 	unsigned char c;
 	GUIRect Rect;
 	GUIBitmap* Surf = m_CurrentBitmap;
@@ -158,83 +158,57 @@ void GUIFont::Draw(GUIBitmap* Bitmap, int X, int Y, const std::string& Text, uns
 	}
 }
 
-void GUIFont::DrawAligned(GUIBitmap* Bitmap, int X, int Y, const std::string& Text, int HAlign, int VAlign, int MaxWidth, unsigned long Shadow) {
-	std::string TextLine = Text;
-	int lineStartPos = 0;
-	int lineEndPos = 0;
-	int lineWidth = 0;
-	int yLine = Y;
-	int lastSpacePos = 0;
+// Measure and draw with the same breaks. One font slot is one byte, even for Cyrillic.
+std::string_view GUIFont::TakeLine(std::string_view& text, int maxWidth, int& width) {
+	width = 0;
+	size_t space = 0;
+	int widthBeforeSpace = 0;
+	for (size_t i = 0; i < text.size(); ++i) {
+		if (text[i] == '\n') {
+			auto line = text.substr(0, i);
+			text.remove_prefix(i + 1);
+			return line;
+		}
+		if (text[i] == ' ') {
+			space = i;
+			widthBeforeSpace = width;
+		}
+		const int next = width + CalculateWidth(text[i]);
+		// Always consume at least one character, even in a box narrower than one glyph.
+		if (maxWidth > 0 && next > maxWidth && i > 0) {
+			auto line = text.substr(0, space ? space : i);
+			if (space) {
+				width = widthBeforeSpace;
+			}
+			text.remove_prefix(line.size());
+			while (text.starts_with(' ')) {
+				text.remove_prefix(1);
+			}
+			return line;
+		}
+		width = next;
+	}
+	auto line = text;
+	text = {};
+	return line;
+}
 
-	// Adjust the starting of the Y based on vertical alignment
+void GUIFont::DrawAligned(GUIBitmap* Bitmap, int X, int Y, const std::string& Text, int HAlign, int VAlign, int MaxWidth, unsigned long Shadow) {
 	if (VAlign == Middle) {
-		yLine -= (CalculateHeight(TextLine, MaxWidth) / 2);
+		Y -= CalculateHeight(Text, MaxWidth) / 2;
 	} else if (VAlign == Bottom) {
-		yLine -= CalculateHeight(TextLine, MaxWidth);
+		Y -= CalculateHeight(Text, MaxWidth);
 	}
 
-	while (lineStartPos < Text.size()) {
-		// Find the next newline, if any
-		lineEndPos = Text.find('\n', lineStartPos);
-		// Grab the whole line
-		TextLine = Text.substr(lineStartPos, (lineEndPos == std::string::npos ? Text.size() : lineEndPos) - lineStartPos);
-		// Figure its width, in pixels
-		lineWidth = CalculateWidth(TextLine);
-
-		// See if it's too wide to fit within the maxWidth
-		if (MaxWidth > 0 && lineWidth > MaxWidth) {
-			// Find the last space that makes the line within the max width
-			do {
-				// Find last space
-				lastSpacePos = Text.rfind(' ', lineEndPos - 1);
-				// if there was no space encountered before hitting beginning, then just leave the too long line as is and let it exceed the max width
-				if (lastSpacePos == std::string::npos || lastSpacePos <= lineStartPos) {
-					lineEndPos = Text.size();
-					break;
-				}
-				// Update the new end position
-				lineEndPos = lastSpacePos;
-				// Get the new, shorter line
-				TextLine = Text.substr(lineStartPos, lineEndPos - lineStartPos);
-				// Figure the new line width, in pixels
-				lineWidth = CalculateWidth(TextLine);
-			} while (lineWidth > MaxWidth);
-
-			// Update the new start position for next line
-			lineStartPos = lineEndPos + 1;
-			// Make sure it's not starting on a space
-			while (lineStartPos < Text.size() && Text.at(lineStartPos) == ' ') {
-				lineStartPos++;
-			}
-		} else {
-			// Advance the line start to the next line, or to the end of the text if there are no more lines
-			lineStartPos = lineEndPos == std::string::npos ? Text.size() : (lineEndPos + 1);
+	std::string_view remaining = Text;
+	while (!remaining.empty()) {
+		int width;
+		const auto line = TakeLine(remaining, MaxWidth, width);
+		if (Y + m_FontHeight >= 0) {
+			const int offset = HAlign == Centre ? width / 2 : HAlign == Right ? width : 0;
+			Draw(Bitmap, X - offset, Y, line, Shadow);
 		}
-
-		// If the line is scrolled above the bitmap top, then don't try to draw anything
-		if ((yLine + m_FontHeight) >= 0) {
-			switch (HAlign) {
-				// Left HAlignment: Where X is the starting point of the text
-				case Left:
-					Draw(Bitmap, X, yLine, TextLine, Shadow);
-					break;
-
-					// Center HAlignment: Where X is the center point of the text
-				case Centre:
-					Draw(Bitmap, X - lineWidth / 2, yLine, TextLine, Shadow);
-					break;
-
-					// Right HAlignment: Where X is the end point of the text
-				case Right:
-					Draw(Bitmap, X - lineWidth, yLine, TextLine, Shadow);
-					break;
-				default:
-					break;
-			}
-		}
-
-		// Add the height
-		yLine += m_FontHeight;
+		Y += m_FontHeight;
 	}
 }
 
@@ -298,45 +272,14 @@ int GUIFont::CalculateWidth(const char Character) {
 }
 
 int GUIFont::CalculateHeight(const std::string& Text, int MaxWidth) {
-	if (Text.empty()) {
-		return 0;
+	std::string_view remaining = Text;
+	int lines = Text.ends_with('\n') ? 1 : 0;
+	while (!remaining.empty()) {
+		int width;
+		TakeLine(remaining, MaxWidth, width);
+		++lines;
 	}
-	unsigned char c;
-	int Width = 0;
-	int Height = m_FontHeight;
-	int lastSpacePos = 0;
-
-	// Go through every character
-	for (int i = 0; i < Text.length(); i++) {
-		c = Text.at(i);
-
-		// Add the new line's height if newline encountered
-		if (c == '\n') {
-			Width = 0;
-			Height += m_FontHeight;
-			continue;
-		}
-		if (c < 32 || c >= m_CharIndexCap) {
-			continue;
-		}
-		if (c == ' ') {
-			lastSpacePos = i;
-		}
-
-		Width += m_Characters[c].m_Width + m_Kerning;
-		if (MaxWidth > 0 && Width > MaxWidth) {
-			// Rewind to the last space, and do line break, but only if we've passed a space since last wrap
-			if (lastSpacePos > 0) {
-				i = lastSpacePos;
-				lastSpacePos = 0;
-				Width = 0;
-				Height += m_FontHeight;
-			}
-			continue;
-		}
-	}
-
-	return Height;
+	return lines * m_FontHeight;
 }
 
 void GUIFont::CacheColor(unsigned long Color) {

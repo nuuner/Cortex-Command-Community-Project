@@ -4,6 +4,8 @@
 #include "RebuildPacket.h"
 #include "Constants.h"
 #include "ContentFile.h"
+#include "FrameMan.h"
+#include "GUI.h"
 #include "InputRecorder.h"
 #include "InputScheme.h"
 #include "NetFragments.h"
@@ -407,6 +409,17 @@ bool SecurityCheck::CheckInputLines() {
 	std::string drawn = NetLockstep::ChatToFontSlots("\xd0\x96\xd1\x83\xd0\xba" "a");
 	if (drawn.size() != 4 || static_cast<unsigned char>(drawn[0]) != 138 || static_cast<unsigned char>(drawn[1]) != 121 || static_cast<unsigned char>(drawn[2]) != 171 || drawn[3] != 'a') {
 		std::cerr << "Security check failed: chat letters to font slots" << std::endl;
+		passed = false;
+	}
+	// A full-width word and the next message must both fit in the measured chat rows.
+	auto* font = g_FrameMan.GetSmallFont(true);
+	const int row = font->GetFontHeight();
+	const int width = font->CalculateWidth('W') * 68;
+	if (row <= 0 || font->CalculateHeight(std::string(68, 'W') + "\nNext", width) != 2 * row ||
+	    font->CalculateHeight(std::string(69, 'W') + "\nNext", width) != 3 * row ||
+	    font->CalculateHeight("P1 Sam: " + std::string(80, 'W') + "\nP2 Kim: hi", width) != 4 * row ||
+	    font->CalculateHeight("WW", 1) != 2 * row) {
+		std::cerr << "Lobby chat wrapping failed" << std::endl;
 		passed = false;
 	}
 	return passed;

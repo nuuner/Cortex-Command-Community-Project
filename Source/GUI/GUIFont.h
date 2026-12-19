@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string_view>
+
 namespace RTE {
 
 	/// A class to handle the drawing of text.
@@ -51,7 +53,7 @@ namespace RTE {
 
 		/// Draws text to a bitmap.
 		/// @param Bitmap Bitmap, Position, Text, Color, Drop-shadow, 0 = none.
-		void Draw(GUIBitmap* Bitmap, int X, int Y, const std::string& Text, unsigned long Shadow = 0);
+		void Draw(GUIBitmap* Bitmap, int X, int Y, std::string_view Text, unsigned long Shadow = 0);
 
 		/// Draws text to a bitmap aligned.
 		/// @param Bitmap Bitmap, Position, Text.
@@ -91,6 +93,8 @@ namespace RTE {
 		void SetKerning(int newKerning = 1) { m_Kerning = newKerning; }
 
 	private:
+		std::string_view TakeLine(std::string_view& text, int maxWidth, int& width);
+
 		GUIBitmap* m_Font;
 		GUIScreen* m_Screen;
 		std::vector<FontColor> m_ColorCache;

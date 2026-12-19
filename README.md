@@ -159,7 +159,11 @@ Multiplayer supports LAN games and online games through a lobby server. LAN play
 
 * Other players’ lobby names appear above the health of the actors they control. Your own actor and AI units stay unlabeled. Enemy names follow fog of war and the enemy HUD setting.
 
-* Press **Enter** to open or send match chat and **Esc** to discard a draft. **Left Alt + Enter** toggles fullscreen on your computer, including while typing or paused. The console is disabled in multiplayer lobbies and matches because multiplayer does not support console commands yet.
+* Press **Enter** to open or send match chat and **Esc** to discard a draft. Scroll with the mouse wheel or **PgUp/PgDn** while chat is open or while hovering over lobby chat. In a match, **End** jumps to the latest messages.
+
+* Open **Settings → Online** from the main or pause menu to choose how many lines of chat appear in a match and adjust the volume of incoming message alerts. Set it to **0%** to mute alerts.
+
+* **Left Alt + Enter** toggles fullscreen on your computer, including while typing or paused. The console is disabled in multiplayer lobbies and matches because multiplayer does not support console commands yet.
 
 * If a guest loses connection during play, **keep the game open**. After three seconds of silence the match pauses and the host holds the guest's slot for 30 seconds. The game retries automatically, checks that everyone agrees on the game state and restores it from the host if needed. The host can press **F2**, **F3** or **F4** and confirm with **Enter** to continue without the corresponding guest. **Esc** cancels the prompt.
 

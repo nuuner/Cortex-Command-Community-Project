@@ -191,6 +191,9 @@ namespace RTE {
 		static constexpr size_t c_ChatMaxLength = 80; //!< Maximum number of characters per lobby or match message.
 		static constexpr size_t c_ChatHistory = 64; //!< Messages retained locally in each lobby or match.
 
+		/// Keep fractional wheel movement until it adds up to a complete step.
+		static int ChatWheelSteps(float delta, float& remainder);
+
 		/// Gets what is left of a chat line when everything but printable ASCII and the 76 Russian, Ukrainian and Belarusian letters (as UTF-8) is dropped and the rest is cut to 80 characters.
 		static std::string CleanChatText(std::string_view text);
 

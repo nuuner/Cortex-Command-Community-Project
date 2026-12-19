@@ -1,7 +1,13 @@
 #include "GUI.h"
 #include "GUISlider.h"
+#include <cstdint>
 
 using namespace RTE;
+
+// Round to the nearest pixel or integer value in either direction.
+static int ScaleSlider(int offset, int range, int targetRange) {
+	return range > 0 ? static_cast<int>((static_cast<int64_t>(offset) * targetRange + range / 2) / range) : 0;
+}
 
 GUISlider::GUISlider(GUIManager* Manager, GUIControlManager* ControlManager) :
     GUIControl(), GUIPanel(Manager) {
@@ -13,7 +19,6 @@ GUISlider::GUISlider(GUIManager* Manager, GUIControlManager* ControlManager) :
 	m_TickDirection = BottomRight;
 	m_KnobPosition = 0;
 	m_KnobSize = 0;
-	m_KnobGrabbed = false;
 	m_Minimum = 0;
 	m_Value = 0;
 	m_Maximum = 100;
@@ -254,131 +259,45 @@ void GUISlider::Draw(GUIScreen* Screen) {
 }
 
 void GUISlider::OnMouseDown(int X, int Y, int Buttons, int Modifier) {
-	CaptureMouse();
-	SetFocus();
-
-	m_OldValue = m_Value;
-	int Size = 0;
-
-	// Only do stuff here on a left mouse click
 	if (!(Buttons & MOUSE_LEFT)) {
 		return;
 	}
 
-	if (m_Orientation == Horizontal) {
-		if (X > m_X + m_EndThickness && X < m_X + m_Width - m_EndThickness) {
-			m_KnobGrabbed = true;
-			m_KnobPosition = X - m_X - (m_KnobSize / 2);
-			m_KnobGrabPos = X - (m_X + m_KnobPosition);
-		}
-		Size = m_Width;
-	} else {
-		if (Y > m_Y + m_EndThickness && Y < m_Y + m_Height - m_EndThickness) {
-			m_KnobGrabbed = true;
-			m_KnobPosition = Y - m_Y - (m_KnobSize / 2);
-			m_KnobGrabPos = Y - (m_Y + m_KnobPosition);
-		}
-		Size = m_Height;
-	}
-
-	m_KnobPosition = std::clamp(m_KnobPosition, m_EndThickness, Size - m_KnobSize - m_EndThickness);
-
-	// Calculate the new value
-	int Area = Size - m_KnobSize;
-	if (Area > 0) {
-		float p = (float)m_KnobPosition / (float)(Area);
-		int MaxRange = (m_Maximum - m_Minimum);
-		m_Value = (float)MaxRange * p + m_Minimum;
-	}
-
-	m_Value = std::clamp(m_Value, m_Minimum, m_Maximum);
-
-	// If the value has changed, add the "Changed" notification
-	if (m_Value != m_OldValue) {
-		AddEvent(GUIEvent::Notification, Changed, 0);
-	}
-
+	CaptureMouse();
+	SetFocus();
+	const int grab = MousePosition(X, Y) - m_KnobPosition;
+	m_KnobGrabPos = grab >= 0 && grab < m_KnobSize ? grab : m_KnobSize / 2;
+	OnMouseMove(X, Y, Buttons, Modifier);
 	AddEvent(GUIEvent::Notification, Clicked, 0);
 }
 
 void GUISlider::OnMouseUp(int X, int Y, int Buttons, int Modifier) {
-	ReleaseMouse();
-
-	m_KnobGrabbed = false;
-
-	// If the value has changed, add the "Changed" notification
-	if (m_Value != m_OldValue) {
-		AddEvent(GUIEvent::Notification, Changed, 0);
+	if (IsCaptured() && (Buttons & MOUSE_LEFT)) {
+		OnMouseMove(X, Y, Buttons, Modifier);
+		ReleaseMouse();
+		AddEvent(GUIEvent::Notification, Clicked, 0);
 	}
-
-	AddEvent(GUIEvent::Notification, Clicked, 0);
 }
 
 void GUISlider::OnMouseMove(int X, int Y, int Buttons, int Modifier) {
-	int MousePos = X;
-	int KnobTop = 0;
-	int Size = 1;
-
-	// Horizontal
-	if (m_Orientation == Horizontal) {
-		MousePos = X;
-		KnobTop = m_X + m_KnobPosition;
-		Size = m_Width;
+	const int position = MousePosition(X, Y) - m_KnobGrabPos;
+	const int travel = KnobTravel();
+	// Several values can share a pixel, especially on the starting gold slider.
+	if (!IsCaptured() || position == m_KnobPosition || travel <= 0 || m_Maximum <= m_Minimum) {
+		return;
 	}
 
-	// Vertical
-	if (m_Orientation == Vertical) {
-		MousePos = Y;
-		KnobTop = m_Y + m_KnobPosition;
-		Size = m_Height;
-	}
-
-	// Move the knob if it is grabbed
-	if (m_KnobGrabbed) {
-		int Delta = m_KnobGrabPos - (MousePos - KnobTop);
-		m_KnobPosition -= Delta;
-
-		// Clamp the knob position
-		m_KnobPosition = std::max(m_KnobPosition, 0);
-		m_KnobPosition = std::min(m_KnobPosition, Size - m_KnobSize);
-
-		// Calculate the new value
-		int Area = Size - m_KnobSize;
-		if (Area > 0) {
-			float p = (float)m_KnobPosition / (float)(Area);
-			int MaxRange = (m_Maximum - m_Minimum);
-			m_Value = (float)MaxRange * p + m_Minimum;
-		}
-
-		// Clamp the value
-		m_Value = std::max(m_Value, m_Minimum);
-		m_Value = std::min(m_Value, m_Maximum);
-
-		// Clamp the knob position again for the graphics
-		m_KnobPosition = std::max(m_KnobPosition, m_EndThickness);
-		m_KnobPosition = std::min(m_KnobPosition, Size - m_KnobSize - m_EndThickness);
-
-		// If the value has changed, add the "Changed" notification
-		if (m_Value != m_OldValue) {
-			AddEvent(GUIEvent::Notification, Changed, 0);
-		}
-
-		m_OldValue = m_Value;
-	}
+	const int offset = std::clamp(position - m_EndThickness, 0, travel);
+	SetValue(m_Minimum + ScaleSlider(offset, travel, m_Maximum - m_Minimum));
 }
 
 void GUISlider::OnMouseWheelChange(int x, int y, int modifier, int mouseWheelChange) {
-	m_OldValue = m_Value;
-
-	if (mouseWheelChange < 0) {
-		m_Value = std::max(m_Value - m_ValueResolution, m_Minimum);
-	} else {
-		m_Value = std::min(m_Value + m_ValueResolution, m_Maximum);
-	}
-
-	if (m_Value != m_OldValue) {
-		CalculateKnob();
-		AddEvent(GUIEvent::Notification, Changed, 0);
+	if (mouseWheelChange && m_Maximum > m_Minimum) {
+		SetValue(m_Value + (mouseWheelChange > 0 ? m_ValueResolution : -m_ValueResolution));
+		if (IsCaptured()) {
+			// A later release at the same pointer position must keep the wheel change.
+			m_KnobGrabPos = MousePosition(x, y) - m_KnobPosition;
+		}
 	}
 }
 
@@ -386,18 +305,21 @@ GUIPanel* GUISlider::GetPanel() {
 	return this;
 }
 
+int GUISlider::MousePosition(int x, int y) const {
+	return m_Orientation == Horizontal ? x - m_X : y - m_Y;
+}
+
+int GUISlider::KnobTravel() const {
+	return std::max(0, (m_Orientation == Horizontal ? m_Width : m_Height) - m_KnobSize - 2 * m_EndThickness);
+}
+
 void GUISlider::CalculateKnob() {
 	if (!m_KnobImage) {
 		return;
 	}
 
-	if (m_Maximum > m_Minimum) {
-		const bool horizontalOrientation = (m_Orientation == Horizontal);
-		m_KnobSize = (horizontalOrientation) ? m_KnobImage->GetWidth() : m_KnobImage->GetHeight();
-		const int size = (horizontalOrientation) ? m_Width : m_Height;
-		const float valueRatio = static_cast<float>(m_Value - m_Minimum) / static_cast<float>(m_Maximum - m_Minimum);
-		m_KnobPosition = m_EndThickness + static_cast<int>(static_cast<float>(size - m_KnobSize - (m_EndThickness * 2)) * valueRatio);
-	}
+	m_KnobSize = m_Orientation == Horizontal ? m_KnobImage->GetWidth() : m_KnobImage->GetHeight();
+	m_KnobPosition = m_EndThickness + ScaleSlider(m_Value - m_Minimum, m_Maximum - m_Minimum, KnobTravel());
 }
 
 void GUISlider::Move(int X, int Y) {

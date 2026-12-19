@@ -4,8 +4,10 @@
 #include "NetRules.h"
 #include "NetRoster.h"
 #include <bit>
+#include <cstdlib>
 #include <SDL3/SDL_clipboard.h>
 #include <format>
+#include <iostream>
 #include "PresetMan.h"
 #include "UInputMan.h"
 #include "FrameMan.h"
@@ -145,6 +147,7 @@ void ScenarioActivityConfigGUI::SetEnabled(bool enable, const Activity* selected
 	if (!enable || !IsEnabled()) {
 		m_ChatInput->SetText("");
 		m_ChatBottom = 0;
+		m_ChatWheelRemainder = 0;
 	}
 	m_LANLook = -1;
 	m_CompatibleScenes = scenes;
@@ -610,6 +613,7 @@ void ScenarioActivityConfigGUI::LayoutLobby(bool lobby, bool askingForName) {
 	if (!lobby) {
 		m_ChatInput->SetText("");
 		m_ChatBottom = 0;
+		m_ChatWheelRemainder = 0;
 	}
 }
 
@@ -634,13 +638,13 @@ void ScenarioActivityConfigGUI::UpdateLobbyDetails() {
 	input->GetMousePosition(&mouseX, &mouseY);
 	const auto* hovered = m_ActivityConfigBox->GetParentPanel()->TopPanelUnderPoint(mouseX, mouseY);
 	const bool overChat = hovered == m_ChatLabel || hovered == m_ChatInput;
-	if (overChat) {
-		const int wheel = input->GetMouseWheelChange();
-		end -= (wheel > 0) - (wheel < 0);
-	}
-	if (overChat || m_ChatInput->HasFocus() || m_ChatLabel->HasFocus()) {
-		end -= g_UInputMan.KeyPressed(SDL_SCANCODE_PAGEUP);
-		end += g_UInputMan.KeyPressed(SDL_SCANCODE_PAGEDOWN);
+	const bool reading = overChat || m_ChatInput->HasFocus() || m_ChatLabel->HasFocus();
+	const int page = reading ? g_UInputMan.KeyPressed(SDL_SCANCODE_PAGEUP) - g_UInputMan.KeyPressed(SDL_SCANCODE_PAGEDOWN) : 0;
+	if (overChat && !page) {
+		end -= NetLockstep::ChatWheelSteps(g_UInputMan.GetMouseWheelDelta(), m_ChatWheelRemainder);
+	} else {
+		m_ChatWheelRemainder = 0;
+		end -= page;
 	}
 	end = std::clamp(end, 0, count);
 	const int height = m_ChatLabel->GetHeight() - font->GetFontHeight();
@@ -663,7 +667,11 @@ void ScenarioActivityConfigGUI::UpdateLobbyDetails() {
 		chat = std::move(next);
 		++end;
 	}
-	m_ChatBottom = end < count ? dropped + end : 0;
+	const size_t bottom = end < count ? dropped + end : 0;
+	if (bottom != m_ChatBottom && std::getenv("CCCP_UI_SCRIPT")) {
+		std::cerr << "Lobby chat showing " << dropped + first + 1 << "-" << dropped + end << std::endl;
+	}
+	m_ChatBottom = bottom;
 	std::string title = "L O B B Y   C H A T";
 	if (first || m_ChatBottom) {
 		title += "    Wheel or PgUp/PgDn";
@@ -1166,6 +1174,7 @@ bool ScenarioActivityConfigGUI::HandleInputEvents() {
 				if (NetLobby::SendChat(m_ChatInput->GetText())) {
 					m_ChatInput->SetText("");
 					m_ChatBottom = 0;
+					m_ChatWheelRemainder = 0;
 				}
 				m_GUIControlManager->GetManager()->SetFocus(m_ChatInput);
 			}

@@ -416,7 +416,10 @@ namespace RTE {
 
 		/// Gets whether the mouse wheel has been moved past the threshold limit in either direction this frame.
 		/// @return The direction the mouse wheel has been moved which is past that threshold. 0 means not past, negative means moved down, positive means moved up.
-		int MouseWheelMoved() const { return m_MouseStates.at(0).wheelChange; }
+		int MouseWheelMoved() const { return static_cast<int>(GetMouseWheelDelta()); }
+
+		/// Wheel motion this frame including fractional steps from precision devices.
+		float GetMouseWheelDelta() const { return m_MouseStates.at(0).wheelChange; }
 
 		/// Gets the relative mouse wheel position for the specified player.
 		/// @param player The player to get mouse wheel position for.

@@ -239,6 +239,7 @@ namespace {
 	};
 	std::deque<ChatEntry> s_ChatLines; //!< The chat lines that have been applied this match.
 	int s_ChatScroll = 0; //!< Messages below the visible window. Zero follows incoming chat.
+	float s_ChatWheelRemainder = 0;
 	Clock::time_point s_ChatLingerUntil;
 	bool s_Paused = false; //!< Whether a player has paused the game.
 	int s_PausedBy = 0; //!< Which player paused it.
@@ -1161,6 +1162,7 @@ namespace {
 		}
 		s_ChatOpen = false;
 		s_ChatScroll = 0;
+		s_ChatWheelRemainder = 0;
 		s_ChatText.clear();
 	}
 
@@ -1212,7 +1214,7 @@ namespace {
 		if (inputEvent.type == SDL_EVENT_MOUSE_WHEEL) {
 			const auto& wheel = inputEvent.wheel;
 			const float amount = wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -wheel.y : wheel.y;
-			ScrollChat((amount > 0) - (amount < 0));
+			ScrollChat(NetLockstep::ChatWheelSteps(amount, s_ChatWheelRemainder));
 			return true;
 		}
 		if (inputEvent.type == SDL_EVENT_TEXT_INPUT) {
@@ -1220,8 +1222,10 @@ namespace {
 		} else if (inputEvent.type == SDL_EVENT_KEY_DOWN) {
 			SDL_Scancode scancode = inputEvent.key.scancode;
 			if (scancode == SDL_SCANCODE_PAGEUP || scancode == SDL_SCANCODE_PAGEDOWN) {
+				s_ChatWheelRemainder = 0;
 				ScrollChat(scancode == SDL_SCANCODE_PAGEUP ? g_SettingsMan.GetChatHeight() : -g_SettingsMan.GetChatHeight());
 			} else if (scancode == SDL_SCANCODE_END) {
+				s_ChatWheelRemainder = 0;
 				s_ChatScroll = 0;
 			} else if (scancode == SDL_SCANCODE_BACKSPACE && !s_ChatText.empty()) {
 				// Whole letters go, not bytes of one.
@@ -1515,6 +1519,17 @@ namespace {
 	}
 } // namespace
 
+int NetLockstep::ChatWheelSteps(float delta, float& remainder) {
+	if (!std::isfinite(delta)) {
+		return 0;
+	}
+	constexpr float limit = c_ChatHistory;
+	remainder += std::clamp(delta, -limit, limit);
+	const int steps = static_cast<int>(remainder);
+	remainder -= steps;
+	return steps;
+}
+
 std::string NetLockstep::CleanChatText(std::string_view text) {
 	std::string cleaned;
 	size_t kept = 0;
@@ -1642,13 +1657,21 @@ bool NetLockstep::CheckWaitInput() {
 	}
 	event = {};
 	event.type = SDL_EVENT_MOUSE_WHEEL;
-	event.wheel.y = 1;
+	event.wheel.y = 0.25F;
+	for (int i = 0; i < 3; ++i) {
+		CaptureLocalInput(event);
+	}
+	bool chat = s_ChatScroll == 0;
 	CaptureLocalInput(event);
 	const auto older = GetChatLines();
 	AppendChat(Players::NoPlayer, "latest");
 	const auto anchored = GetChatLines();
-	bool chat = older.size() == 3 && older[0] == std::to_string(c_ChatHistory - 3) && anchored.size() == 3 && anchored[0] == older[0] &&
-	            s_ChatLines.size() == c_ChatHistory && s_ChatText == "draft" && s_PendingLines.empty();
+	chat = chat && older.size() == 3 && older[0] == std::to_string(c_ChatHistory - 3) && anchored.size() == 3 && anchored[0] == older[0] &&
+	       s_ChatLines.size() == c_ChatHistory && s_ChatText == "draft" && s_PendingLines.empty();
+	event.wheel.y = 2;
+	CaptureLocalInput(event);
+	chat = chat && s_ChatScroll == 4;
+	event.wheel.y = 3;
 	event.wheel.direction = SDL_MOUSEWHEEL_FLIPPED;
 	CaptureLocalInput(event);
 	chat = chat && s_ChatScroll == 1;

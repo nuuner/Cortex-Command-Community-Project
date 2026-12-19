@@ -377,7 +377,7 @@ void HandleMainArgs(int argCount, char** argValue) {
 /// Polls the SDL event queue and passes events to be handled by the relevant managers.
 /// </summary>
 /// Plays a script of clicks, key presses and screen dumps, for trying the menus and taking pictures of them with no one at the machine.
-/// The script is the file that CCCP_UI_SCRIPT names, with a command on each line: wait <ms>, waitfile <path>, waitlan <field> <value>, openendprompt, waitopengame (until the list of games has one with room), touch <path>, move <x> <y>, click <x> <y>, key <scancode>, modkey <scancode> <SDL modifier mask>, keydown <scancode>, keyup <scancode>, type <text>, typefile <path>, rel <dx> <dy>, button <button> <down>, shot <name>, lanstate <label>, quit. Positions are in game pixels.
+/// The script is the file that CCCP_UI_SCRIPT names, with a command on each line: wait <ms>, waitfile <path>, waitlan <field> <value>, openendprompt, waitopengame (until the list of games has one with room), touch <path>, move <x> <y>, click <x> <y>, key <scancode>, modkey <scancode> <SDL modifier mask>, keydown <scancode>, keyup <scancode>, type <text>, typefile <path>, rel <dx> <dy>, wheel <steps>, button <button> <down>, shot <name>, lanstate <label>, quit. Positions are in game pixels.
 static void RunUIScript() {
 	static std::ifstream script;
 	static bool opened = false;
@@ -564,6 +564,12 @@ static void RunUIScript() {
 			event.text.text = typed.emplace_back(text).c_str();
 			events.emplace_back(now, event);
 			nextCommandTime = now + 300;
+		} else if (command == "wheel") {
+			SDL_Event event{};
+			event.type = SDL_EVENT_MOUSE_WHEEL;
+			event.wheel.windowID = windowID;
+			script >> event.wheel.y;
+			events.emplace_back(now, event);
 		} else if (command == "rel") {
 			// The mouse moving by some amount, which is how it is read while playing.
 			SDL_Event event{};

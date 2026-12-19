@@ -1292,8 +1292,11 @@ void UInputMan::ApplyInputEvent(const SDL_Event& inputEvent) {
 			break;
 		}
 		case SDL_EVENT_MOUSE_WHEEL: {
-			m_MouseStates[inputEvent.wheel.which].wheelChange += inputEvent.wheel.direction == SDL_MOUSEWHEEL_NORMAL ? inputEvent.wheel.y : -inputEvent.wheel.y;
-			m_MouseStates[0].wheelChange += inputEvent.wheel.direction == SDL_MOUSEWHEEL_NORMAL ? inputEvent.wheel.y : -inputEvent.wheel.y;
+			const float delta = inputEvent.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -inputEvent.wheel.y : inputEvent.wheel.y;
+			m_MouseStates[0].wheelChange += delta;
+			if (inputEvent.wheel.which != 0) {
+				m_MouseStates[inputEvent.wheel.which].wheelChange += delta;
+			}
 			break;
 		}
 		case SDL_EVENT_MOUSE_REMOVED: {

@@ -359,6 +359,18 @@ def scripts(online, server_delay_ms=0, chat=False, change_setup=False, disband=N
         joiner = joiner.replace("touch JOINED\n", "touch JOINED\n" + JOINER_PICK, 1)
         assert HOST_PICK in host and JOINER_PICK in joiner
     if chat:
+        # Set 12 lines and full volume in Online. Clicking each knob again must leave its value alone.
+        host = host.replace("shot main", """shot main
+click 480 219
+wait 1600
+click 244 270
+click 661 213
+click 661 213
+click 713 253
+click 713 253
+shot online_settings
+click 480 406
+wait 1600""", 1)
         host = host.replace("touch LAST", "key 40\ntype Unsent\ntouch LAST", 1)
         host = host.replace("shot continue_prompt\nkey 41", "shot continue_prompt\nkey 40", 1)
         # Exercise the lobby control channel separately from in-match chat. A message
@@ -393,13 +405,14 @@ modkey 40 256
 lanstate lobby_windowed
 touch DRAFT""", 1)
         # Send the guest's unsent draft after the host switches scenes.
-        joiner = joiner.replace("shot changed", """shot changed
+        # A long word wraps onto two rows after the sender, leaving one row for its neighbor.
+        joiner = joiner.replace("shot changed", f"""shot changed
 click 548 443
 waitlan lobbychat 4
 shot draft
 waitfile DRAFTSEEN
 wait 400
-type Fifth
+type {"W" * 80}
 key 40
 waitlan lobbychat 5
 wait 400
@@ -409,7 +422,16 @@ waitlan lobbychat 6
 key 75
 shot lobby_older
 key 78
-shot lobby_latest""", 1)
+shot lobby_latest
+move 290 400
+wheel 0.25
+wheel 0.25
+wheel 0.25
+lanstate wheel_partial
+wheel 0.25
+lanstate wheel_full
+wheel -1
+lanstate wheel_back""", 1)
         host = host.replace("touch CHANGED", "touch CHANGED\nwaitlan lobbychat 4\nshot draft\ntouch DRAFTSEEN", 1)
         # The host chats in the running game, the joiner while the host has the game paused; the existing pause and resume follow.
         host = host.replace("shot game\nwaitlan paused 0", "shot game\n" + HOST_CHAT + "waitlan paused 0", 1)
@@ -556,7 +578,15 @@ def verify(run, role, long_agreement=False, online=None, force_resync=None, chat
         if role == "join":
             check("lobby_fullscreen", chat=transcript, fullscreen="1", console="0", notice="1")
             check("lobby_windowed", chat=transcript, fullscreen="0")
-            check("lobby_older", chat=checks["lobby_latest"]["chat"], ready_mask="0")
+            check("lobby_older", ready_mask="0")
+            # The transcript is unchanged. Check the visible range after each input.
+            previous = "LAN check\tdraft\t"
+            for label, page in (("lobby_older", "4-5"), ("lobby_latest", "5-6"), ("wheel_partial", None),
+                                ("wheel_full", "4-5"), ("wheel_back", "5-6")):
+                marker = f"LAN check\t{label}\t"
+                section = log[log.index(previous):log.index(marker)]
+                assert re.findall(r"Lobby chat showing (\d+-\d+)", section) == ([page] if page else []), (label, section)
+                previous = marker
             check("paused", console="0", notice="0", fullscreen="0")
             check("paused_notice", console="0", notice="1", overlay=checks["paused"]["overlay"])
             check("chat_after_12s", notice="0")
@@ -569,6 +599,8 @@ def verify(run, role, long_agreement=False, online=None, force_resync=None, chat
         assert sent_log.count("Lockstep chat: player") == 2, sent_log[-3500:]
         # The "zz" was not sent (the count above), and the box is closed with the game still running. Sent input lines are not logged, so that W's key-down stayed out of the stream is not checked.
         if role == "host":
+            settings = (run / "Userdata/Settings.ini").read_text(errors="replace").splitlines()
+            assert "\tChatHeight = 12" in settings and "\tChatVolume = 100" in settings
             check("console_notice", console="0", notice="1", chat="")
             check("fullscreen", fullscreen="1", chat="")
             check("draft_windowed", fullscreen="0", chat="Say: " + CHAT_EXPECTED + "_")

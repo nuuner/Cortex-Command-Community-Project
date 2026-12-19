@@ -1,4 +1,5 @@
 #include "SettingsGUI.h"
+#include "SettingsMan.h"
 #include "WindowMan.h"
 
 #include "GUI.h"
@@ -6,6 +7,8 @@
 #include "GUIInputWrapper.h"
 #include "GUICollectionBox.h"
 #include "GUIButton.h"
+#include "GUILabel.h"
+#include "GUISlider.h"
 #include "GUITab.h"
 
 using namespace RTE;
@@ -14,6 +17,7 @@ SettingsGUI::SettingsGUI(AllegroScreen* guiScreen, GUIInputWrapper* guiInput, bo
 	m_GUIControlManager = std::make_unique<GUIControlManager>();
 	RTEAssert(m_GUIControlManager->Create(guiScreen, guiInput, "Base.rte/GUIs/Skins/Menus", "MainMenuSubMenuSkin.ini"), "Failed to create GUI Control Manager and load it from Base.rte/GUIs/Skins/Menus/MainMenuSubMenuSkin.ini");
 	m_GUIControlManager->Load(createForPauseMenu ? "Base.rte/GUIs/SettingsPauseGUI.ini" : "Base.rte/GUIs/SettingsGUI.ini");
+	m_GUIControlManager->Load("Base.rte/GUIs/SettingsOnlineGUI.ini", true);
 
 	int rootBoxMaxWidth = g_WindowMan.FullyCoversAllDisplays() ? g_WindowMan.GetPrimaryWindowDisplayWidth() / g_WindowMan.GetResMultiplier() : g_WindowMan.GetResX();
 
@@ -34,12 +38,22 @@ SettingsGUI::SettingsGUI(AllegroScreen* guiScreen, GUIInputWrapper* guiInput, bo
 	m_SettingsMenuTabs[SettingsMenuScreen::InputSettingsMenu] = dynamic_cast<GUITab*>(m_GUIControlManager->GetControl("TabInputSettings"));
 	m_SettingsMenuTabs[SettingsMenuScreen::GameplaySettingsMenu] = dynamic_cast<GUITab*>(m_GUIControlManager->GetControl("TabGameplaySettings"));
 	m_SettingsMenuTabs[SettingsMenuScreen::MiscSettingsMenu] = dynamic_cast<GUITab*>(m_GUIControlManager->GetControl("TabMiscSettings"));
+	m_SettingsMenuTabs[SettingsMenuScreen::OnlineSettingsMenu] = dynamic_cast<GUITab*>(m_GUIControlManager->GetControl("TabOnlineSettings"));
 
 	m_VideoSettingsMenu = std::make_unique<SettingsVideoGUI>(m_GUIControlManager.get());
 	m_AudioSettingsMenu = std::make_unique<SettingsAudioGUI>(m_GUIControlManager.get());
 	m_InputSettingsMenu = std::make_unique<SettingsInputGUI>(m_GUIControlManager.get());
 	m_GameplaySettingsMenu = std::make_unique<SettingsGameplayGUI>(m_GUIControlManager.get());
 	m_MiscSettingsMenu = std::make_unique<SettingsMiscGUI>(m_GUIControlManager.get());
+
+	m_OnlineSettingsBox = dynamic_cast<GUICollectionBox*>(m_GUIControlManager->GetControl("CollectionBoxOnlineSettings"));
+	// This page loads last, but the tabs overlap its left edge.
+	m_OnlineSettingsBox->ChangeZPosition(GUIPanel::BottomMost);
+	m_ChatHeightLabel = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelChatHeight"));
+	m_ChatHeightSlider = dynamic_cast<GUISlider*>(m_GUIControlManager->GetControl("SliderChatHeight"));
+	m_ChatHeightSlider->SetMaximum(SettingsMan::c_MaxChatHeight);
+	m_ChatVolumeLabel = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelChatVolume"));
+	m_ChatVolumeSlider = dynamic_cast<GUISlider*>(m_GUIControlManager->GetControl("SliderChatVolume"));
 
 	if (createForPauseMenu) {
 		m_SettingsTabberBox->SetPositionAbs((rootBox->GetWidth() - m_SettingsTabberBox->GetWidth()) / 2, (rootBox->GetHeight() - m_SettingsTabberBox->GetHeight() - 30) / 2);
@@ -97,6 +111,8 @@ void SettingsGUI::SetActiveSettingsMenuScreen(SettingsMenuScreen activeMenu, boo
 	m_InputSettingsMenu->SetEnabled(false);
 	m_GameplaySettingsMenu->SetEnabled(false);
 	m_MiscSettingsMenu->SetEnabled(false);
+	m_OnlineSettingsBox->SetVisible(activeMenu == SettingsMenuScreen::OnlineSettingsMenu);
+	m_OnlineSettingsBox->SetEnabled(activeMenu == SettingsMenuScreen::OnlineSettingsMenu);
 
 	switch (activeMenu) {
 		case SettingsMenuScreen::VideoSettingsMenu:
@@ -114,6 +130,11 @@ void SettingsGUI::SetActiveSettingsMenuScreen(SettingsMenuScreen activeMenu, boo
 		case SettingsMenuScreen::MiscSettingsMenu:
 			m_MiscSettingsMenu->SetEnabled(true);
 			break;
+		case SettingsMenuScreen::OnlineSettingsMenu:
+			m_ChatHeightSlider->SetValue(g_SettingsMan.GetChatHeight());
+			m_ChatVolumeSlider->SetValue(g_SettingsMan.GetChatVolume());
+			UpdateChatLabels();
+			break;
 		default:
 			RTEAbort("Invalid settings menu passed to SettingsGUI::SetActiveSettingsMenuScreen!");
 			break;
@@ -124,6 +145,27 @@ void SettingsGUI::SetActiveSettingsMenuScreen(SettingsMenuScreen activeMenu, boo
 
 	if (playButtonPressSound) {
 		g_GUISound.BackButtonPressSound()->Play();
+	}
+}
+
+void SettingsGUI::UpdateChatLabels() const {
+	const int height = g_SettingsMan.GetChatHeight();
+	m_ChatHeightLabel->SetText("In-game chat: " + std::to_string(height) + (height == 1 ? " line" : " lines"));
+	m_ChatVolumeLabel->SetText("Chat alert volume: " + std::to_string(g_SettingsMan.GetChatVolume()) + "%");
+}
+
+void SettingsGUI::HandleOnlineSettings(GUIEvent& guiEvent) {
+	if (guiEvent.GetType() == GUIEvent::Notification) {
+		if (guiEvent.GetControl() == m_ChatHeightSlider) {
+			g_SettingsMan.SetChatHeight(m_ChatHeightSlider->GetValue());
+			UpdateChatLabels();
+		} else if (guiEvent.GetControl() == m_ChatVolumeSlider) {
+			g_SettingsMan.SetChatVolume(m_ChatVolumeSlider->GetValue());
+			UpdateChatLabels();
+			if (guiEvent.GetMsg() == GUISlider::Clicked && !m_ChatVolumeSlider->IsCaptured()) {
+				g_GUISound.PlayChatMessageSound();
+			}
+		}
 	}
 }
 
@@ -143,16 +185,11 @@ bool SettingsGUI::HandleInputEvents() {
 			}
 
 			if (guiEvent.GetMsg() == GUITab::UnPushed) {
-				if (guiEvent.GetControl() == m_SettingsMenuTabs[SettingsMenuScreen::VideoSettingsMenu]) {
-					SetActiveSettingsMenuScreen(SettingsMenuScreen::VideoSettingsMenu);
-				} else if (guiEvent.GetControl() == m_SettingsMenuTabs[SettingsMenuScreen::AudioSettingsMenu]) {
-					SetActiveSettingsMenuScreen(SettingsMenuScreen::AudioSettingsMenu);
-				} else if (guiEvent.GetControl() == m_SettingsMenuTabs[SettingsMenuScreen::InputSettingsMenu]) {
-					SetActiveSettingsMenuScreen(SettingsMenuScreen::InputSettingsMenu);
-				} else if (guiEvent.GetControl() == m_SettingsMenuTabs[SettingsMenuScreen::GameplaySettingsMenu]) {
-					SetActiveSettingsMenuScreen(SettingsMenuScreen::GameplaySettingsMenu);
-				} else if (guiEvent.GetControl() == m_SettingsMenuTabs[SettingsMenuScreen::MiscSettingsMenu]) {
-					SetActiveSettingsMenuScreen(SettingsMenuScreen::MiscSettingsMenu);
+				for (size_t i = 0; i < m_SettingsMenuTabs.size(); ++i) {
+					if (guiEvent.GetControl() == m_SettingsMenuTabs[i]) {
+						SetActiveSettingsMenuScreen(static_cast<SettingsMenuScreen>(i));
+						break;
+					}
 				}
 			}
 		}
@@ -171,6 +208,9 @@ bool SettingsGUI::HandleInputEvents() {
 				break;
 			case SettingsMenuScreen::MiscSettingsMenu:
 				m_MiscSettingsMenu->HandleInputEvents(guiEvent);
+				break;
+			case SettingsMenuScreen::OnlineSettingsMenu:
+				HandleOnlineSettings(guiEvent);
 				break;
 			default:
 				RTEAbort("Trying to handle input events for an invalid settings menu in SettingsGUI::HandleInputEvents!");

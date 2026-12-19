@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise a terrain callback that removes the first of two attached collision shapes."""
+"""Exercise attachment changes and nested terrain checks during collision callbacks."""
 import argparse
 import os
 from pathlib import Path
@@ -34,12 +34,13 @@ def main():
 		AtomGroup = AtomGroup
 			CopyOf = Base.rte/Null AtomGroup
 """)
-        (mod / "Test.lua").write_text("""function TravelTest:StartActivity()
+        (mod / "Test.lua").write_text("""local function dropBody(x, adding)
     local y = 0
-    while y < SceneMan.SceneHeight and SceneMan:GetTerrMatter(500, y) == 0 do y = y + 1 end
+    while y < SceneMan.SceneHeight and SceneMan:GetTerrMatter(x, y) == 0 do y = y + 1 end
     local body = CreateMOSRotating("Test Body", "Travel.rte")
     -- First contact on the second and final pixel of travel.
-    body.Pos = Vector(500, y - 2)
+    body.Pos = Vector(x, y - 2)
+    if adding then body:SetNumberValue("Adding", 1) end
     body.Vel = Vector(0, 2.1 / (20 * TimerMan.DeltaTimeSecs))
     body.GlobalAccScalar = 0
     body.AngularVel = 0
@@ -50,16 +51,59 @@ def main():
     end
     MovableMan:AddParticle(body)
 end
+
+function TravelTest:StartActivity()
+    dropBody(500, false)
+    dropBody(550, true)
+    -- Both probes touch the same pixel. Only the inner probe checks against softer sand.
+    for y = 0, SceneMan.SceneHeight - 1 do
+        local material = SceneMan:GetTerrMatter(600, y)
+        if material ~= 0 and SceneMan:GetMaterialFromID(material).Strength > SceneMan:GetMaterialFromID(8).Strength then
+            local outer = CreateMOSRotating("Test Body", "Travel.rte")
+            outer.Pos = Vector(600, y)
+            outer:SetNumberValue("Nested", 1)
+            if outer:MoveOutOfTerrain(material) then print("Outer probe clear") end
+            DeleteEntity(outer)
+            break
+        end
+    end
+end
 """)
         (mod / "Hit.lua").write_text("""function OnCollideWithTerrain(self)
-    if self.dropped then return end
-    self.dropped = true
+    if self.checked then return end
+    self.checked = true
+    if self:NumberValueExists("Nested") then
+        local inner = CreateAttachable("Null Attachable", "Base.rte")
+        inner.Pos = self.Pos
+        if not inner:MoveOutOfTerrain(8) then print("Inner probe buried") end
+        DeleteEntity(inner)
+        return
+    end
+    if self:NumberValueExists("Adding") then
+        for i = 3, 10 do
+            local part = CreateAttachable("Null Attachable", "Base.rte")
+            part.CollidesWithTerrainWhileAttached = true
+            self:AddAttachable(part, Vector(0, -i * 10))
+        end
+        self.added = true
+        return
+    end
     for part in self.Attachables do
         self:RemoveAttachable(part)
         break
     end
     for part in self.Attachables do
         if part.ParentOffset.Y == -20 then print("Trailing part retained") end
+    end
+end
+
+function Update(self)
+    if not self.added then return end
+    self.updates = (self.updates or 0) + 1
+    if self.updates == 2 then
+        local count = 0
+        for part in self.Attachables do count = count + 1 end
+        if count == 10 then print("Added parts retained") end
     end
 end
 """)
@@ -71,8 +115,9 @@ end
                         "Grasslands", "-sim-updates", "5"], cwd=run, check=True, timeout=60,
                        env=dict(os.environ, CCCP_LOBBY_SERVER="-", CCCP_SETTINGSPATH=str(settings)))
         log = (run / "LogConsole.txt").read_text(errors="replace")
-        assert "Trailing part retained" in log, log[-1000:]
-        print("Terrain callback removed an attachment without stepping the next part twice.")
+        for marker in ("Trailing part retained", "Added parts retained", "Inner probe buried", "Outer probe clear"):
+            assert marker in log, (marker, log[-1000:])
+        print("Terrain attachment and nested collision checks passed.")
 
 
 if __name__ == "__main__":

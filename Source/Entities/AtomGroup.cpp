@@ -1391,8 +1391,8 @@ float AtomGroup::RatioInTerrain() const {
 // TODO: Look into breaking this into smaller methods.
 bool AtomGroup::ResolveTerrainIntersection(Vector& position, unsigned char strongerThan) const {
 	CollisionPass pass(*this);
-	thread_local std::vector<Atom*> intersectingAtoms;
-	intersectingAtoms.clear();
+	// SetupPos can run a script that calls MoveOutOfTerrain on another object.
+	std::vector<Atom*> intersectingAtoms;
 
 	MOID hitMaterial = g_MaterialAir;
 
