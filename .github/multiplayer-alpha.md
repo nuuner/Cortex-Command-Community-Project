@@ -1,6 +1,13 @@
-**Everyone in the lobby needs Alpha 32.** It uses multiplayer version 30. Update together and have the host create a new lobby.
+**Everyone in the lobby needs the same build.** This build uses multiplayer version 31. Update together and have the host create a new lobby.
 
-## What's new in Alpha 32
+## What's new since Alpha 32
+
+- **Chat history.** Scroll through the last 64 messages in the lobby or during a match. Recent messages stay visible for four seconds after you send or close chat.
+- **Chat settings.** Open **Settings → Misc** to adjust the in-game chat height and the volume of incoming message alerts.
+- **Scene selection.** Hosts can left-click **Scene** for the previous map or right-click for the next one without leaving the lobby.
+- **Collision fix.** Changing attachments during terrain contact could crash the game, including when a modded actor picked its outfit on spawn.
+
+## Alpha 32
 
 - **Bunker Breach.** Defender AI spreads guard searches over several updates, reuses door searches for repeated targets and can call drops on maps without reinforcement doors.
 - **Map loading.** Teams reuse the initial terrain scan before calculating their own door costs.
@@ -45,7 +52,7 @@ There is no Intel Mac build.
 
 ### Activity limits
 
-The list shows the largest group that can fit. A particular setup can still need changes. Humans cannot join a CPU team. The host can move optional CPUs. Locked CPU teams stay in place. To change the scene or activity, press Esc in the host lobby and pick again on the planet. Choose an activity that fits everyone or use Disband Lobby.
+The list shows the largest group that can fit. A particular setup can still need changes. Humans cannot join a CPU team. The host can move optional CPUs. Locked CPU teams stay in place. The host can cycle compatible maps with the **Scene** button or press Esc to choose a scene or activity on the planet. Choose an activity that fits everyone or use Disband Lobby.
 
 If guests are connected, click **Confirm** to disband. To change the Multiplayer setting, select the new mode twice within five seconds. Returning to the main menu or resuming a local game also needs a second press. Waiting five seconds cancels the prompt. After a match ends or a launch is cancelled, the private invite code remains in the lobby and on the planet screen.
 
@@ -59,7 +66,9 @@ For mod authors, the same rules apply to all menu-visible activity presets and c
 
 ## During a game
 
-Press **Enter** for chat. Anyone can pause with **Esc**. The host or the player who paused can resume with Esc. While paused or waiting, click a button or use its shortcut. Confirm with Enter or cancel with Esc.
+Press **Enter** to open chat. Use the mouse wheel or **PgUp/PgDn** to scroll, and **End** to return to the newest messages. Press **Enter** to send or **Esc** to close without sending. In the lobby, hover over chat to scroll.
+
+Anyone can pause with **Esc**. The host or the player who paused can resume with Esc. While paused or waiting, click a button or use its shortcut. Confirm with Enter or cancel with Esc.
 
 | Who | Key | Action |
 | --- | --- | --- |

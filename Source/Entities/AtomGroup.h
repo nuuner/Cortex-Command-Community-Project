@@ -298,8 +298,6 @@ namespace RTE {
 
 		static Entity::ClassInfo m_sClass; //!< ClassInfo for this class.
 
-		// TODO: It's probably worth trying out changing this from a list to a vector. m_Atoms is iterated over often and we could probably get some big gainz by doing this swap.
-		// The downside is anytime attachables with atoms get added we may have the cost of resizing the vector but that's an uncommon use case while iterating over atoms happens multiple times per frame.
 		std::vector<Atom*> m_Atoms; //!< List of Atoms that constitute the group. Owned by this.
 		std::unordered_map<int64_t, std::vector<Atom*>> m_SubGroups; //!< Sub groupings of Atoms. Points to Atoms owned in m_Atoms. Not owned.
 
@@ -329,6 +327,10 @@ namespace RTE {
 		float m_AreaDistributionSurfaceAreaMultiplier; //!< A multiplier for the AtomGroup's surface area, which affects how much it digs into terrain. 0.5 would halve the surface area so it would dig into terrain twice as much, 2.0 would make it dig into terrain half as much.
 
 	private:
+		struct CollisionPass;
+		mutable CollisionPass* m_CollisionPass = nullptr;
+		void PreserveCollisionAtoms();
+
 #pragma region Create Breakdown
 		/// Generates an AtomGroup using the owner MOSRotating's sprite outline.
 		/// @param ownerMOSRotating MOSRotating whose outline will be approximated by Atoms of this AtomGroup.

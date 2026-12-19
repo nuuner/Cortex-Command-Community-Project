@@ -1,11 +1,19 @@
 #include "GUISound.h"
 
+#include "SettingsMan.h"
 #include "SoundSet.h"
 
 using namespace RTE;
 
 GUISound::GUISound() {
 	Clear();
+}
+
+void GUISound::PlayChatMessageSound() {
+	if (int volume = g_SettingsMan.GetChatVolume()) {
+		m_ChatMessageSound.SetVolume(volume / 100.0F);
+		m_ChatMessageSound.Play();
+	}
 }
 
 void GUISound::Clear() {

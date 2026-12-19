@@ -144,6 +144,7 @@ void ScenarioActivityConfigGUI::SetEnabled(bool enable, const Activity* selected
 	// A site change refreshes the guest's existing lobby in place.
 	if (!enable || !IsEnabled()) {
 		m_ChatInput->SetText("");
+		m_ChatBottom = 0;
 	}
 	m_LANLook = -1;
 	m_CompatibleScenes = scenes;
@@ -608,6 +609,7 @@ void ScenarioActivityConfigGUI::LayoutLobby(bool lobby, bool askingForName) {
 	m_PreviewScene = nullptr;
 	if (!lobby) {
 		m_ChatInput->SetText("");
+		m_ChatBottom = 0;
 	}
 }
 
@@ -624,15 +626,52 @@ void ScenarioActivityConfigGUI::UpdateLobbyDetails() {
 	m_ChatInput->SetEnabled(!NetLobby::IsStarting());
 	const auto& lines = NetLobby::ChatLines();
 	auto* font = m_GUIControlManager->GetSkin()->GetFont("FontSmall.png");
+	auto* input = m_GUIControlManager->GetInput();
+	const size_t dropped = NetLobby::ChatCount() - lines.size();
+	const int count = static_cast<int>(lines.size());
+	int end = m_ChatBottom ? static_cast<int>(std::max(m_ChatBottom, dropped) - dropped) : count;
+	int mouseX, mouseY;
+	input->GetMousePosition(&mouseX, &mouseY);
+	const auto* hovered = m_ActivityConfigBox->GetParentPanel()->TopPanelUnderPoint(mouseX, mouseY);
+	const bool overChat = hovered == m_ChatLabel || hovered == m_ChatInput;
+	if (overChat) {
+		const int wheel = input->GetMouseWheelChange();
+		end -= (wheel > 0) - (wheel < 0);
+	}
+	if (overChat || m_ChatInput->HasFocus() || m_ChatLabel->HasFocus()) {
+		end -= g_UInputMan.KeyPressed(SDL_SCANCODE_PAGEUP);
+		end += g_UInputMan.KeyPressed(SDL_SCANCODE_PAGEDOWN);
+	}
+	end = std::clamp(end, 0, count);
+	const int height = m_ChatLabel->GetHeight() - font->GetFontHeight();
+	int first = end;
 	std::string chat;
-	for (auto it = lines.rbegin(); it != lines.rend(); ++it) {
-		std::string next = NetLockstep::ChatToFontSlots(*it) + (chat.empty() ? "" : "\n" + chat);
-		if (font->CalculateHeight(next, m_ChatLabel->GetWidth()) > m_ChatLabel->GetHeight() - 12) {
+	while (first > 0) {
+		std::string next = NetLockstep::ChatToFontSlots(lines[first - 1]) + (chat.empty() ? "" : "\n" + chat);
+		if (font->CalculateHeight(next, m_ChatLabel->GetWidth()) > height) {
 			break;
 		}
 		chat = std::move(next);
+		--first;
 	}
-	m_ChatLabel->SetText("L O B B Y   C H A T\n" + chat);
+	// At the top, fill any spare rows with newer messages. Wrapped messages use more than one row.
+	while (first == 0 && end < count) {
+		std::string next = (chat.empty() ? "" : chat + "\n") + NetLockstep::ChatToFontSlots(lines[end]);
+		if (font->CalculateHeight(next, m_ChatLabel->GetWidth()) > height) {
+			break;
+		}
+		chat = std::move(next);
+		++end;
+	}
+	m_ChatBottom = end < count ? dropped + end : 0;
+	std::string title = "L O B B Y   C H A T";
+	if (first || m_ChatBottom) {
+		title += "    Wheel or PgUp/PgDn";
+	}
+	if (m_ChatBottom) {
+		title += std::format("    {} newer", count - end);
+	}
+	m_ChatLabel->SetText(title + "\n" + chat);
 }
 
 void ScenarioActivityConfigGUI::ShowScenePreview(GUICollectionBox* box, const Scene* scene) {
@@ -1126,6 +1165,7 @@ bool ScenarioActivityConfigGUI::HandleInputEvents() {
 			    (guiEvent.GetType() == GUIEvent::Notification && guiEvent.GetControl() == m_ChatInput && guiEvent.GetMsg() == GUITextBox::Enter)) {
 				if (NetLobby::SendChat(m_ChatInput->GetText())) {
 					m_ChatInput->SetText("");
+					m_ChatBottom = 0;
 				}
 				m_GUIControlManager->GetManager()->SetFocus(m_ChatInput);
 			}
@@ -1146,15 +1186,7 @@ bool ScenarioActivityConfigGUI::HandleInputEvents() {
 					m_ConfirmKick = 0;
 				}
 			}
-			if (guiEvent.GetControl() == m_LANSceneButton && NetLobby::IsHosting() && !NetLobby::IsStarting() && !m_CompatibleScenes.empty()) {
-				auto current = std::find(m_CompatibleScenes.begin(), m_CompatibleScenes.end(), m_SelectedScene);
-				if (current != m_CompatibleScenes.end()) {
-					++current;
-				}
-				m_SelectedScene = current == m_CompatibleScenes.end() ? m_CompatibleScenes.front() : *current;
-				NetLobby::SetHostedSetup(GetLANGameSetup(false));
-				g_GUISound.ItemChangeSound()->Play();
-			} else if (guiEvent.GetControl() == m_LANControlsButton) {
+			if (guiEvent.GetControl() == m_LANControlsButton) {
 				g_GUISound.ButtonPressSound()->Play();
 				NetLobby::CycleOwnControls();
 			} else if (guiEvent.GetControl() == m_CancelConfigButton) {
@@ -1180,6 +1212,19 @@ bool ScenarioActivityConfigGUI::HandleInputEvents() {
 				return true;
 			}
 		} else if (guiEvent.GetType() == GUIEvent::Notification) {
+			// Only Clicked carries the button mask. With a gamepad connected, a right click also sets the left bit.
+			if (guiEvent.GetControl() == m_LANSceneButton && guiEvent.GetMsg() == GUIButton::Clicked &&
+			    (guiEvent.GetData() & (GUIPanel::MOUSE_LEFT | GUIPanel::MOUSE_RIGHT)) &&
+			    NetLobby::IsHosting() && !NetLobby::IsStarting() && m_CompatibleScenes.size() > 1) {
+				m_ConfirmReach = -2;
+				const auto& scenes = m_CompatibleScenes;
+				const size_t current = std::ranges::find(scenes, m_SelectedScene) - scenes.begin();
+				const size_t step = (guiEvent.GetData() & GUIPanel::MOUSE_RIGHT) ? 1 : scenes.size() - 1;
+				m_SelectedScene = current == scenes.size() ? scenes.front() : scenes[(current + step) % scenes.size()];
+				NetLobby::SetHostedSetup(GetLANGameSetup(false));
+				g_GUISound.ItemChangeSound()->Play();
+				continue;
+			}
 			if (NetLobby::IsHosting() && !NetLobby::IsStarting() && guiEvent.GetMsg() == GUILabel::Clicked) {
 				const auto& roster = NetLobby::GetRoster();
 				for (int slot = 1; slot < 4; ++slot) {

@@ -48,6 +48,8 @@ void SettingsMan::Clear() {
 	m_PlayerNetworkName = "Dummy";
 	m_NATServiceAddress = "127.0.0.1:61111";
 	m_LobbyServerAddress = "cccp-mp.fly.dev:27650";
+	m_ChatHeight = 5;
+	m_ChatVolume = 100;
 	m_NATServerName = "DefaultServerName";
 	m_NATServerPassword = "DefaultServerPassword";
 	m_UseExperimentalMultiplayerSpeedBoosts = true;
@@ -180,6 +182,14 @@ int SettingsMan::ReadProperty(const std::string_view& propName, Reader& reader) 
 		std::string address = reader.ReadPropValue();
 		SetLobbyServerAddress(address == "-" ? "" : address);
 	});
+	MatchProperty("ChatHeight", {
+		reader >> m_ChatHeight;
+		SetChatHeight(m_ChatHeight);
+	});
+	MatchProperty("ChatVolume", {
+		reader >> m_ChatVolume;
+		SetChatVolume(m_ChatVolume);
+	});
 	MatchProperty("ScreenShakeStrength", { reader >> g_CameraMan.m_ScreenShakeStrength; });
 	MatchProperty("ScreenShakeDecay", { reader >> g_CameraMan.m_ScreenShakeDecay; });
 	MatchProperty("MaxScreenShakeTime", { reader >> g_CameraMan.m_MaxScreenShakeTime; });
@@ -306,6 +316,8 @@ int SettingsMan::Save(Writer& writer) const {
 	}
 	std::string address = IniSafe(m_LobbyServerAddress);
 	writer.NewPropertyWithValue("LobbyServerAddress", address.empty() ? "-" : address);
+	writer.NewPropertyWithValue("ChatHeight", m_ChatHeight);
+	writer.NewPropertyWithValue("ChatVolume", m_ChatVolume);
 
 	writer.NewLine(false, 2);
 	writer.NewDivider(false);

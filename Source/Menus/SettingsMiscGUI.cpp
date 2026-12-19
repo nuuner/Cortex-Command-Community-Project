@@ -44,11 +44,30 @@ SettingsMiscGUI::SettingsMiscGUI(GUIControlManager* parentControlManager) :
 
 	m_SceneBackgroundAutoScaleSlider = dynamic_cast<GUISlider*>(m_GUIControlManager->GetControl("SliderSceneBackgroundAutoScale"));
 	m_SceneBackgroundAutoScaleSlider->SetValue(g_SettingsMan.GetSceneBackgroundAutoScaleMode());
+
+	// Both the main and pause menus have the same space below the background slider.
+	m_ChatHeightLabel = dynamic_cast<GUILabel*>(m_GUIControlManager->AddControl("LabelChatHeight", "LABEL", m_MiscSettingsBox, 15, 165, 175, 20));
+	m_ChatHeightSlider = dynamic_cast<GUISlider*>(m_GUIControlManager->AddControl("SliderChatHeight", "SLIDER", m_MiscSettingsBox, 190, 164, 235, 20));
+	m_ChatHeightSlider->SetMinimum(1);
+	m_ChatHeightSlider->SetMaximum(SettingsMan::c_MaxChatHeight);
+	m_ChatVolumeLabel = dynamic_cast<GUILabel*>(m_GUIControlManager->AddControl("LabelChatVolume", "LABEL", m_MiscSettingsBox, 15, 190, 175, 20));
+	m_ChatVolumeSlider = dynamic_cast<GUISlider*>(m_GUIControlManager->AddControl("SliderChatVolume", "SLIDER", m_MiscSettingsBox, 190, 189, 235, 20));
 }
 
 void SettingsMiscGUI::SetEnabled(bool enable) const {
 	m_MiscSettingsBox->SetVisible(enable);
 	m_MiscSettingsBox->SetEnabled(enable);
+	if (enable) {
+		m_ChatHeightSlider->SetValue(g_SettingsMan.GetChatHeight());
+		m_ChatVolumeSlider->SetValue(g_SettingsMan.GetChatVolume());
+		UpdateChatLabels();
+	}
+}
+
+void SettingsMiscGUI::UpdateChatLabels() const {
+	const int height = g_SettingsMan.GetChatHeight();
+	m_ChatHeightLabel->SetText("In-game chat: " + std::to_string(height) + (height == 1 ? " line" : " lines"));
+	m_ChatVolumeLabel->SetText("Chat alert volume: " + std::to_string(g_SettingsMan.GetChatVolume()) + "%");
 }
 
 void SettingsMiscGUI::UpdateSceneBackgroundAutoScaleLabel() {
@@ -86,6 +105,15 @@ void SettingsMiscGUI::HandleInputEvents(GUIEvent& guiEvent) {
 		} else if (guiEvent.GetControl() == m_SceneBackgroundAutoScaleSlider) {
 			g_SettingsMan.SetSceneBackgroundAutoScaleMode(m_SceneBackgroundAutoScaleSlider->GetValue());
 			UpdateSceneBackgroundAutoScaleLabel();
+		} else if (guiEvent.GetControl() == m_ChatHeightSlider) {
+			g_SettingsMan.SetChatHeight(m_ChatHeightSlider->GetValue());
+			UpdateChatLabels();
+		} else if (guiEvent.GetControl() == m_ChatVolumeSlider) {
+			g_SettingsMan.SetChatVolume(m_ChatVolumeSlider->GetValue());
+			UpdateChatLabels();
+			if (guiEvent.GetMsg() == GUISlider::Clicked && !m_ChatVolumeSlider->IsCaptured()) {
+				g_GUISound.PlayChatMessageSound();
+			}
 		}
 	}
 }

@@ -44,10 +44,15 @@ namespace RTE {
 		GUICheckbox* m_DisableFactionBuyMenuThemeCursorsCheckbox;
 		GUILabel* m_SceneBackgroundAutoScaleLabel;
 		GUISlider* m_SceneBackgroundAutoScaleSlider;
+		GUILabel* m_ChatHeightLabel;
+		GUISlider* m_ChatHeightSlider;
+		GUILabel* m_ChatVolumeLabel;
+		GUISlider* m_ChatVolumeSlider;
 
 #pragma region Misc Settings Handling
 		/// Updates the Scene background auto-scale label according to the setting.
 		void UpdateSceneBackgroundAutoScaleLabel();
+		void UpdateChatLabels() const;
 #pragma endregion
 
 		// Disallow the use of some implicit methods.

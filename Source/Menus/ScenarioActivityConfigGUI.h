@@ -115,6 +115,7 @@ namespace RTE {
 		GUIButton* m_SendButton;
 		GUILabel* m_ChatLabel;
 		GUITextBox* m_ChatInput;
+		size_t m_ChatBottom = 0; //!< Last visible message number, or zero to follow incoming chat.
 		GUICollectionBox* m_LobbyPreview;
 		const Scene* m_PreviewScene = nullptr;
 		void LayoutLobby(bool lobby, bool askingForName);

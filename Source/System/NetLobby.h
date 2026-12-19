@@ -24,7 +24,7 @@ namespace RTE {
 
 	public:
 		static constexpr auto c_OnlineNotice = "In listed and private online games, all players may see your IP address.\nRelays do not encrypt traffic.";
-		static constexpr int c_SimVersion = 30; //!< Increment for each multiplayer alpha so all players in a lobby use the same release.
+		static constexpr int c_SimVersion = 31; //!< Increment for each multiplayer alpha so all players in a lobby use the same release.
 
 		/// Who can join a hosted game: machines on the network, anyone through the lobby server's list, or only those who have its code.
 		enum class Reach { LAN, Online, OnlinePrivate };
@@ -156,6 +156,8 @@ namespace RTE {
 		static bool CanSendChat(std::string_view text);
 		static bool SendChat(const std::string& text);
 		static const std::vector<std::string>& ChatLines();
+		/// Includes messages evicted from the local history, to anchor the visible page.
+		static size_t ChatCount();
 
 		static const NetRoster& GetRoster();
 		static int GetLocalPlayer();

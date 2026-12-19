@@ -2941,7 +2941,7 @@ bool SecurityCheck::CheckLobbyServerMessages() {
 	using Kind = Reply::Kind;
 	const std::string token = "0123456789abcdef";
 	const std::string key = "fedcba9876543210";
-	expect("online admission: simulation 30", NetLobby::c_SimVersion == 30);
+	expect("online admission: simulation 31", NetLobby::c_SimVersion == 31);
 	expect("online admission: rejects old service", Parse("CCO2 mismatch\nK7M2QX").What == Kind::None);
 	const std::string pair = "CCO3 pair\nf123456789abcdef\n42\n00000000000000ab\n3\n" + token + "\n" + key + "\n8.8.4.4:5000\n192.168.1.5:5000";
 	const Reply offer = Parse(pair);
@@ -3150,7 +3150,13 @@ bool SecurityCheck::CheckSettingsNames() {
 	}
 	g_SettingsMan.SetLobbyServerAddress("custom.example:5");
 	std::string custom = saveAndRead(false);
+	g_SettingsMan.SetChatHeight(12);
+	g_SettingsMan.SetChatVolume(0);
 	std::string withoutLine = saveAndRead(true);
+	if (g_SettingsMan.GetChatHeight() != 12 || g_SettingsMan.GetChatVolume() != 0) {
+		std::cerr << "Chat settings failed to round-trip" << std::endl;
+		passed = false;
+	}
 	bool ok = custom == "custom.example:5" && withoutLine == "cccp-mp.fly.dev:27650";
 	std::cout << "Settings address custom came back as '" << custom << "', without the line as '" << withoutLine << "'" << (ok ? " ok" : " FAILED") << std::endl;
 	passed = passed && ok;

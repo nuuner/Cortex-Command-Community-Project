@@ -12,6 +12,7 @@
 #include "PresetMan.h"
 #include "SceneMan.h"
 #include "SceneEditorGUI.h"
+#include "SettingsMan.h"
 #include "FrameMan.h"
 #include "SLTerrain.h"
 #include "TimerMan.h"
@@ -106,8 +107,7 @@ namespace {
 	using Clock = std::chrono::steady_clock;
 
 	constexpr size_t c_MaxMessageSize = 7000; //!< How long a message's input can get before the rest is left for the next one, in bytes. Each message starts over from what the other machine last confirmed, so this has to hold all the input of a round trip at high ping. A message over 1,200 bytes is split into pieces of that size when it is sent, and put back together when it comes in.
-	constexpr size_t c_ChatShownLines = 5; //!< The most chat lines that are kept and shown.
-	constexpr double c_ChatShownSeconds = 10.0; //!< How long a chat line is shown for after it has applied, unless the chat box is open.
+	constexpr auto c_ChatShownTime = std::chrono::seconds(10);
 	constexpr const char* c_NoPeerName = "the other player"; //!< What the other machine's player is called when no name was set.
 	constexpr int c_PlayerCount = Players::MaxPlayerCount;
 	Mask s_Participants = 3; //!< The original pair unless a roster was supplied.
@@ -237,7 +237,9 @@ namespace {
 		std::string Text;
 		Clock::time_point Applied;
 	};
-	std::vector<ChatEntry> s_ChatLines; //!< The chat lines that have been applied this match.
+	std::deque<ChatEntry> s_ChatLines; //!< The chat lines that have been applied this match.
+	int s_ChatScroll = 0; //!< Messages below the visible window. Zero follows incoming chat.
+	Clock::time_point s_ChatLingerUntil;
 	bool s_Paused = false; //!< Whether a player has paused the game.
 	int s_PausedBy = 0; //!< Which player paused it.
 	long long s_ResumeAtUpdate = 0; //!< The simulation update at which the paused game carries on, or 0 if it hasn't been resumed. The players get a few seconds of warning.
@@ -1136,12 +1138,29 @@ namespace {
 		}
 	}
 
+	void ScrollChat(int amount) {
+		const int oldest = std::max(0, static_cast<int>(s_ChatLines.size()) - g_SettingsMan.GetChatHeight());
+		s_ChatScroll = std::clamp(s_ChatScroll + amount, 0, oldest);
+	}
+
+	void AppendChat(int player, const std::string& text) {
+		s_ChatLines.push_back({player, text, Clock::now()});
+		if (s_ChatLines.size() > NetLockstep::c_ChatHistory) {
+			s_ChatLines.pop_front();
+		}
+		if (s_ChatScroll) {
+			ScrollChat(1); // Keep the visible messages in place as new ones arrive.
+		}
+	}
+
 	/// Closes this machine's chat box and drops what was typed in it.
 	void CloseChatBox() {
 		if (s_ChatOpen) {
 			SDL_StopTextInput(g_WindowMan.GetWindow());
+			s_ChatLingerUntil = Clock::now() + std::chrono::seconds(4);
 		}
 		s_ChatOpen = false;
+		s_ChatScroll = 0;
 		s_ChatText.clear();
 	}
 
@@ -1150,6 +1169,7 @@ namespace {
 		CloseChatBox();
 		s_HeldKeys.clear();
 		s_ChatLines.clear();
+		s_ChatLingerUntil = {};
 	}
 
 	/// Handles an input event of this machine's player for the chat box: opens it, types into it and sends what was typed.
@@ -1189,11 +1209,21 @@ namespace {
 			}
 			return true;
 		}
+		if (inputEvent.type == SDL_EVENT_MOUSE_WHEEL) {
+			const auto& wheel = inputEvent.wheel;
+			const float amount = wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -wheel.y : wheel.y;
+			ScrollChat((amount > 0) - (amount < 0));
+			return true;
+		}
 		if (inputEvent.type == SDL_EVENT_TEXT_INPUT) {
 			s_ChatText = NetLockstep::CleanChatText(s_ChatText + inputEvent.text.text);
 		} else if (inputEvent.type == SDL_EVENT_KEY_DOWN) {
 			SDL_Scancode scancode = inputEvent.key.scancode;
-			if (scancode == SDL_SCANCODE_BACKSPACE && !s_ChatText.empty()) {
+			if (scancode == SDL_SCANCODE_PAGEUP || scancode == SDL_SCANCODE_PAGEDOWN) {
+				ScrollChat(scancode == SDL_SCANCODE_PAGEUP ? g_SettingsMan.GetChatHeight() : -g_SettingsMan.GetChatHeight());
+			} else if (scancode == SDL_SCANCODE_END) {
+				s_ChatScroll = 0;
+			} else if (scancode == SDL_SCANCODE_BACKSPACE && !s_ChatText.empty()) {
 				// Whole letters go, not bytes of one.
 				while (s_ChatText.size() > 1 && (static_cast<unsigned char>(s_ChatText.back()) & 0xC0) == 0x80) {
 					s_ChatText.pop_back();
@@ -1520,8 +1550,12 @@ std::vector<std::string> NetLockstep::GetChatLines() {
 	if (activity && activity->IsOver()) {
 		return lines;
 	}
-	for (const ChatEntry& entry: s_ChatLines) {
-		if (s_ChatOpen || SecondsSince(entry.Applied) < c_ChatShownSeconds) {
+	const auto now = Clock::now();
+	const int end = static_cast<int>(s_ChatLines.size()) - s_ChatScroll;
+	const int first = std::max(0, end - g_SettingsMan.GetChatHeight());
+	for (int i = first; i < end; ++i) {
+		const ChatEntry& entry = s_ChatLines[i];
+		if (s_ChatOpen || now < s_ChatLingerUntil || now - entry.Applied < c_ChatShownTime) {
 			if (entry.Player == Players::NoPlayer) {
 				lines.push_back(ChatToFontSlots(entry.Text));
 				continue;
@@ -1531,7 +1565,13 @@ std::vector<std::string> NetLockstep::GetChatLines() {
 		}
 	}
 	if (s_ChatOpen) {
-		lines.push_back("Say: " + ChatToFontSlots(s_ChatText) + "_");
+		std::string hint;
+		if (s_ChatScroll) {
+			hint = std::format("[{} newer, End for latest] ", s_ChatScroll);
+		} else if (first && s_ChatText.empty()) {
+			hint = "[Wheel or PgUp/PgDn] ";
+		}
+		lines.push_back(hint + "Say: " + ChatToFontSlots(s_ChatText) + "_");
 	}
 	return lines;
 }
@@ -1592,12 +1632,38 @@ bool NetLockstep::CheckWaitInput() {
 	const bool canceled = !s_ConfirmAction && !s_LeaveIsWanted && s_PendingLines.empty();
 	s_Mouse = {};
 	s_ConfirmAction.reset();
-	s_ChatOpen = false;
-	s_ChatText.clear();
 	s_WaitText.clear();
+
+	// Wheel input is local to the open chat. At capacity, incoming lines must not move the page being read.
+	const int savedHeight = g_SettingsMan.GetChatHeight();
+	g_SettingsMan.SetChatHeight(2);
+	for (size_t i = 0; i < c_ChatHistory; ++i) {
+		AppendChat(Players::NoPlayer, std::to_string(i));
+	}
+	event = {};
+	event.type = SDL_EVENT_MOUSE_WHEEL;
+	event.wheel.y = 1;
+	CaptureLocalInput(event);
+	const auto older = GetChatLines();
+	AppendChat(Players::NoPlayer, "latest");
+	const auto anchored = GetChatLines();
+	bool chat = older.size() == 3 && older[0] == std::to_string(c_ChatHistory - 3) && anchored.size() == 3 && anchored[0] == older[0] &&
+	            s_ChatLines.size() == c_ChatHistory && s_ChatText == "draft" && s_PendingLines.empty();
+	event.wheel.direction = SDL_MOUSEWHEEL_FLIPPED;
+	CaptureLocalInput(event);
+	chat = chat && s_ChatScroll == 1;
+	for (auto& entry: s_ChatLines) {
+		entry.Applied -= c_ChatShownTime;
+	}
+	CloseChatBox();
+	chat = chat && GetChatLines() == std::vector<std::string>{std::to_string(c_ChatHistory - 1), "latest"};
+	s_ChatLingerUntil = {};
+	chat = chat && GetChatLines().empty();
+	ResetChat();
+	g_SettingsMan.SetChatHeight(savedHeight);
 	s_Active = false;
-	if (!passed || !draft || !clickedLeave || !canceled) {
-		std::cerr << "Wait input failed: gameplay blocked=" << passed << " draft preserved=" << draft << " clicked leave=" << clickedLeave << " canceled=" << canceled << std::endl;
+	if (!passed || !draft || !clickedLeave || !canceled || !chat) {
+		std::cerr << "Wait input failed: gameplay blocked=" << passed << " draft preserved=" << draft << " clicked leave=" << clickedLeave << " canceled=" << canceled << " chat=" << chat << std::endl;
 		return false;
 	}
 	return true;
@@ -2322,10 +2388,7 @@ bool NetLockstep::AwaitFrame(Tick inputUpdate, Lines lines) {
 					const auto name = s_PlayerNames[slot].empty() ? std::format("P{}", slot + 1) : s_PlayerNames[slot];
 					auto message = CleanChatText(std::format("{} {}.", name, s_Match->DepartureReason(slot)));
 					s_Log << std::format("Lockstep removed: P{} at {}. {}", slot + 1, frame->tick, message) << std::endl;
-					s_ChatLines.push_back({Players::NoPlayer, message, Clock::now()});
-					if (s_ChatLines.size() > c_ChatShownLines) {
-						s_ChatLines.erase(s_ChatLines.begin());
-					}
+					AppendChat(Players::NoPlayer, message);
 					if (s_ConfirmAction == MatchAction::Kick && s_KickTarget == slot) {
 						s_ConfirmAction.reset();
 					}
@@ -2716,12 +2779,9 @@ void NetLockstep::BeginSimUpdate() {
 					}
 					// The other machine's text can't be trusted to be clean.
 					std::string text = CleanChatText(std::string_view(line).substr(4));
-					s_ChatLines.push_back({player, text, Clock::now()});
+					AppendChat(player, text);
 					if (player != s_LocalPlayer) {
-						g_GUISound.ChatMessageSound()->Play();
-					}
-					if (s_ChatLines.size() > c_ChatShownLines) {
-						s_ChatLines.erase(s_ChatLines.begin());
+						g_GUISound.PlayChatMessageSound();
 					}
 					s_Log << std::format("Lockstep chat: player {}: {}", player + 1, text) << std::endl;
 					continue;

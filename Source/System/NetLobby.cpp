@@ -2,6 +2,7 @@
 
 #include "ActivityMan.h"
 #include "GameActivity.h"
+#include "GUISound.h"
 #include "InputScheme.h"
 #include "LuaMan.h"
 #include "UInputMan.h"
@@ -218,6 +219,7 @@ namespace {
 	using Channel = NetLinks::Channel;
 	NetRoster s_Roster;
 	std::vector<std::string> s_LobbyChat;
+	size_t s_ChatCount = 0;
 	constexpr auto c_ChatInterval = std::chrono::milliseconds(300);
 	std::array<Clock::time_point, 4> s_LastChat{};
 	bool s_AwaitingChatEcho = false;
@@ -1207,6 +1209,7 @@ void NetLobby::Leave() {
 	}
 	s_LANHostStats = {};
 	s_LobbyChat.clear();
+	s_ChatCount = 0;
 	s_LastChat = {};
 	s_AwaitingChatEcho = false;
 	if (s_Links) {
@@ -1281,8 +1284,12 @@ namespace {
 	void AppendChat(int slot, std::string_view text) {
 		const auto& name = s_Roster.GetPlayer(slot).name;
 		s_LobbyChat.push_back(std::format("P{} {}: {}", slot + 1, name, text));
-		if (s_LobbyChat.size() > 32) {
+		++s_ChatCount;
+		if (s_LobbyChat.size() > NetLockstep::c_ChatHistory) {
 			s_LobbyChat.erase(s_LobbyChat.begin());
+		}
+		if (slot != s_LocalPlayer) {
+			g_GUISound.PlayChatMessageSound();
 		}
 	}
 
@@ -1308,6 +1315,10 @@ namespace {
 
 const std::vector<std::string>& NetLobby::ChatLines() {
 	return s_LobbyChat;
+}
+
+size_t NetLobby::ChatCount() {
+	return s_ChatCount;
 }
 
 bool NetLobby::CanSendChat(std::string_view text) {
@@ -2640,7 +2651,7 @@ bool NetLobby::CheckModFilesAgreement() {
 	expect("ready", roster.Ready(123, previous.Revision, true));
 	roster.ResetReady();
 	expect("stale revision", !roster.ready && !roster.Ready(123, previous.Revision, true) && !MatchesReadySetup(previous, roster.GetSetup()));
-	expect("Alpha 32 protocol", !AcceptsVersion(29) && AcceptsVersion(30) && !AcceptsVersion(31));
+	expect("Alpha 33 protocol", !AcceptsVersion(30) && AcceptsVersion(31) && !AcceptsVersion(32));
 	g_PresetMan.Destroy();
 	System::EnableFilePathCaseSensitivity(caseSensitive);
 	std::filesystem::current_path(cwd);
@@ -2652,7 +2663,7 @@ bool NetLobby::CheckModFilesAgreement() {
 	expect("required mod", DescribeDisagreement(ownText, superset, "Host").find("Extra.rte") != std::string::npos);
 	expect("platform mismatch", DescribeDisagreement("system\tmacOS or Linux\n", "system\tWindows 64-bit\n", "Renkar").find("different system") != std::string::npos);
 	expect("resolution mismatch", DescribeDisagreement("game resolution\t960 x 540\n", "game resolution\t640 x 360\n", "Renkar").find("different game resolution") != std::string::npos);
-	expect("simulation version", DescribeDisagreement("multiplayer version\t30\n", "multiplayer version\t29\n", "Renkar").find("different multiplayer version") != std::string::npos);
+	expect("simulation version", DescribeDisagreement("multiplayer version\t31\n", "multiplayer version\t30\n", "Renkar").find("different multiplayer version") != std::string::npos);
 	expect("unfinished agreement", !Agrees("checking mod files\tyes\n", "checking mod files\tyes\n"));
 	expect("waiting for identity", DescribeDisagreement(ownText, "", "") == "Waiting for compatibility checks.");
 	std::string differingMod;

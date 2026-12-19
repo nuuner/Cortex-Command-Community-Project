@@ -8,6 +8,8 @@
 
 #include "tracy/Tracy.hpp"
 
+#include <span>
+
 using namespace RTE;
 
 ConcreteClassInfo(AtomGroup, Entity, 500);
@@ -258,7 +260,35 @@ float AtomGroup::GetMomentOfInertia() {
 	return m_MomentOfInertia;
 }
 
+// A terrain callback can attach or detach parts, even from Create on the first contact.
+// Keep the current pass's pointers and hit responses valid until the pass finishes.
+struct AtomGroup::CollisionPass {
+	explicit CollisionPass(const AtomGroup& group) : Group(group), Outer(group.m_CollisionPass), Atoms(group.m_Atoms) {
+		Group.m_CollisionPass = this;
+	}
+	~CollisionPass() { Group.m_CollisionPass = Outer; }
+
+	const AtomGroup& Group;
+	CollisionPass* Outer;
+	std::span<Atom* const> Atoms;
+	std::vector<Atom*> Saved;
+	std::vector<std::unique_ptr<Atom>> Removed;
+};
+
+void AtomGroup::PreserveCollisionAtoms() {
+	// Copy only on the first change. Nested intersection checks can share the same buffer.
+	CollisionPass* pass = m_CollisionPass;
+	if (pass && pass->Atoms.data() == m_Atoms.data()) {
+		while (pass->Outer && pass->Outer->Atoms.data() == m_Atoms.data()) {
+			pass = pass->Outer;
+		}
+		pass->Saved = m_Atoms;
+		pass->Saved.swap(m_Atoms);
+	}
+}
+
 void AtomGroup::AddAtoms(const std::vector<Atom*>& atomList, int64_t subgroupID, const Vector& offset, const Matrix& offsetRotation) {
+	PreserveCollisionAtoms();
 	if (m_SubGroups.count(subgroupID) == 0) {
 		m_SubGroups.insert({subgroupID, std::vector<Atom*>()});
 	}
@@ -282,18 +312,26 @@ void AtomGroup::AddAtoms(const std::vector<Atom*>& atomList, int64_t subgroupID,
 }
 
 bool AtomGroup::RemoveAtoms(int64_t removeID) {
-	std::size_t oldSize = m_Atoms.size();
-
-	m_Atoms.erase(
-	    std::remove_if(m_Atoms.begin(), m_Atoms.end(),
-	                   [removeID](Atom* atom) {
-		                   return atom->GetSubID() == removeID;
-	                   }),
-	    m_Atoms.end());
+	PreserveCollisionAtoms();
+	CollisionPass* pass = m_CollisionPass;
+	while (pass && pass->Outer) {
+		pass = pass->Outer;
+	}
+	const auto removed = std::erase_if(m_Atoms, [=](Atom* atom) {
+		if (atom->GetSubID() != removeID) {
+			return false;
+		}
+		if (pass) {
+			pass->Removed.emplace_back(atom);
+		} else {
+			delete atom;
+		}
+		return true;
+	});
 
 	m_SubGroups.erase(removeID);
 
-	bool removedAny = oldSize != m_Atoms.size();
+	bool removedAny = removed != 0;
 	if (removedAny) {
 		m_MomentOfInertia = 0.0F;
 		if (m_OwnerMOSR) {
@@ -366,8 +404,9 @@ float AtomGroup::Travel(Vector& position, Vector& velocity, Matrix& rotation, fl
 
 	// Loop for all the different straight segments (between bounces etc) that have to be traveled during the travelTime.
 	do {
+		CollisionPass segment(*this);
 		// First see what Atoms are inside either the terrain or another MO, and cause collisions responses before even starting the segment
-		for (Atom* atom: m_Atoms) {
+		for (Atom* atom: segment.Atoms) {
 			const Vector startOff = m_OwnerMOSR->RotateOffset(atom->GetOffset());
 
 			if (atom->SetupPos(position + startOff)) {
@@ -439,7 +478,7 @@ float AtomGroup::Travel(Vector& position, Vector& velocity, Matrix& rotation, fl
 			break;
 		}
 
-		for (Atom* atom: m_Atoms) {
+		for (Atom* atom: segment.Atoms) {
 			// Calculate the segment trajectory for each individual Atom, with rotations considered.
 			const Vector startOff = m_OwnerMOSR->RotateOffset(atom->GetOffset());
 			const Vector trajFromAngularTravel = Vector(startOff).RadRotate(rotDelta) - startOff;
@@ -450,7 +489,7 @@ float AtomGroup::Travel(Vector& position, Vector& velocity, Matrix& rotation, fl
 			}
 		}
 
-		for (Atom* atom: m_Atoms) {
+		for (Atom* atom: segment.Atoms) {
 			atom->SetStepRatio(stepsOnSeg != 0 ? static_cast<float>(atom->GetStepsLeft()) / static_cast<float>(stepsOnSeg) : 0.0F);
 		}
 
@@ -469,7 +508,7 @@ float AtomGroup::Travel(Vector& position, Vector& velocity, Matrix& rotation, fl
 
 			int atomsHitMOsCount = 0;
 
-			for (Atom* atom: m_Atoms) {
+			for (Atom* atom: segment.Atoms) {
 				if (atom->StepForward()) {
 					// If something was hit, first check for terrain hit.
 					if (atom->HitWhatTerrMaterial()) {
@@ -1351,6 +1390,7 @@ float AtomGroup::RatioInTerrain() const {
 
 // TODO: Look into breaking this into smaller methods.
 bool AtomGroup::ResolveTerrainIntersection(Vector& position, unsigned char strongerThan) const {
+	CollisionPass pass(*this);
 	thread_local std::vector<Atom*> intersectingAtoms;
 	intersectingAtoms.clear();
 
@@ -1362,7 +1402,7 @@ bool AtomGroup::ResolveTerrainIntersection(Vector& position, unsigned char stron
 	Vector atomPos = Vector();
 
 	// First go through all Atoms to find the first intersection and get the intersected MO
-	for (Atom* atom: m_Atoms) {
+	for (Atom* atom: pass.Atoms) {
 		atomOffset = m_OwnerMOSR->RotateOffset(atom->GetOffset());
 		atom->SetupPos(position + atomOffset);
 		atomPos = atom->GetCurrentPos();
@@ -1376,7 +1416,7 @@ bool AtomGroup::ResolveTerrainIntersection(Vector& position, unsigned char stron
 		return true;
 	}
 
-	if (intersectingAtoms.size() >= m_Atoms.size()) {
+	if (intersectingAtoms.size() >= pass.Atoms.size()) {
 		return false;
 	}
 
@@ -1439,6 +1479,7 @@ bool AtomGroup::ResolveMOSIntersection(Vector& position) {
 	if (!m_OwnerMOSR->m_HitsMOs) {
 		return true;
 	}
+	CollisionPass pass(*this);
 
 	MovableObject* intersectedMO = nullptr;
 	MOID currentMOID = g_NoMOID;
@@ -1448,7 +1489,7 @@ bool AtomGroup::ResolveMOSIntersection(Vector& position) {
 	Vector atomPos = Vector();
 
 	// First go through all Atoms to find the first intersection and get the intersected MO
-	for (Atom* atom: m_Atoms) {
+	for (Atom* atom: pass.Atoms) {
 		atomOffset = m_OwnerMOSR->RotateOffset(atom->GetOffset());
 		atom->SetupPos(position + atomOffset);
 		atomPos = atom->GetCurrentPos();
@@ -1478,7 +1519,7 @@ bool AtomGroup::ResolveMOSIntersection(Vector& position) {
 	std::vector<Atom*> intersectingAtoms;
 
 	// Restart and go through all Atoms to find all intersecting the specific intersected MO
-	for (Atom* atom: m_Atoms) {
+	for (Atom* atom: pass.Atoms) {
 		atomPos = atom->GetCurrentPos();
 		if (g_SceneMan.GetMOIDPixel(atomPos.GetFloorIntX(), atomPos.GetFloorIntY(), m_OwnerMOSR->GetTeam()) == currentMOID) {
 			// Add atom to list of intersecting ones

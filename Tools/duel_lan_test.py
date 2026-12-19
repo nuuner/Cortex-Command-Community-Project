@@ -39,7 +39,7 @@ from compare_lockstep_logs import compare
 from lockstep_test import MACOS_ARGS
 from telemetry_report import is_desync, rebuild_desyncs, report_desyncs
 
-SIM_VERSION = 30  # NetLobby::c_SimVersion
+SIM_VERSION = 31  # NetLobby::c_SimVersion
 MATCHES = 4  # Ended by the host, won, restarted by the host, and lost when the host freezes the joiner.
 
 HOST = """wait 5500
@@ -60,6 +60,15 @@ touch HOST
 waitfile JOINED
 waitlan ready 2
 click 680 76
+lanstate previous_scene
+button 3 1
+wait 120
+button 3 0
+wait 200
+lanstate restored_scene
+button 3 1
+wait 120
+button 3 0
 wait 700
 shot changed
 touch CHANGED
@@ -308,11 +317,13 @@ HOST_CHAT = ("key 53\nshot console_notice\nmodkey 40 256\nlanstate fullscreen\n"
              f"keydown 7\nkey 40\ntype {CHAT_TEXT}\nmodkey 40 256\nlanstate draft_windowed\nkey 40\nkeyup 7\n"
              "wait 1500\nkey 40\nkey 26\ntype zz\nkey 41\nwait 1000\nlanstate chat_escape\n")
 # The joiner opens the box and types part of a line to see the box, wipes it with Backspace, sends a line with letters of all three languages and takes a picture of it,
-# types a word and takes one letter back with Backspace, and looks again after more than the 10 s that lines stay up.
+# types a word and takes one letter back, then pages through the single-line history without losing the draft.
+# Once the lines have timed out, opening and dismissing an empty chat should bring the newest one back briefly.
 CYRILLIC = "Привіт, ґаво! Ўсё ok"
 JOINER_CHAT = ("modkey 53 512\nshot paused_notice\n"
                f"key 40\ntype pau\nshot chat_box\nkey 42\nkey 42\nkey 42\ntype {CYRILLIC}\nkey 40\nwait 800\nshot chat_cyrillic\n"
-               "key 40\ntype жу\ntype к\nkey 42\nlanstate chat_backspace\nkey 41\nwait 12000\nlanstate chat_after_12s\n")
+               "key 40\ntype жу\ntype к\nkey 42\nlanstate chat_backspace\nkey 75\nshot chat_older\nkey 78\nlanstate chat_latest\n"
+               "key 41\nwait 12000\nlanstate chat_after_12s\nkey 40\nkey 41\nlanstate chat_linger\n")
 
 
 # How each mode hosts and joins through the screens: the host's Multiplayer list, and the joiner's name box, Join Game, or code box and Join by code.
@@ -382,8 +393,24 @@ modkey 40 256
 lanstate lobby_windowed
 touch DRAFT""", 1)
         # Send the guest's unsent draft after the host switches scenes.
-        joiner = joiner.replace("shot changed", "shot changed\nclick 548 443\nwaitlan lobbychat 4\nshot draft", 1)
-        host = host.replace("touch CHANGED", "touch CHANGED\nwaitlan lobbychat 4\nshot draft", 1)
+        joiner = joiner.replace("shot changed", """shot changed
+click 548 443
+waitlan lobbychat 4
+shot draft
+waitfile DRAFTSEEN
+wait 400
+type Fifth
+key 40
+waitlan lobbychat 5
+wait 400
+type Sixth
+key 40
+waitlan lobbychat 6
+key 75
+shot lobby_older
+key 78
+shot lobby_latest""", 1)
+        host = host.replace("touch CHANGED", "touch CHANGED\nwaitlan lobbychat 4\nshot draft\ntouch DRAFTSEEN", 1)
         # The host chats in the running game, the joiner while the host has the game paused; the existing pause and resume follow.
         host = host.replace("shot game\nwaitlan paused 0", "shot game\n" + HOST_CHAT + "waitlan paused 0", 1)
         joiner = joiner.replace("shot paused\nkey 41", "shot paused\n" + JOINER_CHAT + "key 41", 1)
@@ -529,6 +556,7 @@ def verify(run, role, long_agreement=False, online=None, force_resync=None, chat
         if role == "join":
             check("lobby_fullscreen", chat=transcript, fullscreen="1", console="0", notice="1")
             check("lobby_windowed", chat=transcript, fullscreen="0")
+            check("lobby_older", chat=checks["lobby_latest"]["chat"], ready_mask="0")
             check("paused", console="0", notice="0", fullscreen="0")
             check("paused_notice", console="0", notice="1", overlay=checks["paused"]["overlay"])
             check("chat_after_12s", notice="0")
@@ -551,7 +579,11 @@ def verify(run, role, long_agreement=False, online=None, force_resync=None, chat
         # The host's name is Testhost; its line shows with the name, the box shows what is typed, and a line is gone after 10 s and after a new match.
         assert f"Testhost: {CHAT_EXPECTED}" in checks["paused"]["chat"], checks["paused"]
         assert checks["chat_box"]["chat"].endswith("Say: pau_"), checks["chat_box"]
-        assert "x" * 77 not in checks["chat_after_12s"]["chat"], checks["chat_after_12s"]
+        assert checks["chat_older"]["chat"].startswith(f"Testhost: {CHAT_EXPECTED} | "), checks["chat_older"]
+        check("chat_latest", chat=checks["chat_backspace"]["chat"])
+        check("chat_after_12s", chat="")
+        assert checks["chat_cyrillic"]["chat"].startswith("You: "), checks["chat_cyrillic"]
+        check("chat_linger", chat=checks["chat_cyrillic"]["chat"])
         assert "You: " not in checks["rematch"]["chat"], checks["rematch"]
         # Each letter is one font slot, so the word with one letter taken back has two characters between the prompt and the cursor.
         assert re.search(r"Say: [^_]{2}_$", checks["chat_backspace"]["chat"]), checks["chat_backspace"]
@@ -560,8 +592,12 @@ def verify(run, role, long_agreement=False, online=None, force_resync=None, chat
     if role == "host":
         check("hosting", hosting="1")
         check("changed", hosting="1", peer="1")
-        # With --change-setup the Scene button goes on from the picked scene, see check_change_setup.
-        assert change_setup or checks["hosting"]["scene"] != checks["changed"]["scene"]
+        # Left goes back one scene. Two right clicks revisit the original scene and advance one more.
+        check("previous_scene", ready_mask="0")
+        check("restored_scene", scene=checks["repicked" if change_setup else "hosting"]["scene"])
+        assert len({checks[label]["scene"] for label in ("previous_scene", "restored_scene", "changed")}) == 3
+        if not change_setup:
+            check("changed", scene="Missions.rte/Highlands Bunkers")
         check("game", active="1")
         check("play", active="1", overlay="")
         assert "End this match for everyone?" in checks["confirm"]["overlay"]
@@ -953,6 +989,10 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None, serv
             run = output / role
             run.mkdir()
             stage(root, run, script, fog)
+            if chat and role == "join":
+                # The guest's local preferences must not affect host agreement or the match.
+                with (run / "Userdata/Settings.ini").open("a") as settings:
+                    settings.write("\tChatHeight = 1\n\tChatVolume = 0\n")
             # "-" keeps the LAN games off the public lobby server. With --stats it is the server that they report to.
             env = dict(os.environ, CCCP_UI_SCRIPT=str(run / "steps"), CCCP_NET_NAME="Test" + role, CCCP_LOBBY_SERVER=stats_address or "-",
                        SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT="0xFFFF/0xFFFF",
