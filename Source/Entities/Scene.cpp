@@ -37,6 +37,8 @@
 
 #include "tracy/Tracy.hpp"
 
+#include <cstdlib>
+#include <iostream>
 #include <shared_mutex>
 
 using namespace RTE;
@@ -458,6 +460,11 @@ int Scene::Create(const Scene& reference) {
 	return 0;
 }
 
+namespace {
+	void ResetTeamCosts(Scene& scene, BITMAP* syncedMaterial);
+	void CheckInitialPathCosts(Scene& scene, int nodeSize);
+}
+
 int Scene::LoadData(bool placeObjects, bool initPathfinding, bool placeUnits) {
 	RTEAssert(m_pTerrain, "Terrain not instantiated before trying to load its data!");
 
@@ -749,10 +756,14 @@ int Scene::LoadData(bool placeObjects, bool initPathfinding, bool placeUnits) {
 		// Create the pathfinding stuff based on the current scene
 		int pathFinderGridNodeSize = g_SettingsMan.GetPathFinderGridNodeSize();
 
-		for (int i = 0; i < m_pPathFinders.size(); ++i) {
-			m_pPathFinders[i] = std::make_unique<PathFinder>(pathFinderGridNodeSize);
+		m_pPathFinders[0] = std::make_unique<PathFinder>(pathFinderGridNodeSize);
+		for (size_t i = 1; i < m_pPathFinders.size(); ++i) {
+			m_pPathFinders[i] = std::make_unique<PathFinder>(pathFinderGridNodeSize, m_pPathFinders[0].get());
 		}
-		ResetPathFinding();
+		if (std::getenv("CCCP_NET_TEST_PATH_COSTS")) {
+			CheckInitialPathCosts(*this, pathFinderGridNodeSize);
+		}
+		ResetTeamCosts(*this, nullptr);
 	}
 
 	return 0;
@@ -2399,8 +2410,35 @@ namespace {
 		}
 	}
 
-	void ResetCosts(Scene& scene, BITMAP* syncedMaterial) {
-		scene.GetPathFinder(Activity::NoTeam).RecalculateAllCosts();
+	void CheckInitialPathCosts(Scene& scene, int nodeSize) {
+		BITMAP* material = scene.GetTerrain()->GetMaterialBitmap();
+		PathFinder baseline(nodeSize);
+		for (int team = Activity::TeamOne; team < Activity::MaxTeamCount; ++team) {
+			RTEAssert(scene.GetPathFinder(static_cast<Activity::Teams>(team)).HasSameCosts(baseline), "Initial path costs differ from a full scan");
+		}
+
+		// Give both teams the same closed door, then erase it for its owner. The helper restores the terrain.
+		std::unique_ptr<PathFinder> closed;
+		RecalculateTeamCosts(material, 2, [&](bool erase, int team) {
+			if (erase) {
+				rectfill(material, 0, 0, 3 * nodeSize, 3 * nodeSize, MaterialColorKeys::g_MaterialDoor);
+				if (!closed) {
+					closed = std::make_unique<PathFinder>(nodeSize);
+				}
+				if (team == Activity::TeamOne) {
+					rectfill(material, 0, 0, 3 * nodeSize, 3 * nodeSize, MaterialColorKeys::g_MaterialAir);
+				}
+			}
+		}, [&](Activity::Teams team) {
+			PathFinder copied(nodeSize, closed.get());
+			copied.RecalculateAllCosts();
+			RTEAssert(copied.HasSameCosts(PathFinder(nodeSize)), "Team path costs differ from a full scan");
+			RTEAssert(copied.HasSameCosts(*closed) == (team != Activity::TeamOne), "Door override affected the wrong team");
+		});
+		std::cerr << "Lockstep: initial and team door path costs verified." << std::endl;
+	}
+
+	void ResetTeamCosts(Scene& scene, BITMAP* syncedMaterial) {
 		RecalculateTeamCosts(syncedMaterial, Activity::MaxTeamCount,
 		    [](bool erase, int team) { g_MovableMan.OverrideMaterialDoors(erase, team); },
 		    [&](Activity::Teams team) { scene.GetPathFinder(team).RecalculateAllCosts(); });
@@ -2444,14 +2482,16 @@ void Scene::RefreshSyncedTerrain() {
 	}
 	if (m_pPathFinders[0]) {
 		BlockUntilAllPathingRequestsComplete();
-		ResetCosts(*this, m_pTerrain->GetMaterialBitmap());
+		GetPathFinder(Activity::NoTeam).RecalculateAllCosts();
+		ResetTeamCosts(*this, m_pTerrain->GetMaterialBitmap());
 		// All team costs now reflect the synchronized material.
 		m_pTerrain->GetUpdatedMaterialAreas().clear();
 	}
 }
 
 void Scene::ResetPathFinding() {
-	ResetCosts(*this, nullptr);
+	GetPathFinder(Activity::NoTeam).RecalculateAllCosts();
+	ResetTeamCosts(*this, nullptr);
 }
 
 void Scene::BlockUntilAllPathingRequestsComplete() {

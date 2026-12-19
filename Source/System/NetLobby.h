@@ -24,7 +24,7 @@ namespace RTE {
 
 	public:
 		static constexpr auto c_OnlineNotice = "In listed and private online games, all players may see your IP address.\nRelays do not encrypt traffic.";
-		static constexpr int c_SimVersion = 29; //!< Increment for each multiplayer alpha so all players in a lobby use the same release.
+		static constexpr int c_SimVersion = 30; //!< Increment for each multiplayer alpha so all players in a lobby use the same release.
 
 		/// Who can join a hosted game: machines on the network, anyone through the lobby server's list, or only those who have its code.
 		enum class Reach { LAN, Online, OnlinePrivate };

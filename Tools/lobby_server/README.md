@@ -4,10 +4,10 @@ A small UDP server for Cortex Command's online multiplayer. It keeps the list of
 looks up games by invite code. It introduces up to three guests to one host for direct UDP
 connections and relays individual links when punch-through fails. It uses RustCrypto's `hmac` and `sha2` crates for source identifiers.
 
-## Multiplayer Alpha 31
+## Multiplayer Alpha 32
 
-Alpha 31 requires simulation version 29 and **CCO3** for listed and code-only games.
-Alpha 30 clients use simulation version 28. The service keeps their listings and invite codes separate from Alpha 31. LAN games check the same version locally and work offline.
+Alpha 32 requires simulation version 30 and **CCO3** for listed and code-only games.
+Alpha 31 clients use simulation version 29. The service keeps their listings and invite codes separate from Alpha 32. LAN games check the same version locally and work offline.
 
 A host advertises occupied slots and a capacity of two to four, set by the activity. Code-only games
 stay off the public list. An introduction reserves a slot until the host accepts or releases it, or it
@@ -37,7 +37,7 @@ all sessions from the original host socket and removes the listing in one operat
    its own loopback server and disables match reporting.
 2. The simulation version bump alone requires no CCO3 service restart. If a separate server change
    is needed, let existing games finish first. Restarting loses registrations, codes and relays.
-3. Verify listings, invite codes and a relayed match with Alpha 31 test clients before publishing the
+3. Verify listings, invite codes and a relayed match with Alpha 32 test clients before publishing the
    game. Keep the previous client release available until verification succeeds.
 4. Only after verification, manually push a `multiplayer-alpha-*` tag to publish the matching clients. Ask all players
    to upgrade and hosts to recreate their lobbies. CI tests alone do not release or deploy anything.

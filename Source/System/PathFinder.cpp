@@ -49,9 +49,9 @@ RTE::PathNode::PathNode(const Vector& pos) :
 	}
 }
 
-PathFinder::PathFinder(int nodeDimension) {
+PathFinder::PathFinder(int nodeDimension, const PathFinder* initialCosts) {
 	Clear();
-	Create(nodeDimension);
+	Create(nodeDimension, initialCosts);
 }
 
 PathFinder::~PathFinder() {
@@ -64,7 +64,7 @@ void PathFinder::Clear() {
 	m_Offset = Vector();
 }
 
-int PathFinder::Create(int nodeDimension) {
+int PathFinder::Create(int nodeDimension, const PathFinder* initialCosts) {
 	RTEAssert(g_SceneMan.GetScene(), "Scene doesn't exist or isn't loaded when creating PathFinder!");
 
 	m_NodeDimension = nodeDimension;
@@ -124,7 +124,15 @@ int PathFinder::Create(int nodeDimension) {
 		}
 	}
 
-	RecalculateAllCosts();
+	if (initialCosts) {
+		RTEAssert(m_NodeDimension == initialCosts->m_NodeDimension && m_GridWidth == initialCosts->m_GridWidth && m_GridHeight == initialCosts->m_GridHeight, "Pathfinding grids must match");
+		// Only the materials are shared. Neighbor pointers must stay within each team's grid.
+		for (size_t i = 0; i < m_NodeGrid.size(); ++i) {
+			m_NodeGrid[i].AdjacentNodeBlockingMaterials = initialCosts->m_NodeGrid[i].AdjacentNodeBlockingMaterials;
+		}
+	} else {
+		RecalculateAllCosts();
+	}
 
 	return 0;
 }
@@ -257,6 +265,13 @@ std::shared_ptr<volatile PathRequest> PathFinder::CalculatePathAsync(Vector star
 	    pathRequest);
 
 	return pathRequest;
+}
+
+bool PathFinder::HasSameCosts(const PathFinder& other) const {
+	return m_GridWidth == other.m_GridWidth && m_GridHeight == other.m_GridHeight &&
+	       std::equal(m_NodeGrid.begin(), m_NodeGrid.end(), other.m_NodeGrid.begin(), [](const PathNode& a, const PathNode& b) {
+		       return a.AdjacentNodeBlockingMaterials == b.AdjacentNodeBlockingMaterials;
+	       });
 }
 
 void PathFinder::RecalculateAllCosts() {

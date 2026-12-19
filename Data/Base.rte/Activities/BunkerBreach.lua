@@ -226,10 +226,10 @@ end
 
 function BunkerBreach:SetupDefenderInternalReinforcementAreas()
 	if self.AI.isDefenderTeam then
+		self.AI.internalReinforcementPositions = {};
 		local internalReinforcementsArea = SceneMan.Scene:GetArea("Internal Reinforcements");
 		if internalReinforcementsArea ~= nil then
 			self.AI.internalReinforcementsDoorParticle = CreateMOSRotating("Background Door", "Base.rte");
-			self.AI.internalReinforcementPositions = {};
 			for internalReinforcementsBox in internalReinforcementsArea.Boxes do
 				local backgroundDoor = CreateTerrainObject("Module Back Middle E", "Base.rte");
 				backgroundDoor.Pos = SceneMan:SnapPosition(internalReinforcementsBox.Corner, true);
@@ -500,34 +500,60 @@ function BunkerBreach:CalculateAISpawnDelay(useShorterDelay)
 	self.AI.spawnTimer:SetSimTimeLimitMS(math.min(150000, math.floor((40000 - (self.AI.difficultyRatio * 20000) + (self.AI.friendlyUnitsToEnemyUnitsValueRatio * (self.AI.isDefenderTeam and 7500 or 10000)) + (self.AI.isAttackerTeam and 10000 or 0)) * rte.SpawnIntervalScale * spawnDelayMultiplier)));
 end
 
+-- Actors can disappear or have their memory reused between simulation updates.
+local function bunkerActorIDs(units)
+	local ids = {};
+	for i, unit in ipairs(units) do
+		ids[i] = unit.UniqueID;
+	end
+	return ids;
+end
+
+local function liveBunkerActor(id)
+	local actor = MovableMan:FindObjectByUniqueID(id);
+	if actor and MovableMan:IsActor(actor) then
+		return ToActor(actor);
+	end
+end
+
 function BunkerBreach:SendDefenderGuardsAtEnemiesInsideBunker()
-	local maxGuardsToSend = math.ceil(math.random(1, self.AI.difficultyRatio * 5));
-
-	local sentGuardCount = 0;
-	for _, enemyUnitInsideBunker in pairs(self.AI.enemyUnitsInsideBunker) do
-		if MovableMan:IsActor(enemyUnitInsideBunker) and sentGuardCount < maxGuardsToSend then
-			local closestFriendlyUnitData = {};
-			for _, friendlyUnitInsideBunker in pairs(self.AI.friendlyUnitsInsideBunker) do
-				if not friendlyUnitInsideBunker:IsInGroup("Brains") then
-					local pathLengthFromFriendlyUnitToEnemy = SceneMan.Scene:CalculatePath(friendlyUnitInsideBunker.Pos, enemyUnitInsideBunker.Pos, GetPathFindingFlyingJumpHeight(), GetPathFindingDefaultDigStrength(), self.CPUTeam);
-					if closestFriendlyUnitData.pathLengthToEnemy == nil or pathLengthFromFriendlyUnitToEnemy < closestFriendlyUnitData.pathLengthToEnemy then
-						closestFriendlyUnitData.pathLengthToEnemy = pathLengthFromFriendlyUnitToEnemy;
-						closestFriendlyUnitData.actor = friendlyUnitInsideBunker;
-
-						if closestFriendlyUnitData.pathLengthToEnemy < 5 then
-							break;
-						end
-					end
+	local remaining = math.ceil(math.random(1, self.AI.difficultyRatio * 5));
+	local guards = bunkerActorIDs(self.AI.friendlyUnitsInsideBunker);
+	local searches = 0;
+	for _, enemyID in ipairs(bunkerActorIDs(self.AI.enemyUnitsInsideBunker)) do
+		if remaining <= 0 then break; end
+		local enemy = liveBunkerActor(enemyID);
+		local bestID, bestLength;
+		for _, guardID in ipairs(guards) do
+			-- A fixed search count keeps both machines on the same simulation update.
+			if searches == 8 then
+				coroutine.yield();
+				searches = 0;
+				enemy = liveBunkerActor(enemyID);
+				if bestID and not liveBunkerActor(bestID) then
+					bestID, bestLength = nil, nil;
 				end
 			end
-
-			if closestFriendlyUnitData.actor and closestFriendlyUnitData.actor.AIMode ~= Actor.AIMODE_GOLDDIG and (closestFriendlyUnitData.actor.AIMode ~= Actor.AIMODE_SENTRY or math.random() < 0.1) then
-				closestFriendlyUnitData.actor:AddAIMOWaypoint(enemyUnitInsideBunker);
-				closestFriendlyUnitData.actor.AIMode = Actor.AIMODE_GOTO;
-				sentGuardCount = sentGuardCount + 1;
+			if not enemy or enemy.Team == self.CPUTeam then break; end
+			local guard = liveBunkerActor(guardID);
+			if guard and guard.Team == self.CPUTeam and not guard:IsInGroup("Brains") then
+				local length = SceneMan.Scene:CalculatePath(guard.Pos, enemy.Pos, GetPathFindingFlyingJumpHeight(), GetPathFindingDefaultDigStrength(), self.CPUTeam);
+				searches = searches + 1;
+				if not bestLength or length < bestLength then
+					bestID, bestLength = guardID, length;
+					if length < 5 then break; end
+				end
 			end
 		end
+
+		local closest = bestID and liveBunkerActor(bestID);
+		if enemy and enemy.Team ~= self.CPUTeam and closest and closest.Team == self.CPUTeam and closest.AIMode ~= Actor.AIMODE_GOLDDIG and (closest.AIMode ~= Actor.AIMODE_SENTRY or math.random() < 0.1) then
+			closest:AddAIMOWaypoint(enemy);
+			closest.AIMode = Actor.AIMODE_GOTO;
+			remaining = remaining - 1;
+		end
 	end
+	self.AI.guardSearch = nil;
 end
 
 function BunkerBreach:UpdateAISpawns()
@@ -547,7 +573,8 @@ function BunkerBreach:UpdateAISpawns()
 		end
 	else
 		if self.AI.difficultyRatio > 0 and (self.AI.enemyHumanIsRamboing or self.AI.enemyUnitsInsideToOutsideValueRatio > RangeRand(0.25, 1.5)) and math.random() < 0.75 then
-			self:SendDefenderGuardsAtEnemiesInsideBunker();
+			self.AI.guardSearch = coroutine.wrap(self.SendDefenderGuardsAtEnemiesInsideBunker);
+			self.AI.guardSearch(self);
 
 			local numberOfInternalReinforcementsToSpawn = 0;
 			if self.AI.internalReinforcementBudget > 0 then
@@ -610,7 +637,9 @@ function BunkerBreach:UpdateActivity()
 			self:UpdateInternalReinforcementSpawning();
 		end
 
-		if self.AI.spawnTimer:IsPastSimTimeLimit() then
+		if self.AI.guardSearch then
+			self.AI.guardSearch();
+		elseif self.AI.spawnTimer:IsPastSimTimeLimit() then
 			self.AI.spawnTimer:Reset();
 
 			self:UpdateAIDecisionData();
@@ -625,15 +654,7 @@ function BunkerBreach:UpdateActivity()
 end
 
 function BunkerBreach:CalculateInternalReinforcementPositionsToEnemyTargets(numberOfReinforcementsToCreate)
-	local enemiesToTarget = {};
-	for i = 1, numberOfReinforcementsToCreate do
-		if enemiesToTarget[i] == nil then
-			enemiesToTarget[i] = self.AI.enemyUnitsInsideBunker[math.random(1, #self.AI.enemyUnitsInsideBunker)];
-		end
-	end
-
-	local internalReinforcementPositionsToEnemyTargets = {};
-	for _, enemyToTarget in ipairs(enemiesToTarget) do
+	local function closestDoor(enemyToTarget)
 		local internalReinforcementPositionForEnemy;
 		local pathLengthFromClosestInternalReinforcementPositionToEnemy = SceneMan.SceneWidth * SceneMan.SceneHeight;
 		for _, internalReinforcementPosition in pairs(self.AI.internalReinforcementPositions) do
@@ -643,6 +664,18 @@ function BunkerBreach:CalculateInternalReinforcementPositionsToEnemyTargets(numb
 				pathLengthFromClosestInternalReinforcementPositionToEnemy = pathLengthFromInternalReinforcementPositionToEnemy;
 			end
 		end
+		return internalReinforcementPositionForEnemy;
+	end
+
+	-- Targets are drawn with replacement. Terrain and actors can change between waves.
+	local doorsByTarget = {};
+	local internalReinforcementPositionsToEnemyTargets = {};
+	for i = 1, numberOfReinforcementsToCreate do
+		local enemyToTarget = self.AI.enemyUnitsInsideBunker[math.random(1, #self.AI.enemyUnitsInsideBunker)];
+		if doorsByTarget[enemyToTarget] == nil then
+			doorsByTarget[enemyToTarget] = closestDoor(enemyToTarget) or false;
+		end
+		local internalReinforcementPositionForEnemy = doorsByTarget[enemyToTarget];
 		if internalReinforcementPositionForEnemy then
 			if not internalReinforcementPositionsToEnemyTargets[internalReinforcementPositionForEnemy] then
 				internalReinforcementPositionsToEnemyTargets[internalReinforcementPositionForEnemy] = {};

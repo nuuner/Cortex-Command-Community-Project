@@ -2941,7 +2941,7 @@ bool SecurityCheck::CheckLobbyServerMessages() {
 	using Kind = Reply::Kind;
 	const std::string token = "0123456789abcdef";
 	const std::string key = "fedcba9876543210";
-	expect("online admission: simulation 29", NetLobby::c_SimVersion == 29);
+	expect("online admission: simulation 30", NetLobby::c_SimVersion == 30);
 	expect("online admission: rejects old service", Parse("CCO2 mismatch\nK7M2QX").What == Kind::None);
 	const std::string pair = "CCO3 pair\nf123456789abcdef\n42\n00000000000000ab\n3\n" + token + "\n" + key + "\n8.8.4.4:5000\n192.168.1.5:5000";
 	const Reply offer = Parse(pair);

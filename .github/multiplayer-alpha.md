@@ -1,6 +1,11 @@
-**Everyone in the lobby needs Alpha 31.** It uses multiplayer version 29. Update together and have the host create a new lobby.
+**Everyone in the lobby needs Alpha 32.** It uses multiplayer version 30. Update together and have the host create a new lobby.
 
-## What's new in Alpha 31
+## What's new in Alpha 32
+
+- **Bunker Breach.** Defender AI spreads guard searches over several updates, reuses door searches for repeated targets and can call drops on maps without reinforcement doors.
+- **Map loading.** Teams reuse the initial terrain scan before calculating their own door costs.
+
+## Alpha 31
 
 - **Multiple network connections.** If the same LAN lobby appears over Wi-Fi, Ethernet or a VPN, it gets one listing. Joining checks up to four addresses and requests a seat through the first one that answers.
 - **LAN joins.** Guests get three seconds for a reply after the first join attempt, even if the menu stalled or checking addresses took time. The host checks the lobby ID before assigning a seat so an old listing can't send you into a different game.

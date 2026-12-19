@@ -545,6 +545,8 @@ def main():
                 env["CCCP_NET_TEST_TERRAIN_BURST"] = "1"
             if slot == terrain_slot:
                 env["CCCP_NET_TEST_TERRAIN"] = options.terrain_case.rsplit(":", 1)[0]
+            if name == "host" and options.activity[1] == "Bunker Breach":
+                env["CCCP_NET_TEST_PATH_COSTS"] = "1"
             process = subprocess.Popen(args, stderr=reports[-1], env={**env, **net_log})
             processes.append(process)
             cleanup.callback(stop_process, process)
@@ -585,6 +587,8 @@ def main():
         for name, process, stderr in zip(names, processes, reports):
             stderr.seek(0)
             report = stderr.read()
+            if name == "host" and options.activity[1] == "Bunker Breach" and process.returncode == 0:
+                assert "initial and team door path costs verified" in report, report
             detail = ("Lockstep timing", "Lockstep wait", "Lockstep delay")
             report = "\n".join(line for line in report.splitlines() if ("Lockstep" in line or "break" in line or "seconds" in line) and not any(kind in line for kind in detail))
             print(f"{name}: exit code {process.returncode}\n{report}")

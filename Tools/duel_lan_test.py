@@ -39,7 +39,7 @@ from compare_lockstep_logs import compare
 from lockstep_test import MACOS_ARGS
 from telemetry_report import is_desync, rebuild_desyncs, report_desyncs
 
-SIM_VERSION = 29  # NetLobby::c_SimVersion
+SIM_VERSION = 30  # NetLobby::c_SimVersion
 MATCHES = 4  # Ended by the host, won, restarted by the host, and lost when the host freezes the joiner.
 
 HOST = """wait 5500

@@ -73,13 +73,13 @@ namespace RTE {
 #pragma region Creation
 		/// Constructor method used to instantiate a PathFinder object.
 		/// @param nodeDimension The width and height in scene pixels that of each PathNode should represent.
-		/// @param allocate The block size that the PathNode cache is allocated from. Should be about a fourth of the total number of PathNodes.
-		PathFinder(int nodeDimension);
+		/// @param initialCosts A grid for the same scene before team door overrides, or nullptr to scan the terrain.
+		PathFinder(int nodeDimension, const PathFinder* initialCosts = nullptr);
 
 		/// Makes the PathFinder object ready for use.
 		/// @param nodeDimension The width and height in scene pixels that of each PathNode should represent.
 		/// @return An error return value signaling success or any particular failure. Anything below 0 is an error signal.
-		int Create(int nodeDimension);
+		int Create(int nodeDimension, const PathFinder* initialCosts = nullptr);
 #pragma endregion
 
 #pragma region Destruction
@@ -122,6 +122,9 @@ namespace RTE {
 
 		/// Recalculates all the costs between all the PathNodes by tracing lines in the material layer and summing all the material strengths for each encountered pixel. Also resets the pather itself.
 		void RecalculateAllCosts();
+
+		/// Compares the material on every edge for the launch pathfinding check.
+		bool HasSameCosts(const PathFinder& other) const;
 
 		/// Recalculates the costs between all the PathNodes touching a deque of specific rectangular areas (which will be wrapped). Also resets the pather itself, if necessary.
 		/// @param boxList The deque of Boxes representing the updated areas.
