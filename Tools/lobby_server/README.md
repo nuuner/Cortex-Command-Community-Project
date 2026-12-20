@@ -48,6 +48,7 @@ python3 Tools/test_telemetry_report.py
 python3 Tools/test_multiplayer_matrix.py
 python3 Tools/test_atom_travel.py --exe build/CortexCommand
 python3 Tools/multiplayer_matrix.py --exe build/CortexCommand --report /tmp/cccp-multiplayer-timing.json
+python3 Tools/duel_lan_test.py --exe build/CortexCommand --chat
 python3 Tools/duel_lan_test.py --exe build/CortexCommand --group --chat
 for route in list code relay mixed; do
     python3 Tools/duel_lan_test.py --exe build/CortexCommand --group --online "$route" || exit 1

@@ -1021,10 +1021,10 @@ def test(exe, output, long_agreement=False, online=None, force_resync=None, serv
             run = output / role
             run.mkdir()
             stage(root, run, script, fog)
-            if chat and role == "join":
-                # The guest's local preferences must not affect host agreement or the match.
+            if chat:
+                # The host must change volume to reach 100%. The guest keeps independent settings.
                 with (run / "Userdata/Settings.ini").open("a") as settings:
-                    settings.write("\tChatHeight = 1\n\tChatVolume = 0\n")
+                    settings.write("\tChatVolume = 30\n" if role == "host" else "\tChatHeight = 1\n\tChatVolume = 0\n")
             # "-" keeps the LAN games off the public lobby server. With --stats it is the server that they report to.
             env = dict(os.environ, CCCP_UI_SCRIPT=str(run / "steps"), CCCP_NET_NAME="Test" + role, CCCP_LOBBY_SERVER=stats_address or "-",
                        SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT="0xFFFF/0xFFFF",

@@ -414,8 +414,12 @@ bool SecurityCheck::CheckInputLines() {
 	// A full-width word and the next message must both fit in the measured chat rows.
 	auto* font = g_FrameMan.GetSmallFont(true);
 	const int row = font->GetFontHeight();
+	const std::string full(68, 'W');
 	const int width = font->CalculateWidth('W') * 68;
-	if (row <= 0 || font->CalculateHeight(std::string(68, 'W') + "\nNext", width) != 2 * row ||
+	if (row <= 0 || font->CalculateWidth("A\n" + full + "\nB") != width ||
+	    font->CalculateHeight(full + "\nNext", width) != 2 * row ||
+	    font->CalculateHeight(full + "  \nNext", width) != 2 * row ||
+	    font->CalculateHeight(full + "  \n\nNext", width) != 3 * row ||
 	    font->CalculateHeight(std::string(69, 'W') + "\nNext", width) != 3 * row ||
 	    font->CalculateHeight("P1 Sam: " + std::string(80, 'W') + "\nP2 Kim: hi", width) != 4 * row ||
 	    font->CalculateHeight("WW", 1) != 2 * row) {

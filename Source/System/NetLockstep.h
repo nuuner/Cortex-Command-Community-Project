@@ -200,6 +200,9 @@ namespace RTE {
 		/// Replaces each chat letter with the one font slot it is drawn from.
 		static std::string ChatToFontSlots(std::string_view text);
 
+		/// How many rows fit between the session overlay and status bar, including the draft.
+		static void SetChatRowLimit(int rows);
+
 		/// Gets the chat lines to draw, top to bottom.
 		static std::vector<std::string> GetChatLines();
 

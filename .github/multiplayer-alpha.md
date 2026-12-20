@@ -3,7 +3,7 @@
 ## What's new since Alpha 32
 
 - **Chat history.** Scroll through the last 64 messages in the lobby or during a match. Recent messages stay visible for four seconds after you send or close chat.
-- **Chat settings.** Open **Settings → Online** from the main or pause menu to show 1–15 lines of in-game chat and adjust the volume of incoming message alerts. Set it to **0%** to mute alerts.
+- **Chat settings.** Before joining or hosting, open **Settings → Online** from the main menu to show 1–15 lines of in-game chat and adjust the volume of incoming message alerts. Set it to **0%** to mute alerts.
 - **Scene selection.** Hosts can left-click **Scene** for the previous map or right-click for the next one without leaving the lobby.
 - **Collision fix.** Changing attachments during terrain contact could crash the game, including when a modded actor picked its outfit on spawn.
 

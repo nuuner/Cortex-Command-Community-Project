@@ -161,7 +161,7 @@ Multiplayer supports LAN games and online games through a lobby server. LAN play
 
 * Press **Enter** to open or send match chat and **Esc** to discard a draft. Scroll with the mouse wheel or **PgUp/PgDn** while chat is open or while hovering over lobby chat. In a match, **End** jumps to the latest messages.
 
-* Open **Settings → Online** from the main or pause menu to choose how many lines of chat appear in a match and adjust the volume of incoming message alerts. Set it to **0%** to mute alerts.
+* Before joining or hosting, open **Settings → Online** from the main menu to choose how many lines of chat appear in a match and adjust the volume of incoming message alerts. Set it to **0%** to mute alerts. These controls are also available when you pause a single-player game.
 
 * **Left Alt + Enter** toggles fullscreen on your computer, including while typing or paused. The console is disabled in multiplayer lobbies and matches because multiplayer does not support console commands yet.
 

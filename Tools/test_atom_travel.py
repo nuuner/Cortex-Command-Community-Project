@@ -80,6 +80,8 @@ end
         return
     end
     if self:NumberValueExists("Adding") then
+        -- The body is still above ground while its first collision is being processed.
+        if self:MoveOutOfTerrain(8) then print("Self probe clear") end
         for i = 3, 10 do
             local part = CreateAttachable("Null Attachable", "Base.rte")
             part.CollidesWithTerrainWhileAttached = true
@@ -115,7 +117,8 @@ end
                         "Grasslands", "-sim-updates", "5"], cwd=run, check=True, timeout=60,
                        env=dict(os.environ, CCCP_LOBBY_SERVER="-", CCCP_SETTINGSPATH=str(settings)))
         log = (run / "LogConsole.txt").read_text(errors="replace")
-        for marker in ("Trailing part retained", "Added parts retained", "Inner probe buried", "Outer probe clear"):
+        assert "Atom returning step with positive hit but without ID stored!" not in log, log[-1000:]
+        for marker in ("Trailing part retained", "Added parts retained", "Inner probe buried", "Outer probe clear", "Self probe clear"):
             assert marker in log, (marker, log[-1000:])
         print("Terrain attachment and nested collision checks passed.")
 

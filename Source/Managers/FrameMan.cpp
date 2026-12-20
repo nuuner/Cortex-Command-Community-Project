@@ -914,40 +914,48 @@ void FrameMan::Draw() {
 
 		DrawScreenText(playerScreen, playerGUIBitmap);
 		if (NetLockstep::IsActive()) {
-			GetSmallFont()->DrawAligned(&playerGUIBitmap, 4, drawScreenGUI->h - 12, NetLockstep::GetStatusText(), GUIFont::Left);
+			const auto overlay = NetLockstep::GetOverlay();
+			auto* font = GetLargeFont();
+			const int row = font->GetFontHeight() + 10;
+			const int titleHeight = font->CalculateHeight(overlay.title);
+			const int buttonHeight = row * static_cast<int>(overlay.buttons.size());
+			const int height = titleHeight + buttonHeight + 12;
+			const int panelTop = std::min(drawScreenGUI->h / 3, (drawScreenGUI->h - height) / 2);
+
+			auto* chatFont = GetSmallFont();
+			const int statusY = drawScreenGUI->h - 12;
+			chatFont->DrawAligned(&playerGUIBitmap, 4, statusY, NetLockstep::GetStatusText(), GUIFont::Left);
+			const int chatTop = overlay.title.empty() ? 0 : panelTop + height + 1;
+			const int lineHeight = std::max(1, chatFont->GetFontHeight());
+			NetLockstep::SetChatRowLimit((statusY - 1 - chatTop) / lineHeight);
 			std::vector<std::string> chatLines = NetLockstep::GetChatLines();
 			// A see-through box behind the lines keeps them readable over the scene. It goes on the GPU, under the GUI layer that the text is in.
 			if (!chatLines.empty()) {
 				int width = 0;
 				for (const std::string& line: chatLines) {
-					width = std::max(width, GetSmallFont()->CalculateWidth(line));
+					width = std::max(width, chatFont->CalculateWidth(line));
 				}
-				int height = static_cast<int>(chatLines.size()) * GetSmallFont()->GetFontHeight();
+				const int chatHeight = static_cast<int>(chatLines.size()) * lineHeight;
 				rlZDepth(c_GuiDepth);
-				DrawRectangle(1, drawScreenGUI->h - 13 - height, width + 6, height + 2, {static_cast<unsigned char>(g_BlackColor), 0, 0, 140});
+				DrawRectangle(1, statusY - 1 - chatHeight, width + 6, chatHeight + 2, {static_cast<unsigned char>(g_BlackColor), 0, 0, 140});
 				rlZDepth(c_DefaultDrawDepth);
 			}
 			for (size_t i = 0; i < chatLines.size(); ++i) {
-				int lineY = drawScreenGUI->h - 12 - static_cast<int>(chatLines.size() - i) * GetSmallFont()->GetFontHeight();
-				GetSmallFont()->DrawAligned(&playerGUIBitmap, 4, lineY, chatLines[i], GUIFont::Left);
+				const int lineY = statusY - static_cast<int>(chatLines.size() - i) * lineHeight;
+				chatFont->DrawAligned(&playerGUIBitmap, 4, lineY, chatLines[i], GUIFont::Left);
 			}
-			if (auto overlay = NetLockstep::GetOverlay(); !overlay.title.empty()) {
+			if (!overlay.title.empty()) {
 				// Pause actions can overlap the editor's item list. Clear that
 				// part of the HUD before shading the scene behind the prompt.
 				const int center = drawScreenGUI->w / 2;
-				auto* font = GetLargeFont();
-				const int row = font->GetFontHeight() + 10;
-				const int titleHeight = font->CalculateHeight(overlay.title);
-				const int buttonHeight = row * static_cast<int>(overlay.buttons.size());
-				const int height = titleHeight + buttonHeight + 12;
-				const int top = std::min(drawScreenGUI->h / 3, (drawScreenGUI->h - height) / 2) + 6;
+				const int top = panelTop + 6;
 				int width = font->CalculateWidth(overlay.title) + 24;
 				for (const auto& [key, label]: overlay.buttons) {
 					width = std::max(width, font->CalculateWidth(label) + 44);
 				}
-				playerGUIBitmap.DrawRectangle(center - width / 2, top - 6, width, height, ColorKeys::g_MaskColor, true);
+				playerGUIBitmap.DrawRectangle(center - width / 2, panelTop, width, height, ColorKeys::g_MaskColor, true);
 				rlZDepth(c_GuiDepth);
-				DrawRectangle(center - width / 2, top - 6, width, height, {static_cast<unsigned char>(g_BlackColor), 0, 0, 195});
+				DrawRectangle(center - width / 2, panelTop, width, height, {static_cast<unsigned char>(g_BlackColor), 0, 0, 195});
 				rlZDepth(c_DefaultDrawDepth);
 				font->DrawAligned(&playerGUIBitmap, center, top, overlay.title, GUIFont::Centre);
 				const SDL_Rect buttons{center - width / 2 + 8, top + titleHeight, width - 16, buttonHeight};

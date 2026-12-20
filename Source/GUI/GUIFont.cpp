@@ -184,6 +184,10 @@ std::string_view GUIFont::TakeLine(std::string_view& text, int maxWidth, int& wi
 			while (text.starts_with(' ')) {
 				text.remove_prefix(1);
 			}
+			// A wrap at trailing spaces already accounts for this line break.
+			if (text.starts_with('\n')) {
+				text.remove_prefix(1);
+			}
 			return line;
 		}
 		width = next;
@@ -228,39 +232,14 @@ void GUIFont::SetColor(unsigned long Color) {
 }
 
 int GUIFont::CalculateWidth(const std::string& Text) {
-	unsigned char c;
-	int Width = 0;
-	int WidestLine = 0;
-
-	// Go through every character
-	for (int i = 0; i < Text.length(); i++) {
-		c = Text.at(i);
-		// Reset line counting if newline encountered
-		if (c == '\n') {
-			if (Width > WidestLine) {
-				WidestLine = Width;
-			}
-			Width = 0;
-			continue;
-		}
-		if (c < 0) {
-			c += m_CharIndexCap;
-		}
-
-		if (c < 32 || c >= m_CharIndexCap) {
-			continue;
-		}
-
-		Width += m_Characters[c].m_Width;
-
-		// Add kerning
-		Width += m_Kerning;
+	std::string_view remaining = Text;
+	int widest = 0;
+	while (!remaining.empty()) {
+		int width;
+		TakeLine(remaining, 0, width);
+		widest = std::max(widest, width);
 	}
-	if (Width > WidestLine) {
-		WidestLine = Width;
-	}
-
-	return WidestLine;
+	return widest;
 }
 
 int GUIFont::CalculateWidth(const char Character) {

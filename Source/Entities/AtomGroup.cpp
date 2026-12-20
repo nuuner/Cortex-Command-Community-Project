@@ -1391,44 +1391,29 @@ float AtomGroup::RatioInTerrain() const {
 // TODO: Look into breaking this into smaller methods.
 bool AtomGroup::ResolveTerrainIntersection(Vector& position, unsigned char strongerThan) const {
 	CollisionPass pass(*this);
-	// SetupPos can run a script that calls MoveOutOfTerrain on another object.
-	std::vector<Atom*> intersectingAtoms;
+	std::vector<Vector> intersections;
+	Vector exitDirection;
+	const float strengthThreshold = (strongerThan != g_MaterialAir) ? g_SceneMan.GetMaterialFromID(strongerThan)->GetIntegrity() : 0.0F;
 
-	MOID hitMaterial = g_MaterialAir;
-
-	float strengthThreshold = (strongerThan != g_MaterialAir) ? g_SceneMan.GetMaterialFromID(strongerThan)->GetIntegrity() : 0.0F;
-
-	Vector atomOffset = Vector();
-	Vector atomPos = Vector();
-
-	// First go through all Atoms to find the first intersection and get the intersected MO
 	for (Atom* atom: pass.Atoms) {
-		atomOffset = m_OwnerMOSR->RotateOffset(atom->GetOffset());
-		atom->SetupPos(position + atomOffset);
-		atomPos = atom->GetCurrentPos();
-		hitMaterial = g_SceneMan.GetTerrain()->GetMaterialPixel(atomPos.GetFloorIntX(), atomPos.GetFloorIntY());
+		const Vector atomPos = (position + m_OwnerMOSR->RotateOffset(atom->GetOffset())).GetFloored();
+		// A callback probing its own group must not overwrite the hit that triggered it.
+		if (!pass.Outer) {
+			atom->SetupPos(atomPos);
+		}
+		const MOID hitMaterial = g_SceneMan.GetTerrain()->GetMaterialPixel(atomPos.GetFloorIntX(), atomPos.GetFloorIntY());
 		if (hitMaterial != g_MaterialAir && strengthThreshold > 0.0F && g_SceneMan.GetMaterialFromID(hitMaterial)->GetIntegrity() > strengthThreshold) {
-			intersectingAtoms.push_back(atom);
+			intersections.push_back(atomPos);
+			exitDirection += m_OwnerMOSR->RotateOffset(atom->GetNormal());
 		}
 	}
 
-	if (intersectingAtoms.empty()) {
+	if (intersections.empty()) {
 		return true;
 	}
 
-	if (intersectingAtoms.size() >= pass.Atoms.size()) {
-		return false;
-	}
-
-	Vector exitDirection = Vector();
-
-	// Go through all intersecting Atoms and find their average inverse normal
-	for (const Atom* intersectingAtom: intersectingAtoms) {
-		exitDirection += m_OwnerMOSR->RotateOffset(intersectingAtom->GetNormal());
-	}
-
 	// TODO: Maybe use previous position to create an exit direction instead of quitting.
-	if (exitDirection.IsZero()) {
+	if (intersections.size() == pass.Atoms.size() || exitDirection.IsZero()) {
 		return false;
 	}
 
@@ -1442,17 +1427,8 @@ bool AtomGroup::ResolveTerrainIntersection(Vector& position, unsigned char stron
 	Vector atomExitVector = Vector();
 	Vector totalExitVector = Vector();
 
-	for (const Atom* intersectingAtom: intersectingAtoms) {
-		bool rayHit = false;
-		atomPos = intersectingAtom->GetCurrentPos();
-
-		if (strengthThreshold <= 0.0F) {
-			rayHit = g_SceneMan.CastMaterialRay(atomPos, exitDirection, g_MaterialAir, clearPos, 0, false);
-		} else {
-			rayHit = g_SceneMan.CastWeaknessRay(atomPos, exitDirection, strengthThreshold, clearPos, 0, false);
-		}
-
-		if (rayHit) {
+	for (const Vector& atomPos: intersections) {
+		if (g_SceneMan.CastWeaknessRay(atomPos, exitDirection, strengthThreshold, clearPos, 0, false)) {
 			atomExitVector = clearPos - atomPos;
 			float sqrAtomExitDist = atomExitVector.GetSqrMagnitude();
 			if (sqrAtomExitDist > sqrLongestDistance) {

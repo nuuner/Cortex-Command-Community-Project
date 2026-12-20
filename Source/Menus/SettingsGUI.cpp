@@ -11,13 +11,15 @@
 #include "GUISlider.h"
 #include "GUITab.h"
 
+#include <cstdlib>
+
 using namespace RTE;
 
 SettingsGUI::SettingsGUI(AllegroScreen* guiScreen, GUIInputWrapper* guiInput, bool createForPauseMenu) {
 	m_GUIControlManager = std::make_unique<GUIControlManager>();
 	RTEAssert(m_GUIControlManager->Create(guiScreen, guiInput, "Base.rte/GUIs/Skins/Menus", "MainMenuSubMenuSkin.ini"), "Failed to create GUI Control Manager and load it from Base.rte/GUIs/Skins/Menus/MainMenuSubMenuSkin.ini");
 	m_GUIControlManager->Load(createForPauseMenu ? "Base.rte/GUIs/SettingsPauseGUI.ini" : "Base.rte/GUIs/SettingsGUI.ini");
-	m_GUIControlManager->Load("Base.rte/GUIs/SettingsOnlineGUI.ini", true);
+	const bool onlineLayoutLoaded = m_GUIControlManager->Load("Base.rte/GUIs/SettingsOnlineGUI.ini", true);
 
 	int rootBoxMaxWidth = g_WindowMan.FullyCoversAllDisplays() ? g_WindowMan.GetPrimaryWindowDisplayWidth() / g_WindowMan.GetResMultiplier() : g_WindowMan.GetResX();
 
@@ -47,13 +49,18 @@ SettingsGUI::SettingsGUI(AllegroScreen* guiScreen, GUIInputWrapper* guiInput, bo
 	m_MiscSettingsMenu = std::make_unique<SettingsMiscGUI>(m_GUIControlManager.get());
 
 	m_OnlineSettingsBox = dynamic_cast<GUICollectionBox*>(m_GUIControlManager->GetControl("CollectionBoxOnlineSettings"));
-	// This page loads last, but the tabs overlap its left edge.
-	m_OnlineSettingsBox->ChangeZPosition(GUIPanel::BottomMost);
 	m_ChatHeightLabel = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelChatHeight"));
 	m_ChatHeightSlider = dynamic_cast<GUISlider*>(m_GUIControlManager->GetControl("SliderChatHeight"));
-	m_ChatHeightSlider->SetMaximum(SettingsMan::c_MaxChatHeight);
 	m_ChatVolumeLabel = dynamic_cast<GUILabel*>(m_GUIControlManager->GetControl("LabelChatVolume"));
 	m_ChatVolumeSlider = dynamic_cast<GUISlider*>(m_GUIControlManager->GetControl("SliderChatVolume"));
+	if (!onlineLayoutLoaded || !m_SettingsMenuTabs[SettingsMenuScreen::OnlineSettingsMenu] || !m_OnlineSettingsBox ||
+	    !m_ChatHeightLabel || !m_ChatHeightSlider || !m_ChatVolumeLabel || !m_ChatVolumeSlider) {
+		RTEError::ShowMessageBox("Base.rte/GUIs/SettingsOnlineGUI.ini is missing or incomplete. Install the Data folder from the same release as the game.");
+		std::exit(EXIT_FAILURE);
+	}
+	// This page loads last, but the tabs overlap its left edge.
+	m_OnlineSettingsBox->ChangeZPosition(GUIPanel::BottomMost);
+	m_ChatHeightSlider->SetMaximum(SettingsMan::c_MaxChatHeight);
 
 	if (createForPauseMenu) {
 		m_SettingsTabberBox->SetPositionAbs((rootBox->GetWidth() - m_SettingsTabberBox->GetWidth()) / 2, (rootBox->GetHeight() - m_SettingsTabberBox->GetHeight() - 30) / 2);

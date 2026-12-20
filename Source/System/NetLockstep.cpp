@@ -239,6 +239,7 @@ namespace {
 	};
 	std::deque<ChatEntry> s_ChatLines; //!< The chat lines that have been applied this match.
 	int s_ChatScroll = 0; //!< Messages below the visible window. Zero follows incoming chat.
+	int s_ChatRowLimit = SettingsMan::c_MaxChatHeight + 1;
 	float s_ChatWheelRemainder = 0;
 	Clock::time_point s_ChatLingerUntil;
 	bool s_Paused = false; //!< Whether a player has paused the game.
@@ -1139,8 +1140,12 @@ namespace {
 		}
 	}
 
+	int ChatPageSize() {
+		return std::clamp(s_ChatRowLimit - (s_ChatOpen ? 1 : 0), 1, g_SettingsMan.GetChatHeight());
+	}
+
 	void ScrollChat(int amount) {
-		const int oldest = std::max(0, static_cast<int>(s_ChatLines.size()) - g_SettingsMan.GetChatHeight());
+		const int oldest = std::max(0, static_cast<int>(s_ChatLines.size()) - ChatPageSize());
 		s_ChatScroll = std::clamp(s_ChatScroll + amount, 0, oldest);
 	}
 
@@ -1171,6 +1176,7 @@ namespace {
 		CloseChatBox();
 		s_HeldKeys.clear();
 		s_ChatLines.clear();
+		s_ChatRowLimit = SettingsMan::c_MaxChatHeight + 1;
 		s_ChatLingerUntil = {};
 	}
 
@@ -1223,7 +1229,7 @@ namespace {
 			SDL_Scancode scancode = inputEvent.key.scancode;
 			if (scancode == SDL_SCANCODE_PAGEUP || scancode == SDL_SCANCODE_PAGEDOWN) {
 				s_ChatWheelRemainder = 0;
-				ScrollChat(scancode == SDL_SCANCODE_PAGEUP ? g_SettingsMan.GetChatHeight() : -g_SettingsMan.GetChatHeight());
+				ScrollChat(scancode == SDL_SCANCODE_PAGEUP ? ChatPageSize() : -ChatPageSize());
 			} else if (scancode == SDL_SCANCODE_END) {
 				s_ChatWheelRemainder = 0;
 				s_ChatScroll = 0;
@@ -1559,6 +1565,11 @@ std::string NetLockstep::ChatToFontSlots(std::string_view text) {
 	return drawn;
 }
 
+void NetLockstep::SetChatRowLimit(int rows) {
+	s_ChatRowLimit = rows;
+	ScrollChat(0);
+}
+
 std::vector<std::string> NetLockstep::GetChatLines() {
 	std::vector<std::string> lines;
 	Activity* activity = g_ActivityMan.GetActivity();
@@ -1567,7 +1578,7 @@ std::vector<std::string> NetLockstep::GetChatLines() {
 	}
 	const auto now = Clock::now();
 	const int end = static_cast<int>(s_ChatLines.size()) - s_ChatScroll;
-	const int first = std::max(0, end - g_SettingsMan.GetChatHeight());
+	const int first = std::max(0, end - ChatPageSize());
 	for (int i = first; i < end; ++i) {
 		const ChatEntry& entry = s_ChatLines[i];
 		if (s_ChatOpen || now < s_ChatLingerUntil || now - entry.Applied < c_ChatShownTime) {
@@ -1581,7 +1592,7 @@ std::vector<std::string> NetLockstep::GetChatLines() {
 	}
 	if (s_ChatOpen) {
 		std::string hint;
-		if (s_ChatScroll) {
+		if (s_ChatScroll && s_ChatText.empty()) {
 			hint = std::format("[{} newer, End for latest] ", s_ChatScroll);
 		} else if (first && s_ChatText.empty()) {
 			hint = "[Wheel or PgUp/PgDn] ";
@@ -1675,6 +1686,22 @@ bool NetLockstep::CheckWaitInput() {
 	event.wheel.direction = SDL_MOUSEWHEEL_FLIPPED;
 	CaptureLocalInput(event);
 	chat = chat && s_ChatScroll == 1;
+	// At 640x480 a four-player host has room for 11 messages and the draft while paused.
+	g_SettingsMan.SetChatHeight(15);
+	SetChatRowLimit(12);
+	s_ChatText.assign(70, '@');
+	ScrollChat(c_ChatHistory);
+	const auto firstPage = GetChatLines();
+	chat = chat && firstPage.size() == 12 && firstPage.front() == "1" && firstPage.back() == "Say: " + s_ChatText + "_";
+	event = {};
+	event.type = SDL_EVENT_KEY_DOWN;
+	event.key.scancode = SDL_SCANCODE_PAGEDOWN;
+	CaptureLocalInput(event);
+	const auto nextPage = GetChatLines();
+	chat = chat && nextPage.size() == 12 && nextPage.front() == "12";
+	SetChatRowLimit(16);
+	chat = chat && GetChatLines().size() == 16 && g_SettingsMan.GetChatHeight() == 15;
+	g_SettingsMan.SetChatHeight(2);
 	for (auto& entry: s_ChatLines) {
 		entry.Applied -= c_ChatShownTime;
 	}
