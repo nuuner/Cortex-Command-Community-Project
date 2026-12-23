@@ -117,8 +117,12 @@ AL_INLINE(fixed, fixsub, (fixed x, fixed y),
  * CVS tree might be worth looking at.
  *
  * PS. Don't move the #ifs inside the AL_INLINE; BCC doesn't like it.
+ *
+ * CCCP: the two round differently, and MSVC builds count as ALLEGRO_I386 even
+ * when 64-bit, so all of them use the second one. Otherwise rotated terrain
+ * debris comes out different on Windows, and with it the whole game.
  */
-#if (defined ALLEGRO_I386) || (!defined LONG_LONG)
+#if !defined LONG_LONG
    AL_INLINE(fixed, fixmul, (fixed x, fixed y),
    {
       return ftofix(fixtof(x) * fixtof(y));
