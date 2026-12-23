@@ -89,7 +89,12 @@ int32_t LJ_FASTCALL lj_vm_modi(int32_t a, int32_t b)
 #ifdef LUAJIT_NO_LOG2
 double lj_vm_log2(double a)
 {
+#if LJ_TARGET_WINDOWS
+  /* The game's own log2 (PortableMath), as elsewhere. Called from here because the DLL runtime's has no constant address for lj_ir_callinfo. */
+  return log2(a);
+#else
   return log(a) * 1.4426950408889634074;
+#endif
 }
 #endif
 
