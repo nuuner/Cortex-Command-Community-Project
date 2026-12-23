@@ -837,6 +837,7 @@
     <ClInclude Include="Source\System\NetLinks.h" />
     <ClInclude Include="Source\System\NetRoutes.h" />
     <ClInclude Include="Source\System\NetLobby.h" />
+    <ClInclude Include="Source\System\PortableMathCheck.h" />
     <ClInclude Include="Source\System\NetLobbyServer.h" />
     <ClInclude Include="Source\System\NetLockstep.h" />
     <ClInclude Include="Source\System\NetRoster.h" />
@@ -1404,6 +1405,7 @@
     <ClCompile Include="Source\System\NetLinks.cpp" />
     <ClCompile Include="Source\System\NetRoutes.cpp" />
     <ClCompile Include="Source\System\NetLobby.cpp" />
+    <ClCompile Include="Source\System\PortableMathCheck.cpp" />
     <ClCompile Include="Source\System\NetLobbyServer.cpp" />
     <ClCompile Include="Source\System\NetLockstep.cpp" />
     <ClCompile Include="Source\System\NetRoster.cpp" />

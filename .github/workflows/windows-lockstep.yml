@@ -1,9 +1,9 @@
 name: Windows Lockstep Test
 
-# Builds the multiplayer branch for Windows, uploads it for testers, and checks lockstep with two to four local clients.
+# Builds the multiplayer branch for Windows, uploads it for testers, checks lockstep with two to four local clients, and checks that matches recorded on Linux play out the same on Windows.
 on:
   push:
-    branches: [multiplayer]
+    branches: [multiplayer, windows-crossplay]
   workflow_dispatch:
 
 concurrency:
@@ -77,6 +77,10 @@ jobs:
           echo "exit status $status"
           test "$status" = 0 && test -f Userdata/Settings.ini
 
+      - name: Built-in checks, the math functions among them
+        shell: bash
+        run: ./"Cortex Command.exe" -check-instant-aim | cat; exit ${PIPESTATUS[0]}
+
       - name: Lockstep test
         run: python Tools/lockstep_test.py --loss 3 --trace-dir multiplayer-traces/loss
 
@@ -109,6 +113,104 @@ jobs:
             multiplayer-traces/**/*.stderr
             multiplayer-traces/**/*.trace
             multiplayer-traces/**/*.input
+
+  record:
+    name: Record matches on Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CCCP_LOBBY_SERVER: "-"
+      CC: "ccache gcc"
+      CXX: "ccache g++"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - run: python Tools/test_determinism_test.py
+
+      # The same packages as in meson.yml, and a display with software OpenGL to run the game on.
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -yq
+          sudo apt-get install --no-install-recommends -y liballegro4-dev libloadpng4-dev libflac++-dev luajit-5.1-dev liblua5.2-dev libminizip-dev liblz4-dev libpng++-dev libx11-dev libtbb-dev libsdl2-dev libsdl2-image-dev libopengl-dev ninja-build ccache xvfb libgl1-mesa-dri libglx-mesa0
+          sudo pip install meson
+
+      - uses: hendrikmuhs/ccache-action@v1
+        with:
+          key: crossplay-record
+
+      - name: Build
+        run: |
+          meson setup --buildtype=release -Ddebug_type=release -Db_lto=false -Db_pch=false build
+          meson compile -C build
+
+      - name: Built-in checks, the math functions among them
+        run: xvfb-run -a build/CortexCommand -check-instant-aim
+
+      - name: Make the settings file
+        run: |
+          timeout 300 xvfb-run -a build/CortexCommand -headless -net-no-stats -activity GAScripted Duel "Ketanot Hills" -sim-updates 10 -quit-when-over
+          test -f Userdata/Settings.ini
+
+      # Each match is played twice here, so that one that differs from run to run isn't blamed on Windows.
+      - name: Record
+        shell: xvfb-run -a bash {0}
+        run: |
+          status=0
+          python Tools/determinism_test.py --exe build/CortexCommand --runs 1 --activity GAScripted Duel "Ketanot Hills" --activity GAScripted "Wave Defense" "Ketanot Hills" --random-input 1 2 --updates 3000 --trace-dir crossplay-traces || status=1
+          python Tools/determinism_test.py --exe build/CortexCommand --runs 1 --activity GAScripted "Bunker Breach" "Zekarra Mining Outpost" --fog --random-input 1 2 --updates 3000 --trace-dir crossplay-traces || status=1
+          exit $status
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: Linux traces
+          path: crossplay-traces
+          if-no-files-found: error
+
+  crossplay:
+    name: Same matches on Windows as on Linux
+    needs: [build, record]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      GALLIUM_DRIVER: softpipe
+      CCCP_LOBBY_SERVER: "-"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: Cortex Command
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: Linux traces
+          path: crossplay-traces
+
+      - name: Put the game together
+        shell: bash
+        run: cp external/lib/win/fmod.dll .
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - uses: ssciwr/setup-mesa-dist-win@v3.0.0
+
+      - name: Compare
+        shell: bash
+        run: |
+          status=0
+          python Tools/determinism_test.py --exe "Cortex Command.exe" --runs 1 --verify-only --activity GAScripted Duel "Ketanot Hills" --activity GAScripted "Wave Defense" "Ketanot Hills" --random-input 1 2 --updates 3000 --trace-dir crossplay-traces || status=1
+          python Tools/determinism_test.py --exe "Cortex Command.exe" --runs 1 --verify-only --activity GAScripted "Bunker Breach" "Zekarra Mining Outpost" --fog --random-input 1 2 --updates 3000 --trace-dir crossplay-traces || status=1
+          exit $status
 
   lobby-server:
     runs-on: ubuntu-latest

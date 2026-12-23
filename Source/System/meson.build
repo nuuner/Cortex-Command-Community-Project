@@ -28,6 +28,7 @@ sources += files(
 'NetFrames.cpp',
 'NetLinks.cpp',
 'NetRoutes.cpp',
+'PortableMathCheck.cpp',
 'NetLobby.cpp',
 'NetLobbyServer.cpp',
 'NetLockstep.cpp',

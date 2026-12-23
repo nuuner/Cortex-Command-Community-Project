@@ -17,6 +17,8 @@ Run this from the game's working directory. For example:
     python Tools/determinism_test.py --seeds 0 1 2 3 4 5 6 7 --jobs 4
     python Tools/determinism_test.py --activity GAScripted "Skirmish Defense" "Ketanot Hills" --random-input 1
     python Tools/determinism_test.py --activity GAScripted "Skirmish Defense" "Ketanot Hills" --input my_session.input
+    python Tools/determinism_test.py --trace-dir traces --runs 0
+    python Tools/determinism_test.py --trace-dir traces --runs 1 --verify-only
 """
 
 import argparse
@@ -107,19 +109,23 @@ def test_scenario(name, scenario_args, options, trace_dir):
     trace = trace_dir / (file_name + ".trace")
     # The game can write to its settings file, so each scenario gets one of its own in case several are running at the same time.
     settings = trace_dir / (file_name + ".Settings.ini")
-    write_test_settings(settings)
-
     mode = "windowed" if options.windowed else "headless"
 
-    print(f"{name}: recording, {mode}...", flush=True)
-    finished, report = run_game(options.exe, scenario_args, ["-determinism-record", str(trace)], mode == "headless", settings, options.timeout)
-    if not finished:
-        print(f"{name}: FAILED, the recording run didn't finish properly\n{report}")
-        return False
-    # A scenario that fails to launch still exits normally, it just doesn't make any checkpoints.
-    if trace.stat().st_size == 0:
-        print(f"{name}: FAILED, the scenario didn't start")
-        return False
+    if options.verify_only:
+        if not trace.exists() or trace.stat().st_size == 0:
+            print(f"{name}: FAILED, there is no recorded trace at {trace}")
+            return False
+    else:
+        write_test_settings(settings)
+        print(f"{name}: recording, {mode}...", flush=True)
+        finished, report = run_game(options.exe, scenario_args, ["-determinism-record", str(trace)], mode == "headless", settings, options.timeout)
+        if not finished:
+            print(f"{name}: FAILED, the recording run didn't finish properly\n{report}")
+            return False
+        # A scenario that fails to launch still exits normally, it just doesn't make any checkpoints.
+        if trace.stat().st_size == 0:
+            print(f"{name}: FAILED, the scenario didn't start")
+            return False
 
     # A windowed run runs in real time and so takes the longest to fail, which is why the extra one goes last.
     verify_runs = [mode] * options.runs + (["windowed"] if options.verify_windowed else [])
@@ -141,6 +147,8 @@ def main():
     parser.add_argument("--until-over", action="store_true", help="stop running a scenario once its Activity is over, for Activities that get there without a player")
     parser.add_argument("--seeds", type=int, nargs="+", default=[0], metavar="SEED", help="the seeds to run each scenario with, each giving the sim different random numbers (default: 0, which gives it its usual ones)")
     parser.add_argument("--runs", type=int, default=2, help="how many runs to verify against the recorded one (default: %(default)s)")
+    parser.add_argument("--verify-only", action="store_true", help="verify against the traces in --trace-dir, with the settings they were recorded with, such as ones from another platform")
+    parser.add_argument("--fog", action="store_true", help="play with fog of war, which has the actors reveal the map with random sight rays")
     parser.add_argument("--jobs", type=int, default=1, help="how many scenarios to run at the same time (default: %(default)s)")
     parser.add_argument("--windowed", action="store_true", help="do the runs with the game window, audio and real time pacing, instead of headless")
     parser.add_argument("--verify-windowed", action="store_true", help="also verify a windowed run against the recorded one, to check that the sim doesn't depend on drawing, audio or frame pacing")
@@ -151,6 +159,8 @@ def main():
     parser.add_argument("--trace-dir", type=Path, help="where to keep the recorded traces, instead of a temporary directory")
     parser.add_argument("--timeout", type=int, default=1800, help="how many seconds a single run can take before it is given up on (default: %(default)s)")
     options = parser.parse_args()
+    if options.verify_only and not options.trace_dir:
+        parser.error("--verify-only needs --trace-dir")
     options.exe = str(Path(options.exe).resolve())
 
     scenarios =[(f"Save {save}", ["-save", save]) for save in options.save]
@@ -160,7 +170,7 @@ def main():
 
     if options.updates is None and not options.until_over:
         options.updates = 1000
-    length_args = (["-sim-updates", str(options.updates)] if options.updates is not None else []) + (["-quit-when-over"] if options.until_over else [])
+    length_args = (["-sim-updates", str(options.updates)] if options.updates is not None else []) + (["-quit-when-over"] if options.until_over else []) + (["-fog-of-war"] if options.fog else [])
     scenarios = [(name, [*scenario_args, *length_args]) for name, scenario_args in scenarios]
 
     with tempfile.TemporaryDirectory() as temp_dir:

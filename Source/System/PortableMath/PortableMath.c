@@ -1,7 +1,7 @@
 // The math functions whose results aren't pinned down by any standard, for the whole game to use in place of the system's: the simulation, Lua and the libraries alike.
 // Each system's math library rounds these a little differently, which is enough for two machines that play each other in lockstep to drift apart. So these are built from one and the same source everywhere, the routines that SDL comes with.
 // They take the place of the system's simply by having the same names, and being part of the executable.
-// shortcut: sinh, cosh, tanh and the like are still the system's, as nothing in the game or its scripts uses them. Add them here if a mod that does makes for desyncs.
+// shortcut: asinh, cbrt, expm1 and the like are still the system's, as neither the game nor Lua has a use for them. Add them here if that changes.
 // shortcut: a call with constant arguments can still be worked out by the compiler, in its own way. None are known to matter.
 #include "math_libm.h"
 
@@ -28,6 +28,34 @@ double log2(double x) {
 	return (rounded > -1000.0 && rounded < 1000.0 && SDL_uclibc_scalbn(1.0, (int)rounded) == x) ? rounded : result;
 }
 
+// The AI's aiming goes by tanh.
+double sinh(double x) {
+	double size = SDL_uclibc_fabs(x);
+	if (size < 0.5) {
+		// The two exponentials below would cancel out most of the digits here, so this adds up the series instead.
+		double square = x * x;
+		return x * (1.0 + square / 6.0 * (1.0 + square / 20.0 * (1.0 + square / 42.0 * (1.0 + square / 72.0 * (1.0 + square / 110.0 * (1.0 + square / 156.0))))));
+	}
+	// In halves, since the whole exponential overflows a little before the result does.
+	double half = SDL_uclibc_exp(size * 0.5);
+	double result = size < 700.0 ? 0.5 * (half * half - 1.0 / (half * half)) : 0.5 * half * half;
+	return x < 0.0 ? -result : result;
+}
+double cosh(double x) {
+	double size = SDL_uclibc_fabs(x);
+	double half = SDL_uclibc_exp(size * 0.5);
+	return size < 700.0 ? 0.5 * (half * half + 1.0 / (half * half)) : 0.5 * half * half;
+}
+double tanh(double x) {
+	double size = SDL_uclibc_fabs(x);
+	if (size < 0.5) {
+		return sinh(x) / cosh(x);
+	}
+	double result = size > 22.0 ? 1.0 : 1.0 - 2.0 / (SDL_uclibc_exp(2.0 * size) + 1.0);
+	// The first is for not-a-number.
+	return x != x ? x : x < 0.0 ? -result : result;
+}
+
 // The ones for floats work the number out as a double and round that, which gives the same float everywhere just the same.
 float sinf(float x) { return (float)SDL_uclibc_sin(x); }
 float cosf(float x) { return (float)SDL_uclibc_cos(x); }
@@ -39,6 +67,9 @@ float logf(float x) { return (float)SDL_uclibc_log(x); }
 float log10f(float x) { return (float)SDL_uclibc_log10(x); }
 float log2f(float x) { return (float)log2(x); }
 float powf(float x, float y) { return (float)SDL_uclibc_pow(x, y); }
+float sinhf(float x) { return (float)sinh(x); }
+float coshf(float x) { return (float)cosh(x); }
+float tanhf(float x) { return (float)tanh(x); }
 float asinf(float x) { return (float)asin(x); }
 float acosf(float x) { return (float)acos(x); }
 

@@ -64,6 +64,7 @@
 #include "InputRecorder.h"
 #include "NetLockstep.h"
 #include "InstantAim.h"
+#include "PortableMathCheck.h"
 #include "TerrainSync.h"
 #include "PendingInput.h"
 #include "InstantInput.h"
@@ -216,10 +217,11 @@ void HandleEarlyMainArgs(int argCount, char** argValue) {
 			bool lobbySetupPassed = NetLobby::Setup::Check();
 			bool modFilesPassed = NetLobby::CheckModFilesAgreement();
 			bool alarmEventsPassed = MovableMan::CheckTakeAddedAlarmEvents();
+			bool portableMathPassed = PortableMathCheck::Check();
 			// The managers aren't made yet at this point, and the live input check needs the input one.
 			UInputMan::Construct();
 			bool liveInputPassed = UInputMan::CheckLiveInput();
-			std::exit(terrainPassed && optOutPassed && playerNamesPassed && turnsPassed && pendingInputPassed && instantInputPassed && inputDelayPassed && historyPassed && speedStatsPassed && lobbySetupPassed && modFilesPassed && alarmEventsPassed && liveInputPassed ? 0 : 1);
+			std::exit(terrainPassed && optOutPassed && playerNamesPassed && turnsPassed && pendingInputPassed && instantInputPassed && inputDelayPassed && historyPassed && speedStatsPassed && lobbySetupPassed && modFilesPassed && alarmEventsPassed && portableMathPassed && liveInputPassed ? 0 : 1);
 		} else if (currentArg == "-check-security") {
 			SecurityCheck::Request();
 		} else if (!lastArg && currentArg == "-fuzz") {
