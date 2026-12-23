@@ -1188,7 +1188,7 @@ namespace RTE {
 		Timer m_AgeTimer;
 		Timer m_RestTimer;
 
-		unsigned long m_Lifetime;
+		uint32_t m_Lifetime; //!< Not a long, which is of another size on Windows. Code that counts it down past 0 needs that to come out the same on every platform.
 		// The sharpness factor that gets added to single pixel hit impulses in
 		// applicable situations.
 		float m_Sharpness;

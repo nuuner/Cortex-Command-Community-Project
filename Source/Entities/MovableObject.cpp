@@ -480,7 +480,7 @@ int MovableObject::Save(Writer& writer) const {
 	writer << m_CanBeSquished;
 	writer.NewProperty("HUDVisible");
 	writer << m_HUDVisible;
-	for (const auto& [scriptPath, scriptEnabled]: m_EnabledScripts) {
+	for (const std::string& scriptPath: m_AllLoadedScripts) {
 		if (!scriptPath.empty()) {
 			writer.NewProperty("ScriptPath");
 			writer << scriptPath;
@@ -685,8 +685,9 @@ bool MovableObject::EnableOrDisableScript(const std::string& scriptPath, bool en
 }
 
 void MovableObject::EnableOrDisableAllScripts(bool enableScripts) {
-	for (const auto& [scriptPath, scriptIsEnabled]: m_EnabledScripts) {
-		if (enableScripts != scriptIsEnabled) {
+	// In the order they were loaded in, which is the same on every platform.
+	for (const std::string& scriptPath: m_AllLoadedScripts) {
+		if (enableScripts != ScriptEnabled(scriptPath)) {
 			EnableOrDisableScript(scriptPath, enableScripts);
 		}
 	}
