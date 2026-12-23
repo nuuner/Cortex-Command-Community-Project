@@ -1110,6 +1110,10 @@ bool InstantInput::Check() {
 	updates[2].Pressed[InputElements::INPUT_L_RIGHT] = updates[2].Held[InputElements::INPUT_L_RIGHT] = true;
 	expectPie("pie-digital", PredictPieMenu(updates, keyboardPie, msPerUpdate, rightHoversFirst), true, 100, -1, 0, true, PieQuadrant::c_PieSliceSlotSize / 2.0F);
 
+	// Two directions at once: every system has to go for the same one.
+	updates[2].Pressed[InputElements::INPUT_L_UP] = updates[2].Held[InputElements::INPUT_L_UP] = true;
+	expectPie("pie-hover-diagonal", PredictPieMenu(updates, keyboardPie, msPerUpdate, rightHoversFirst), true, 100, -1, 0, true, PieQuadrant::c_PieSliceSlotSize / 2.0F);
+
 	PieMenuStart openPie = mousePie;
 	openPie.Open = true;
 	openPie.OpenUpdate = 90;
