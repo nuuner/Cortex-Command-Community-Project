@@ -1,4 +1,4 @@
-**Everyone needs Alpha 33 (multiplayer version 31).** Update together and have the host create a new lobby. Use the same game resolution and enable the same mods in the same order.
+**Everyone needs Alpha 34 (multiplayer version 32).** Update together and have the host create a new lobby. Use the same game resolution and enable the same mods in the same order.
 
 ## Download and play
 
@@ -6,17 +6,15 @@ Each ZIP includes the full game. Extract it into a new folder. Windows, Linux an
 
 | Download | How to start |
 | --- | --- |
-| [Windows](https://github.com/nuuner/Cortex-Command-Community-Project/releases/download/multiplayer-alpha-33/CortexCommand.windows.zip) | Run `Cortex Command.exe`. |
-| [Linux](https://github.com/nuuner/Cortex-Command-Community-Project/releases/download/multiplayer-alpha-33/CortexCommand.linux.zip) | Run `CortexCommand.AppImage`. If needed, run `chmod +x CortexCommand.AppImage` first. |
-| [macOS · Apple silicon](https://github.com/nuuner/Cortex-Command-Community-Project/releases/download/multiplayer-alpha-33/CortexCommand.macos-arm64.zip) | Open the `.tar` inside the ZIP. Keep `Cortex Command.app` next to `Data`. |
+| [Windows](https://github.com/nuuner/Cortex-Command-Community-Project/releases/download/multiplayer-alpha-34/CortexCommand.windows.zip) | Run `Cortex Command.exe`. |
+| [Linux](https://github.com/nuuner/Cortex-Command-Community-Project/releases/download/multiplayer-alpha-34/CortexCommand.linux.zip) | Run `CortexCommand.AppImage`. If needed, run `chmod +x CortexCommand.AppImage` first. |
+| [macOS · Apple silicon](https://github.com/nuuner/Cortex-Command-Community-Project/releases/download/multiplayer-alpha-34/CortexCommand.macos-arm64.zip) | Open the `.tar` inside the ZIP. Keep `Cortex Command.app` next to `Data`. |
 
-## What's new in Alpha 33
+## What's new in Alpha 34
 
-- **Chat history.** Scroll through the last 64 messages with the mouse wheel or **PgUp/PgDn**. Hover over lobby chat or press **Enter** in a match. Press **End** in a match to jump to the latest messages.
-- **In-game chat.** Recent messages stay visible for at least four seconds after you send a message or close chat with **Esc**.
-- **Online settings.** Before joining or hosting, open **Settings → Online**. Choose 1–15 lines of in-game chat and adjust alert volume. Set it to **0%** to mute alerts.
-- **Map selection.** Hosts can left-click **Scene** for the previous map or right-click for the next one without leaving the lobby.
-- **Collision fix.** Changing attachments on terrain contact could crash the game, including when a modded actor picked an outfit on spawn.
+- **Windows crossplay.** Windows players can join lobbies with Linux and macOS players. Recorded matches play out the same on all three, but a live match between Windows and another system hasn't been tested yet. If one desyncs, please send both players' logs.
+- **Pie menu fix.** Pressing two directions at once now picks the same slice on every system.
+- **Mac desync fix.** Macs could calculate some angles slightly differently from other systems.
 
 ## Start a match
 
@@ -42,4 +40,4 @@ Include the activity, map, mods and player slots in your report. Collect each pl
 
 </details>
 
-[Multiplayer guide](https://github.com/nuuner/Cortex-Command-Community-Project/blob/multiplayer-alpha-33/README.md#online-games) · [Alpha 32 and earlier changes](https://github.com/nuuner/Cortex-Command-Community-Project/releases/tag/multiplayer-alpha-32)
+[Multiplayer guide](https://github.com/nuuner/Cortex-Command-Community-Project/blob/multiplayer-alpha-34/README.md#online-games) · [Alpha 33 and earlier changes](https://github.com/nuuner/Cortex-Command-Community-Project/releases/tag/multiplayer-alpha-33)

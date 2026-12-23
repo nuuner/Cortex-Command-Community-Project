@@ -3,7 +3,7 @@ name: Windows Lockstep Test
 # Builds the multiplayer branch for Windows, uploads it for testers, checks lockstep with two to four local clients, and checks that matches recorded on Linux play out the same on Windows.
 on:
   push:
-    branches: [multiplayer, windows-crossplay]
+    branches: [multiplayer]
   workflow_dispatch:
 
 concurrency:
