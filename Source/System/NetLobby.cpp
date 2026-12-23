@@ -2379,12 +2379,11 @@ std::string NetLobby::GetAgreementText() {
 	}
 	text << "game version\t" << c_VersionString << "\n";
 	text << "multiplayer version\t" << c_SimVersion << "\n";
-	// Windows builds use a different math runtime.
-#ifdef _WIN32
-	// The 32-bit and 64-bit runtimes have math functions of their own, too.
-	text << "system\tWindows " << sizeof(void*) * 8 << "-bit\n";
+	// All 64-bit builds share PortableMath. The 32-bit Windows build still uses the system's math functions.
+#if defined(_WIN32) && !defined(_WIN64)
+	text << "system\tWindows 32-bit\n";
 #else
-	text << "system\tmacOS or Linux\n";
+	text << "system\t64-bit\n";
 #endif
 	// shortcut: mouse positions are shared in game pixels, so both games have to be as many across. Share them in scene units to let this go.
 	text << "game resolution\t" << g_WindowMan.GetResX() << " x " << g_WindowMan.GetResY() << "\n";
@@ -2651,7 +2650,7 @@ bool NetLobby::CheckModFilesAgreement() {
 	expect("ready", roster.Ready(123, previous.Revision, true));
 	roster.ResetReady();
 	expect("stale revision", !roster.ready && !roster.Ready(123, previous.Revision, true) && !MatchesReadySetup(previous, roster.GetSetup()));
-	expect("Alpha 33 protocol", !AcceptsVersion(30) && AcceptsVersion(31) && !AcceptsVersion(32));
+	expect("Alpha 34 protocol", !AcceptsVersion(31) && AcceptsVersion(32) && !AcceptsVersion(33));
 	g_PresetMan.Destroy();
 	System::EnableFilePathCaseSensitivity(caseSensitive);
 	std::filesystem::current_path(cwd);
@@ -2661,7 +2660,7 @@ bool NetLobby::CheckModFilesAgreement() {
 	const auto superset = ownText + "mod Extra.rte\tversion 1, copy 123456\nglobal script Extra.rte/Foo\ton\n";
 	expect("extra loaded mod", !Agrees(superset, ownText) && DescribeDisagreement(superset, ownText, "Host").find("Disable Extra.rte") != std::string::npos);
 	expect("required mod", DescribeDisagreement(ownText, superset, "Host").find("Extra.rte") != std::string::npos);
-	expect("platform mismatch", DescribeDisagreement("system\tmacOS or Linux\n", "system\tWindows 64-bit\n", "Renkar").find("different system") != std::string::npos);
+	expect("platform mismatch", DescribeDisagreement("system\t64-bit\n", "system\tWindows 32-bit\n", "Renkar").find("different system") != std::string::npos);
 	expect("resolution mismatch", DescribeDisagreement("game resolution\t960 x 540\n", "game resolution\t640 x 360\n", "Renkar").find("different game resolution") != std::string::npos);
 	expect("simulation version", DescribeDisagreement("multiplayer version\t31\n", "multiplayer version\t30\n", "Renkar").find("different multiplayer version") != std::string::npos);
 	expect("unfinished agreement", !Agrees("checking mod files\tyes\n", "checking mod files\tyes\n"));

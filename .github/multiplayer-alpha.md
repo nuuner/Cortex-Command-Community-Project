@@ -2,7 +2,7 @@
 
 ## Download and play
 
-Each ZIP includes the full game. Extract it into a new folder. Windows requires an all-Windows lobby. Linux and macOS players can share a lobby.
+Each ZIP includes the full game. Extract it into a new folder. Windows, Linux and macOS players can share a lobby.
 
 | Download | How to start |
 | --- | --- |

@@ -139,8 +139,6 @@ If you want to change the buildtype afterwards, you can use `meson configure --b
 
 * **Reporting a failed LAN join.** Close the lobby and quit the game on both machines. Share the LAN lines from each `LogConsole.txt`. The host totals include retries and cover the whole lobby. Zero join requests means no valid request reached the host. A send failure means the local system rejected a reply. An unconfirmed slot means the host sent a reply but never received the guest's confirmation.
 
-* A Windows build can only play games against another Windows build for now, as its math functions round differently from those on macOS and Linux. The lobby says so rather than starting the game.
-
 ### Online games
 
 Multiplayer supports LAN games and online games through a lobby server. LAN play works without a server or an internet connection.
