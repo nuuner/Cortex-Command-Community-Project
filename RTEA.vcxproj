@@ -1726,6 +1726,9 @@
     <ProjectReference Include="external\sources\LuaJIT-2.1\libluajit.vcxproj">
       <Project>{9C341649-AA1F-35E8-81E3-228A6A09B2BB}</Project>
     </ProjectReference>
+    <ProjectReference Include="external\sources\allegro 4.4.3.1-custom\allegro.vcxproj">
+      <Project>{F13CE3E8-34B1-36D5-9813-AD56B7CB288A}</Project>
+    </ProjectReference>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

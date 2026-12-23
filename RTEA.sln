@@ -6,6 +6,8 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "RTEA", "RTEA.vcxproj", "{A5
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "libluajit", "external\sources\LuaJIT-2.1\libluajit.vcxproj", "{9C341649-AA1F-35E8-81E3-228A6A09B2BB}"
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "allegro", "external\sources\allegro 4.4.3.1-custom\allegro.vcxproj", "{F13CE3E8-34B1-36D5-9813-AD56B7CB288A}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug Full|x64 = Debug Full|x64
@@ -35,6 +37,16 @@ Global
 		{9C341649-AA1F-35E8-81E3-228A6A09B2BB}.Final|x64.Build.0 = Release|x64
 		{9C341649-AA1F-35E8-81E3-228A6A09B2BB}.Profiling|x64.ActiveCfg = RelWithDebInfo|x64
 		{9C341649-AA1F-35E8-81E3-228A6A09B2BB}.Profiling|x64.Build.0 = RelWithDebInfo|x64
+		{F13CE3E8-34B1-36D5-9813-AD56B7CB288A}.Debug Full|x64.ActiveCfg = Debug|x64
+		{F13CE3E8-34B1-36D5-9813-AD56B7CB288A}.Debug Full|x64.Build.0 = Debug|x64
+		{F13CE3E8-34B1-36D5-9813-AD56B7CB288A}.Debug Minimal|x64.ActiveCfg = RelWithDebInfo|x64
+		{F13CE3E8-34B1-36D5-9813-AD56B7CB288A}.Debug Minimal|x64.Build.0 = RelWithDebInfo|x64
+		{F13CE3E8-34B1-36D5-9813-AD56B7CB288A}.Debug Release|x64.ActiveCfg = RelWithDebInfo|x64
+		{F13CE3E8-34B1-36D5-9813-AD56B7CB288A}.Debug Release|x64.Build.0 = RelWithDebInfo|x64
+		{F13CE3E8-34B1-36D5-9813-AD56B7CB288A}.Final|x64.ActiveCfg = Release|x64
+		{F13CE3E8-34B1-36D5-9813-AD56B7CB288A}.Final|x64.Build.0 = Release|x64
+		{F13CE3E8-34B1-36D5-9813-AD56B7CB288A}.Profiling|x64.ActiveCfg = RelWithDebInfo|x64
+		{F13CE3E8-34B1-36D5-9813-AD56B7CB288A}.Profiling|x64.Build.0 = RelWithDebInfo|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
