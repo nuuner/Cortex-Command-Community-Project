@@ -75,7 +75,7 @@ LJ_ASMF double lj_vm_floor_sf(double);
 LJ_ASMF double lj_vm_ceil_sf(double);
 #endif
 #endif
-#ifdef LUAJIT_NO_LOG2
+#if defined(LUAJIT_NO_LOG2) || LJ_TARGET_WINDOWS
 LJ_ASMF LJ_CONSTF double lj_vm_log2(double);
 #else
 #define lj_vm_log2	log2
