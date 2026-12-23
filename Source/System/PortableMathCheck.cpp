@@ -16,7 +16,7 @@ using namespace RTE;
 
 namespace {
 	// The combined hashes of all the functions' results, the same on every platform. They only change along with the inputs or functions below, or PortableMath itself.
-	constexpr uint64_t c_ExpectedCpp = 0x0891e8e7954b2c04;
+	constexpr uint64_t c_ExpectedCpp = 0xab9e5c7822ef2b54;
 	constexpr uint64_t c_ExpectedLua = 0x494ccfe82430516f;
 
 	std::vector<double> MakeInputs() {
@@ -85,6 +85,8 @@ namespace {
 		one("sinh", [](auto x) { return std::sinh(x); });
 		one("cosh", [](auto x) { return std::cosh(x); });
 		one("tanh", [](auto x) { return std::tanh(x); });
+		// Compilers turn the two of the same angle into one call of another function.
+		one("sin and cos", [](auto x) { return std::sin(x) * 3 + std::cos(x); });
 		// These are exact by the standard, so they only have to not get broken.
 		one("sqrt", [](auto x) { return std::sqrt(x); });
 		one("floor", [](auto x) { return std::floor(x); });
