@@ -161,8 +161,8 @@ jobs:
         shell: xvfb-run -a bash {0}
         run: |
           status=0
-          python Tools/determinism_test.py --exe build/CortexCommand --runs 1 --activity GAScripted Duel "Ketanot Hills" --activity GAScripted "Wave Defense" "Ketanot Hills" --random-input 1 2 --updates 3000 --trace-dir crossplay-traces || status=1
-          python Tools/determinism_test.py --exe build/CortexCommand --runs 1 --activity GAScripted "Bunker Breach" "Zekarra Mining Outpost" --fog --random-input 1 2 --updates 3000 --trace-dir crossplay-traces || status=1
+          python Tools/determinism_test.py --exe build/CortexCommand --runs 1 --activity GAScripted Duel "Ketanot Hills" --activity GAScripted "Wave Defense" "Ketanot Hills" --random-input 1 2 --updates 3000 --jobs 4 --trace-dir crossplay-traces || status=1
+          python Tools/determinism_test.py --exe build/CortexCommand --runs 1 --activity GAScripted "Bunker Breach" "Zekarra Mining Outpost" --fog --random-input 1 2 --updates 3000 --jobs 4 --trace-dir crossplay-traces || status=1
           exit $status
 
       - uses: actions/upload-artifact@v4
@@ -208,8 +208,8 @@ jobs:
         shell: bash
         run: |
           status=0
-          python Tools/determinism_test.py --exe "Cortex Command.exe" --runs 1 --verify-only --activity GAScripted Duel "Ketanot Hills" --activity GAScripted "Wave Defense" "Ketanot Hills" --random-input 1 2 --updates 3000 --trace-dir crossplay-traces || status=1
-          python Tools/determinism_test.py --exe "Cortex Command.exe" --runs 1 --verify-only --activity GAScripted "Bunker Breach" "Zekarra Mining Outpost" --fog --random-input 1 2 --updates 3000 --trace-dir crossplay-traces || status=1
+          python Tools/determinism_test.py --exe "Cortex Command.exe" --runs 1 --verify-only --activity GAScripted Duel "Ketanot Hills" --activity GAScripted "Wave Defense" "Ketanot Hills" --random-input 1 2 --updates 3000 --jobs 4 --trace-dir crossplay-traces || status=1
+          python Tools/determinism_test.py --exe "Cortex Command.exe" --runs 1 --verify-only --activity GAScripted "Bunker Breach" "Zekarra Mining Outpost" --fog --random-input 1 2 --updates 3000 --jobs 4 --trace-dir crossplay-traces || status=1
           exit $status
 
   lobby-server:

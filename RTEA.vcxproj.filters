@@ -796,6 +796,66 @@
     <ClCompile Include="Source\System\NetLobby.cpp">
       <Filter>System</Filter>
     </ClCompile>
+    <ClCompile Include="Source\System\PortableMath\PortableMath.c">
+      <Filter>System</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\System\PortableMath\e_atan2.c">
+      <Filter>System</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\System\PortableMath\e_exp.c">
+      <Filter>System</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\System\PortableMath\e_log.c">
+      <Filter>System</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\System\PortableMath\e_log10.c">
+      <Filter>System</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\System\PortableMath\e_pow.c">
+      <Filter>System</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\System\PortableMath\e_rem_pio2.c">
+      <Filter>System</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\System\PortableMath\e_sqrt.c">
+      <Filter>System</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\System\PortableMath\k_cos.c">
+      <Filter>System</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\System\PortableMath\k_rem_pio2.c">
+      <Filter>System</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\System\PortableMath\k_sin.c">
+      <Filter>System</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\System\PortableMath\k_tan.c">
+      <Filter>System</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\System\PortableMath\s_atan.c">
+      <Filter>System</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\System\PortableMath\s_copysign.c">
+      <Filter>System</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\System\PortableMath\s_cos.c">
+      <Filter>System</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\System\PortableMath\s_fabs.c">
+      <Filter>System</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\System\PortableMath\s_floor.c">
+      <Filter>System</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\System\PortableMath\s_scalbn.c">
+      <Filter>System</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\System\PortableMath\s_sin.c">
+      <Filter>System</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\System\PortableMath\s_tan.c">
+      <Filter>System</Filter>
+    </ClCompile>
     <ClCompile Include="Source\System\PortableMathCheck.cpp">
       <Filter>System</Filter>
     </ClCompile>

@@ -242,15 +242,19 @@ external_libs = []
 subdir('external')
 
 # One and the same implementation of sine, cosine and the like on every platform, in place of the system's. See PortableMath.c.
-# shortcut: not for MSVC, whose runtime doesn't take being overridden this way, so Windows only plays Windows (see NetLobby::GetAgreementText).
-if compiler.get_argument_syntax() == 'gcc'
+# shortcut: not for 32-bit Windows, whose compiler has math functions of its own under other names, so it only plays itself (see NetLobby::GetAgreementText).
+if compiler.get_argument_syntax() == 'gcc' or host_machine.cpu_family() == 'x86_64'
+  portable_math_args = ['/fp:precise', '/Oi-', '/w']
+  if compiler.get_argument_syntax() == 'gcc'
+    portable_math_args = ['-ffp-contract=off', '-fno-fast-math', '-fno-builtin', '-w'] + (host_machine.cpu_family() in ['x86', 'x86_64'] ? ['-msse2'] : [])
+  endif
   portable_math_sources = []
   # All but the first are SDL's copies of uClibc's routines, as they are in SDL 3.2.10.
   foreach name : ['PortableMath', 'e_atan2', 'e_exp', 'e_log', 'e_log10', 'e_pow', 'e_rem_pio2', 'e_sqrt', 'k_cos', 'k_rem_pio2', 'k_sin', 'k_tan', 's_atan', 's_copysign', 's_cos', 's_fabs', 's_floor', 's_scalbn', 's_sin', 's_tan']
     portable_math_sources += files('Source/System/PortableMath'/name + '.c')
   endforeach
   portable_math = static_library('portable_math', portable_math_sources,
-    c_args: ['-ffp-contract=off', '-fno-fast-math', '-fno-builtin', '-w'] + (host_machine.cpu_family() in ['x86', 'x86_64'] ? ['-msse2'] : []))
+    c_args: portable_math_args)
   # As objects rather than a library, so that all of it ends up in the game whether or not the game's own code uses it. Lua has to get these too.
   external_objects += portable_math.extract_all_objects(recursive: false)
 endif

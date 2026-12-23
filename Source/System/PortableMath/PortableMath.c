@@ -5,6 +5,26 @@
 // shortcut: a call with constant arguments can still be worked out by the compiler, in its own way. None are known to matter.
 #include "math_libm.h"
 
+#if defined(_MSC_VER)
+// Every function below, by how many numbers it takes.
+#define FOR_EACH_MATH_FUNCTION(ONE, TWO) \
+	ONE(sin) ONE(cos) ONE(tan) ONE(asin) ONE(acos) ONE(atan) ONE(exp) ONE(log) ONE(log2) ONE(log10) ONE(sinh) ONE(cosh) ONE(tanh) TWO(atan2) TWO(pow)
+
+// The compiler only lets the functions it knows itself be defined once it's told not to use its own.
+#define DECLARE_ONE(name) double name(double); float name##f(float);
+#define DECLARE_TWO(name) double name(double, double); float name##f(float, float);
+FOR_EACH_MATH_FUNCTION(DECLARE_ONE, DECLARE_TWO)
+#pragma function(sin, cos, tan, asin, acos, atan, exp, log, log2, log10, sinh, cosh, tanh, atan2, pow)
+#pragma function(sinf, cosf, tanf, asinf, acosf, atanf, expf, logf, log2f, log10f, sinhf, coshf, tanhf, atan2f, powf)
+
+// The runtime's headers have some of these called through pointers into its DLL. Having the pointers here too keeps the linker from ever turning to the runtime for them.
+#define IMPORT_ONE(name) double (*__imp_##name)(double) = name; float (*__imp_##name##f)(float) = name##f;
+#define IMPORT_TWO(name) double (*__imp_##name)(double, double) = name; float (*__imp_##name##f)(float, float) = name##f;
+FOR_EACH_MATH_FUNCTION(IMPORT_ONE, IMPORT_TWO)
+
+#define __builtin_sqrt SDL_uclibc_sqrt
+#endif
+
 static const double c_InverseLn2 = 1.44269504088896338700e+00;
 
 double sin(double x) { return SDL_uclibc_sin(x); }
@@ -24,7 +44,7 @@ double acos(double x) { return SDL_uclibc_atan2(__builtin_sqrt((1.0 - x) * (1.0 
 double log2(double x) {
 	double result = SDL_uclibc_log(x) * c_InverseLn2;
 	// Powers of two have to come out exact, which the multiplication doesn't see to.
-	double rounded = __builtin_rint(result);
+	double rounded = SDL_uclibc_floor(result + 0.5);
 	return (rounded > -1000.0 && rounded < 1000.0 && SDL_uclibc_scalbn(1.0, (int)rounded) == x) ? rounded : result;
 }
 
@@ -73,8 +93,9 @@ float tanhf(float x) { return (float)tanh(x); }
 float asinf(float x) { return (float)asin(x); }
 float acosf(float x) { return (float)acos(x); }
 
-// Compilers turn a sine and a cosine of the same angle into one call to these, which would otherwise get past the ones above.
-#if defined(__APPLE__) && defined(__aarch64__)
+// GCC and Clang turn a sine and a cosine of the same angle into one call to these, which would otherwise get past the ones above.
+#if defined(_MSC_VER)
+#elif defined(__APPLE__) && defined(__aarch64__)
 struct SinCos {
 	double Sin;
 	double Cos;
