@@ -309,6 +309,15 @@ void DeterminismChecker::CheckpointSceneLayers(std::string_view label) {
 	};
 
 	Checkpoint(std::format("{} - Terrain material", label), hashBitmap(scene->GetTerrain()->GetMaterialBitmap()));
+	// The same switch as for the objects' state, to see which pixels differ between two recordings.
+	if (const char* dumpUpdate = std::getenv("CCCP_DETERMINISM_DUMP"); dumpUpdate && s_Mode == Mode::Recording && std::atoll(dumpUpdate) == static_cast<long long>(g_TimerMan.GetSimUpdateCount())) {
+		BITMAP* bitmap = scene->GetTerrain()->GetMaterialBitmap();
+		std::ofstream dump(s_TraceFilePath + ".terrain", std::ios::binary | std::ios::trunc);
+		dump << bitmap->w << " " << bitmap->h << "\n";
+		for (int y = 0; y < bitmap->h; ++y) {
+			dump.write(reinterpret_cast<const char*>(bitmap->line[y]), bitmap->w);
+		}
+	}
 
 	for (int team = Activity::Teams::TeamOne; team < Activity::Teams::MaxTeamCount; ++team) {
 		if (const SceneLayer* unseenLayer = scene->GetUnseenLayer(team)) {
