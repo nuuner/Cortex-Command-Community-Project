@@ -106,6 +106,12 @@ struct SinCosF {
 };
 struct SinCos __sincos_stret(double x) { return (struct SinCos){SDL_uclibc_sin(x), SDL_uclibc_cos(x)}; }
 struct SinCosF __sincosf_stret(float x) { return (struct SinCosF){(float)SDL_uclibc_sin(x), (float)SDL_uclibc_cos(x)}; }
+// GCC on macOS makes them the exponential of an imaginary number instead.
+double _Complex cexp(double _Complex x) {
+	double size = SDL_uclibc_exp(__real__ x);
+	return __builtin_complex(size * SDL_uclibc_cos(__imag__ x), size * SDL_uclibc_sin(__imag__ x));
+}
+float _Complex cexpf(float _Complex x) { return (float _Complex)cexp(x); }
 #else
 void sincos(double x, double* sine, double* cosine) {
 	*sine = SDL_uclibc_sin(x);

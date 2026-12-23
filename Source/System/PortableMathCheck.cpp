@@ -16,7 +16,7 @@ using namespace RTE;
 
 namespace {
 	// The combined hashes of all the functions' results, the same on every platform. They only change along with the inputs or functions below, or PortableMath itself.
-	constexpr uint64_t c_ExpectedCpp = 0xab9e5c7822ef2b54;
+	constexpr uint64_t c_ExpectedCpp = 0x824f17061bd8f01c;
 	constexpr uint64_t c_ExpectedLua = 0x494ccfe82430516f;
 
 	std::vector<double> MakeInputs() {
