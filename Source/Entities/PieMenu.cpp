@@ -25,11 +25,11 @@ const std::unordered_map<std::string, PieMenu::IconSeparatorMode> PieMenu::c_Ico
     {"Circle", IconSeparatorMode::Circle},
     {"Square", IconSeparatorMode::Square}};
 
-const std::unordered_map<ControlState, Directions> PieMenu::c_ControlStateDirections = {
-    {ControlState::PRESS_UP, Directions::Up},
-    {ControlState::PRESS_DOWN, Directions::Down},
+const std::array<std::pair<ControlState, Directions>, 4> PieMenu::c_ControlStateDirections = {{
+    {ControlState::PRESS_RIGHT, Directions::Right},
     {ControlState::PRESS_LEFT, Directions::Left},
-    {ControlState::PRESS_RIGHT, Directions::Right}};
+    {ControlState::PRESS_DOWN, Directions::Down},
+    {ControlState::PRESS_UP, Directions::Up}}};
 
 const std::unordered_map<Directions, Directions> PieMenu::c_OppositeDirections = {
     {Directions::Up, Directions::Down},

@@ -289,7 +289,7 @@ namespace RTE {
 #pragma endregion
 
 #pragma region Drawing Ahead
-		static const std::unordered_map<ControlState, Directions> c_ControlStateDirections; //!< A map of ControlStates to Directions, for translating between the two. HandleDigitalInput goes through it in its order.
+		static const std::array<std::pair<ControlState, Directions>, 4> c_ControlStateDirections; //!< ControlStates and their Directions. HandleDigitalInput goes for the first one pressed, so the order has to be the same on every system.
 		static const std::unordered_map<Directions, Directions> c_OppositeDirections; //!< A map of Directions to their opposite Directions, for zooming between PieQuadrants with the keyboard.
 
 		/// Finds the PieSlice an analog cursor at an angle hovers, the way HandleAnalogInput does.

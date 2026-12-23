@@ -95,7 +95,7 @@ float acosf(float x) { return (float)acos(x); }
 
 // GCC and Clang turn a sine and a cosine of the same angle into one call to these, which would otherwise get past the ones above.
 #if defined(_MSC_VER)
-#elif defined(__APPLE__) && defined(__aarch64__)
+#elif defined(__APPLE__)
 struct SinCos {
 	double Sin;
 	double Cos;
