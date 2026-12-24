@@ -321,6 +321,27 @@ void GameActivity::SetCPUTeam(int team) {
 	*/
 }
 
+void GameActivity::StartActorSelect(int player) {
+	if (m_LuaLockActor[player]) {
+		return;
+	}
+	// Set cursor to start at the head of controlled actor
+	if (m_ControlledActor[player]) {
+		// Give switched from actor an AI controller
+		m_ControlledActor[player]->SetControllerMode(Controller::CIM_AI);
+		m_ControlledActor[player]->GetController()->SetDisabled(false);
+		m_ActorCursor[player] = m_ControlledActor[player]->GetCPUPos();
+		m_CursorTimer.Reset();
+	}
+
+	m_ViewState[player] = ViewState::ActorSelect;
+	g_FrameMan.ClearScreenText(ScreenOfPlayer(player));
+}
+
+bool GameActivity::IsPointerMenuOpen(int player) const {
+	return (m_pBuyGUI[player] && m_pBuyGUI[player]->IsVisible()) || (m_InventoryMenuGUI[player] && m_InventoryMenuGUI[player]->IsEnabledAndNotCarousel()) || (m_pEditorGUI[player] && m_pEditorGUI[player]->IsPickerVisible());
+}
+
 bool GameActivity::IsBuyGUIVisible(int which) const {
 	if (which == -1) {
 		for (short player = Players::PlayerOne; player < this->GetPlayerCount(); player++) {
@@ -1164,17 +1185,7 @@ void GameActivity::Update() {
 			} else if (m_ViewState[player] != ViewState::ActorSelect && !m_pBuyGUI[player]->IsVisible() && !m_LuaLockActor[player] && (m_PlayerController[player].IsState(ACTOR_NEXT_PREP) || m_PlayerController[player].IsState(ACTOR_PREV_PREP))) {
 				// Go into manual actor select mode if either actor switch buttons are held for a duration
 				if (m_ActorSelectTimer[player].IsPastRealMS(250)) {
-					// Set cursor to start at the head of controlled actor
-					if (m_ControlledActor[player]) {
-						// Give switched from actor an AI controller
-						m_ControlledActor[player]->SetControllerMode(Controller::CIM_AI);
-						m_ControlledActor[player]->GetController()->SetDisabled(false);
-						m_ActorCursor[player] = m_ControlledActor[player]->GetCPUPos();
-						m_CursorTimer.Reset();
-					}
-
-					m_ViewState[player] = ViewState::ActorSelect;
-					g_FrameMan.ClearScreenText(ScreenOfPlayer(player));
+					StartActorSelect(player);
 				}
 			} else {
 				m_ActorSelectTimer[player].Reset();
@@ -2031,6 +2042,9 @@ void GameActivity::DrawGUI(BITMAP* pTargetBitmap, const Vector& targetPos, int w
 	    g_FrameMan.GetLargeFont()->DrawAligned(&pBitmapInt, MIN(pTargetBitmap->w - 4, pTargetBitmap->w - 4 + g_CameraMan.GetScreenOcclusion(which).m_X), yTextPos, str, GUIFont::Right);
 	*/
 	// Show the player's controller scheme icon in the upper right corner of his screen, but only for a minute
+#ifdef __EMSCRIPTEN__
+	if (!UInputMan::TouchControlsShown()) // The pause button is there.
+#endif
 	if (m_GameTimer.GetElapsedRealTimeS() < 30) {
 		// TODO: Only blink if there hasn't been any input on a controller since start of game??
 		// Blink them at first, but only if there's more than one human player

@@ -288,6 +288,11 @@ void Controller::UpdatePlayerPieMenuInput(std::array<bool, ControlState::CONTROL
 		// No actions can be performed while switching actors, and short time thereafter
 	} else if (m_ReleaseTimer.IsPastRealMS(m_ReleaseDelay)) {
 		m_ControlStates[ControlState::WEAPON_FIRE] = g_UInputMan.ElementHeld(m_Player, InputElements::INPUT_FIRE);
+#ifdef __EMSCRIPTEN__
+		if (m_Player == Players::PlayerOne && g_UInputMan.TouchTriggerReleased()) {
+			m_ControlStates[ControlState::WEAPON_FIRE] = false;
+		}
+#endif
 		m_ControlStates[ControlState::AIM_SHARP] = g_UInputMan.ElementHeld(m_Player, InputElements::INPUT_AIM);
 		m_ControlStates[ControlState::BODY_JUMPSTART] = g_UInputMan.ElementPressed(m_Player, InputElements::INPUT_JUMP);
 		m_ControlStates[ControlState::BODY_JUMP] = g_UInputMan.ElementHeld(m_Player, InputElements::INPUT_JUMP);

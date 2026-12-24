@@ -54,27 +54,33 @@ void LuaStateWrapper::Initialize() {
 	    {LUA_IOLIBNAME, luaopen_io},
 	    {LUA_OSLIBNAME, luaopen_os},
 
+#ifndef __EMSCRIPTEN__
 	    // LuaJIT libraries
 	    {LUA_BITLIBNAME, luaopen_bit},
 	    {LUA_FFILIBNAME, luaopen_ffi},
 	    {LUA_JITLIBNAME, luaopen_jit},
+#endif
 
 	    {NULL, NULL} // End of array
 	};
 
 	for (const luaL_Reg* lib = libsToLoad; lib->func; lib++) {
+#ifndef __EMSCRIPTEN__
 		if (g_SettingsMan.DisableLuaJIT() && strcmp(lib->name, LUA_JITLIBNAME) == 0) {
 			continue;
 		}
+#endif
 		lua_pushcfunction(m_State, lib->func);
 		lua_pushstring(m_State, lib->name);
 		lua_call(m_State, 1, 0);
 	}
 
+#ifndef __EMSCRIPTEN__
 	// LuaJIT should start automatically after we load the library (if we loaded it) but we're making sure it did anyway.
 	if (!g_SettingsMan.DisableLuaJIT() && !luaJIT_setmode(m_State, 0, LUAJIT_MODE_ENGINE | LUAJIT_MODE_ON)) {
 		RTEAbort("Failed to initialize LuaJIT!\nIf this error persists, please disable LuaJIT with \"Settings.ini\" property \"DisableLuaJIT\".");
 	}
+#endif
 
 	// Register all relevant bindings to the state. Note that the order of registration is important, as bindings can't derive from an unregistered type (inheritance and all that).
 	m_BindingStorage = std::make_unique<LuaBinding::Storage>();

@@ -121,6 +121,14 @@ namespace RTE {
 		/// @return The current mode this is set to; see the EditorGUIMode enum.
 		EditorGUIMode GetEditorGUIMode() const { return m_EditorGUIMode; }
 
+		/// Gets whether the object picker of this editor is open.
+		/// @return Whether the object picker is open.
+		bool IsPickerVisible() const;
+
+		/// Gets the PieMenu of this editor. Ownership is NOT transferred!
+		/// @return The PieMenu of this editor.
+		PieMenu* GetPieMenu() const { return m_PieMenu.get(); }
+
 		/// Sets which DataModule space to be picking objects from. If -1, then
 		/// let the player pick from all loaded modules.
 		/// @param moduleSpaceID The ID of the module to let the player pick objects from. All official (default: -1)

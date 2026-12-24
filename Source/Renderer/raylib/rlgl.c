@@ -1576,7 +1576,7 @@ void rlglInit(int width, int height) {
 	glEnable(GL_CULL_FACE); // Enable backface culling
 
 	// Init state: Cubemap seamless
-#if defined(GRAPHICS_API_OPENGL_33)
+#if defined(GRAPHICS_API_OPENGL_33) && !defined(__EMSCRIPTEN__)
 	glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS); // Seamless cubemaps (not supported on OpenGL ES 2.0)
 #endif
 
@@ -1597,7 +1597,9 @@ void rlglInit(int width, int height) {
 
 	// Init state: Color/Depth buffers clear
 	glClearColor(0.0f, 0.0f, 0.0f, 1.0f); // Set clear color (black)
+#ifndef __EMSCRIPTEN__
 	glClearDepth(1.0f); // Set clear depth value (default)
+#endif
 	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT); // Clear color and depth buffers (depth buffer required for 3D)
 }
 
@@ -2533,7 +2535,7 @@ unsigned int rlLoadTexture(const void* data, int width, int height, int format, 
 				glCompressedTexImage2D(GL_TEXTURE_2D, i, glInternalFormat, mipWidth, mipHeight, 0, mipSize, dataPtr);
 #endif
 
-#if defined(GRAPHICS_API_OPENGL_33)
+#if defined(GRAPHICS_API_OPENGL_33) && !defined(__EMSCRIPTEN__)
 			if (format == RL_PIXELFORMAT_UNCOMPRESSED_GRAYSCALE) {
 				GLint swizzleMask[] = {GL_RED, GL_RED, GL_RED, GL_ONE};
 				glTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_RGBA, swizzleMask);
@@ -2617,7 +2619,11 @@ unsigned int rlLoadTextureDepth(int width, int height, bool useRenderBuffer) {
 
 	// NOTE: We let the implementation to choose the best bit-depth
 	// Possible formats: GL_DEPTH_COMPONENT16, GL_DEPTH_COMPONENT24, GL_DEPTH_COMPONENT32 and GL_DEPTH_COMPONENT32F
+#ifdef __EMSCRIPTEN__
+	unsigned int glInternalFormat = GL_DEPTH_COMPONENT24;
+#else
 	unsigned int glInternalFormat = GL_DEPTH_COMPONENT;
+#endif
 
 #if (defined(GRAPHICS_API_OPENGL_ES2) || defined(GRAPHICS_API_OPENGL_ES3))
 	// WARNING: WebGL platform requires unsized internal format definition (GL_DEPTH_COMPONENT)
@@ -4412,7 +4418,11 @@ static void rlLoadShaderDefault(void) {
 	    "varying vec2 fragTexCoord;         \n"
 	    "varying vec4 fragColor;            \n"
 #elif defined(GRAPHICS_API_OPENGL_33)
+#ifdef __EMSCRIPTEN__
+	    "#version 300 es\nprecision highp float;\n"
+#else
 	    "#version 330                       \n"
+#endif
 	    "in vec3 vertexPosition;            \n"
 	    "in vec2 vertexTexCoord;            \n"
 	    "in vec4 vertexColor;               \n"
@@ -4460,12 +4470,20 @@ static void rlLoadShaderDefault(void) {
 	    "    gl_FragColor = texelColor*colDiffuse*fragColor;      \n"
 	    "}                                  \n";
 #elif defined(GRAPHICS_API_OPENGL_33)
+#ifdef __EMSCRIPTEN__
+	    "#version 300 es\nprecision highp float;\n"
+#else
 	    "#version 330       \n"
+#endif
 	    "in vec2 fragTexCoord;              \n"
 	    "in vec4 fragColor;                 \n"
 	    "out vec4 finalColor;               \n"
 	    "uniform sampler2D texture0;        \n"
+#ifdef __EMSCRIPTEN__
+	    "uniform vec4 colDiffuse;           \n"
+#else
 	    "uniform vec4 colDiffuse = vec4(1.0);           \n"
+#endif
 	    "void main()                        \n"
 	    "{                                  \n"
 	    "    vec4 texelColor = texture(texture0, fragTexCoord);   \n"
@@ -4509,6 +4527,12 @@ static void rlLoadShaderDefault(void) {
 
 	if (RLGL.State.defaultShaderId > 0) {
 		TRACELOG(RL_LOG_INFO, "SHADER: [ID %i] Default shader loaded successfully", RLGL.State.defaultShaderId);
+#ifdef __EMSCRIPTEN__
+		// GLSL ES has no uniform initializers, so set the default here.
+		glUseProgram(RLGL.State.defaultShaderId);
+		glUniform4f(glGetUniformLocation(RLGL.State.defaultShaderId, "colDiffuse"), 1.0f, 1.0f, 1.0f, 1.0f);
+		glUseProgram(0);
+#endif
 
 		// Set default shader locations: attributes locations
 		RLGL.State.defaultShaderLocs[RL_SHADER_LOC_VERTEX_POSITION] = glGetAttribLocation(RLGL.State.defaultShaderId, RL_DEFAULT_SHADER_ATTRIB_NAME_POSITION);

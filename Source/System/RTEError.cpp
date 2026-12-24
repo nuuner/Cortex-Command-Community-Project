@@ -1,3 +1,6 @@
+#ifdef __EMSCRIPTEN__
+#include <sys/utsname.h>
+#endif
 #include "RTEError.h"
 
 #include "WindowMan.h"
@@ -363,6 +366,10 @@ void RTEError::UnhandledExceptionFunc(const std::string& description, const std:
 }
 
 void RTEError::AbortFunc(const std::string& description, const std::source_location& srcLocation) {
+#ifdef __EMSCRIPTEN__
+	std::fprintf(stderr, "Abort at %s:%d %s\n", srcLocation.file_name(), static_cast<int>(srcLocation.line()), description.c_str());
+	std::abort();
+#endif
 	s_CurrentlyAborting = true;
 
 	if (!System::IsInExternalModuleValidationMode()) {

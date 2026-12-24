@@ -228,6 +228,24 @@ void ScenarioActivityConfigGUI::ResetActivityConfigBox() {
 	if (const Icon* disabledTeamIcon = dynamic_cast<const Icon*>(g_PresetMan.GetEntityPreset("Icon", "Disabled Team"))) {
 		m_TeamIconBoxes.at(TeamRows::DisabledTeam)->SetDrawImage(new AllegroBitmap(disabledTeamIcon->GetBitmaps32()[0]));
 	}
+
+#ifdef __EMSCRIPTEN__
+	// The grid is hard to hit with a finger, so start with player one on the first free team against the CPU.
+	if (UInputMan::TouchControlsShown()) {
+		bool playerHasTeam = false;
+		for (int team = Activity::Teams::TeamOne; team < Activity::Teams::MaxTeamCount; ++team) {
+			if (!m_SelectedActivity->TeamActive(team) || team == m_LockedCPUTeam) {
+				continue;
+			}
+			if (!playerHasTeam) {
+				playerHasTeam = true;
+				HandleClickOnPlayerTeamSetupCell(Players::PlayerOne, team);
+			} else if (m_LockedCPUTeam == Activity::Teams::NoTeam && m_PlayerBoxes.at(PlayerColumns::PlayerCPU).at(team)->GetDrawType() != GUICollectionBox::Image) {
+				HandleClickOnPlayerTeamSetupCell(PlayerColumns::PlayerCPU, team);
+			}
+		}
+	}
+#endif
 }
 
 void ScenarioActivityConfigGUI::StartGame() {

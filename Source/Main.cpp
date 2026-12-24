@@ -59,6 +59,10 @@
 
 #include "imgui_impl_sdl3.h"
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
+
 #ifdef _WIN32
 #include "windows.h"
 #endif
@@ -335,6 +339,9 @@ void RunMenuLoop() {
 		g_ConsoleMan.Draw(g_FrameMan.GetBackBuffer32());
 		g_WindowMan.GetScreenBuffer()->End();
 		g_WindowMan.UploadFrame();
+#ifdef __EMSCRIPTEN__
+		return; // RunBrowserFrame comes back here for the next frame.
+#endif
 	}
 
 	g_MenuMan.SetIsInMenuScreen(false);
@@ -352,6 +359,14 @@ void RunGameLoop() {
 	if (g_ActivityMan.ActivitySetToRestart()) {
 		g_LoadingScreen.DrawLoadingSplash();
 		g_WindowMan.UploadFrame();
+#ifdef __EMSCRIPTEN__
+		// The browser only shows the splash once this frame ends, so start the activity in the next one.
+		static bool s_SplashShown = false;
+		s_SplashShown = !s_SplashShown;
+		if (s_SplashShown) {
+			return;
+		}
+#endif
 		if (!g_ActivityMan.RestartActivity()) {
 			// This doesn't work.
 			// Somewhat related to https://github.com/cortex-command-community/Cortex-Command-Community-Project-Source/issues/472
@@ -359,6 +374,13 @@ void RunGameLoop() {
 			// g_MenuMan.GetTitleScreen()->SetTitleTransitionState(TitleScreen::TitleTransition::ScrollingFadeIn);
 		}
 	}
+
+#ifdef __EMSCRIPTEN__
+	if (g_ActivityMan.ActivitySetToResume()) {
+		g_ActivityMan.ResumeActivity();
+		g_PerformanceMan.ResetSimUpdateTimer();
+	}
+#endif
 
 	long long updateStartTime = 0;
 	long long updateTotalTime = 0;
@@ -439,6 +461,12 @@ void RunGameLoop() {
 					RunMenuLoop();
 				}
 			}
+#ifdef __EMSCRIPTEN__
+			// The menus and the loading splash need frames of their own. The start of this function does the restart or resume.
+			if (g_MenuMan.GetIsInMenuScreen() || g_ActivityMan.ActivitySetToRestart() || g_ActivityMan.ActivitySetToResume()) {
+				return;
+			}
+#endif
 			if (g_ActivityMan.ActivitySetToRestart()) {
 				g_LoadingScreen.DrawLoadingSplash();
 				g_WindowMan.UploadFrame();
@@ -465,8 +493,47 @@ void RunGameLoop() {
 
 		drawTotalTime = g_TimerMan.GetAbsoluteTime() - drawStartTime;
 		g_PerformanceMan.UpdateMSPF(updateTotalTime, drawTotalTime);
+#ifdef __EMSCRIPTEN__
+		return; // RunBrowserFrame comes back here for the next frame.
+#endif
 	}
 }
+
+/// <summary>
+/// Waits for the threads and destroys everything.
+/// </summary>
+/// <returns>The exit code.</returns>
+int ShutDown() {
+	g_ThreadMan.GetPriorityThreadPool().wait_for_tasks();
+	g_ThreadMan.GetBackgroundThreadPool().wait_for_tasks();
+
+	DeterminismChecker::Stop();
+
+	DestroyManagers();
+
+	allegro_exit();
+	SDL_Quit();
+
+	return DeterminismChecker::HasDiverged() ? EXIT_FAILURE : EXIT_SUCCESS;
+}
+
+#ifdef __EMSCRIPTEN__
+/// <summary>
+/// Runs one frame of the menus or the game. A page can't be blocked by a loop, so the browser calls this for every frame.
+/// </summary>
+void RunBrowserFrame() {
+	if (System::IsSetToQuit()) {
+		emscripten_cancel_main_loop();
+		std::exit(ShutDown());
+	}
+	if (g_MenuMan.GetIsInMenuScreen()) {
+		RunMenuLoop();
+	} else {
+		RunGameLoop();
+	}
+	EM_ASM({ Module.onFrame?.(); });
+}
+#endif
 
 /// <summary>
 /// Self-invoking lambda that installs exception handlers before Main is executed.
@@ -536,20 +603,14 @@ int main(int argc, char** argv) {
 			RunMenuLoop();
 		}
 
+#ifdef __EMSCRIPTEN__
+		emscripten_set_main_loop(RunBrowserFrame, 0, false);
+		return EXIT_SUCCESS;
+#endif
 		RunGameLoop();
 	}
 
-	g_ThreadMan.GetPriorityThreadPool().wait_for_tasks();
-	g_ThreadMan.GetBackgroundThreadPool().wait_for_tasks();
-
-	DeterminismChecker::Stop();
-
-	DestroyManagers();
-
-	allegro_exit();
-	SDL_Quit();
-
-	return DeterminismChecker::HasDiverged() ? EXIT_FAILURE : EXIT_SUCCESS;
+	return ShutDown();
 }
 
 #ifdef _WIN32

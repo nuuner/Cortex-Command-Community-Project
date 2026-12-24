@@ -43,6 +43,16 @@
 #include <filesystem>
 #include <atomic>
 #include <execution>
+#ifdef __EMSCRIPTEN__
+// Emscripten's libc++ has no parallel algorithms, so run them serially.
+namespace std {
+	namespace execution {
+		struct SerialPolicy {};
+		inline constexpr SerialPolicy par_unseq;
+	} // namespace execution
+	template <class Iterator, class Function> void for_each(execution::SerialPolicy, Iterator first, Iterator last, Function function) { std::for_each(first, last, function); }
+} // namespace std
+#endif
 #include <source_location>
 #include <regex>
 #include <future>

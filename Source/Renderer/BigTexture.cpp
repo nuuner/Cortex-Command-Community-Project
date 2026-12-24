@@ -35,17 +35,19 @@ BigTexture::BigTexture(BITMAP* bitmap) {
 			    regionWidth,
 			    regionHeight);
 			m_Textures.emplace_back(
-			    rlLoadTexture(nullptr, regionWidth, regionHeight, PIXELFORMAT_UNCOMPRESSED_GRAYSCALE, 1),
+			    rlLoadTexture(nullptr, regionWidth, regionHeight, format, 1),
 			    regionWidth,
 			    regionHeight,
 			    1,
 			    format);
+#ifndef __EMSCRIPTEN__
 			GLuint uploadBuffer;
 			glGenBuffers(1, &uploadBuffer);
 			glBindBuffer(GL_PIXEL_UNPACK_BUFFER, uploadBuffer);
 			glBufferData(GL_PIXEL_UNPACK_BUFFER, regionWidth * regionHeight * bytesPerPixel + 1, NULL, GL_STREAM_DRAW);
 			glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
 			m_UploadBuffers.emplace_back(uploadBuffer);
+#endif
 			width -= s_MaxGLTextureSize;
 		}
 		height -= s_MaxGLTextureSize;
@@ -108,6 +110,16 @@ void BigTexture::Update(const Box& updateRegion) {
 	for (int i = 0; i < m_Regions.size(); ++i) {
 		Box intersect = updateRegion.GetIntersection(m_Regions[i]);
 		if (!intersect.IsEmpty()) {
+#ifdef __EMSCRIPTEN__
+			// WebGL can't map buffers. Bitmap rows are contiguous, so upload the region straight from them.
+			const int x = intersect.m_Corner.GetFloorIntX();
+			const int y = intersect.m_Corner.GetFloorIntY();
+			glBindTexture(GL_TEXTURE_2D, m_Textures[i].id);
+			glPixelStorei(GL_UNPACK_ROW_LENGTH, m_Bitmap->w);
+			glTexSubImage2D(GL_TEXTURE_2D, 0, x % s_MaxGLTextureSize, y % s_MaxGLTextureSize, std::ceil(intersect.m_Width), std::ceil(intersect.m_Height),
+			                bytesPerPixel == 1 ? GL_RED : GL_RGBA, GL_UNSIGNED_BYTE, m_Bitmap->line[y] + x * bytesPerPixel);
+			glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+#else
 			glBindBuffer(GL_PIXEL_UNPACK_BUFFER, m_UploadBuffers[i]);
 			size_t pixelsSize = std::ceil(intersect.m_Width) * std::ceil(intersect.m_Height) * bytesPerPixel;
 			unsigned char* pixels = (unsigned char*)glMapBufferRange(GL_PIXEL_UNPACK_BUFFER, (intersect.m_Corner.GetFloorIntY() %s_MaxGLTextureSize) * m_Textures[i].width + intersect.m_Corner.GetFloorIntX() % s_MaxGLTextureSize, pixelsSize, GL_MAP_WRITE_BIT|GL_MAP_INVALIDATE_BUFFER_BIT);
@@ -135,7 +147,7 @@ void BigTexture::Update(const Box& updateRegion) {
 				GL_UNSIGNED_BYTE,
 				reinterpret_cast<void*>((intersect.m_Corner.GetFloorIntY() % s_MaxGLTextureSize) * m_Textures[i].width + intersect.m_Corner.GetFloorIntX() % s_MaxGLTextureSize)
 			);
-
+#endif
 			glBindTexture(GL_TEXTURE_2D, 0);
 			glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
 		}

@@ -150,6 +150,10 @@ void SceneEditorGUI::Destroy() {
 	Clear();
 }
 
+bool SceneEditorGUI::IsPickerVisible() const {
+	return m_pPicker && m_pPicker->IsVisible();
+}
+
 void SceneEditorGUI::SetController(Controller* pController) {
 	m_pController = pController;
 	m_PieMenu->SetMenuController(pController);

@@ -4,7 +4,11 @@
 #include "LuaObjectWrapper.h"
 #include "LuaMan.h"
 
+#ifdef __EMSCRIPTEN__
+#include "lstate.h"
+#else
 #include "lj_obj.h"
+#endif
 
 #include <atomic>
 
@@ -317,7 +321,12 @@ void LuaAdaptersScene::CalculatePathAsync(Scene* luaSelfObject, const luabridge:
 
 	// We can't keep the reference to the callback around on the C++ side, since it might belong to a temporary Lua thread that's gone by the time the path is done.
 	// As such, we need to store this function somewhere safely within our Lua state for us to access later when we need it
-	lua_State* luaState = mainthread(G(callback.state())); // Get the main thread for the state, in case we're a temp lua thread
+	// Get the main thread for the state, in case we're a temp lua thread
+#ifdef __EMSCRIPTEN__
+	lua_State* luaState = G(callback.state())->mainthread;
+#else
+	lua_State* luaState = mainthread(G(callback.state()));
+#endif
 
 	static std::atomic<int> currentCallbackId{0};
 	int thisCallbackId = currentCallbackId.fetch_add(1, std::memory_order_relaxed);

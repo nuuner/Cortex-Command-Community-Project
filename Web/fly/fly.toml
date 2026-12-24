@@ -1,0 +1,24 @@
+# https://cccp-web.fly.dev is deployed from the cccp-web branch only, with everything committed:
+#   uv run --no-project python Web/build.py
+#   uv run --no-project python Web/pack.py
+#   cd build-web/fly && fly deploy --ha=false   (without --ha=false Fly makes a second machine)
+app = 'cccp-web'
+primary_region = 'fra'
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # Sleep when nobody is downloading and wake up for the next visitor. A game that has loaded only needs the server for new sounds.
+  auto_stop_machines = 'suspend'
+  auto_start_machines = true
+  min_machines_running = 0
+
+  # One small machine can handle many downloads. More than this wait their turn.
+  [http_service.concurrency]
+    type = 'requests'
+    soft_limit = 200
+    hard_limit = 400
+
+[[vm]]
+  size = 'shared-cpu-1x'
+  memory = '256mb'

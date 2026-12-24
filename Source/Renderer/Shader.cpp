@@ -153,6 +153,13 @@ bool Shader::CompileShader(GLuint shaderID, const std::string& filename, std::st
 
 	std::string dataString = dataStream.str();
 
+#ifdef __EMSCRIPTEN__
+	// WebGL2 takes GLSL ES 3.00, where default precisions have to come after any #extension lines.
+	dataString.replace(dataString.find("#version 330 core"), 17, "#version 300 es");
+	const size_t lastDirective = std::max(dataString.rfind("#extension") + 1, dataString.find("#version") + 1);
+	dataString.insert(dataString.find('\n', lastDirective) + 1, "precision highp float;\nprecision highp int;\nprecision highp sampler2D;\n");
+	dataString.erase(0, dataString.find("#version"));
+#endif
 	const char* data = dataString.c_str();
 
 	GL_CHECK(glShaderSource(shaderID, 1, &data, nullptr));

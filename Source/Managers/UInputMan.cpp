@@ -12,6 +12,17 @@
 #include "Icon.h"
 #include "GameActivity.h"
 #include "System.h"
+#ifdef __EMSCRIPTEN__
+#include "ACrab.h"
+#include "AHuman.h"
+#include "CameraMan.h"
+#include "HDFirearm.h"
+#include "MovableMan.h"
+#include "PieMenu.h"
+#include "SceneEditorGUI.h"
+#include "Turret.h"
+#include <emscripten.h>
+#endif
 
 #include <SDL3/SDL.h>
 #include <array>
@@ -19,6 +30,16 @@
 #include <unordered_map>
 
 using namespace RTE;
+
+#ifdef __EMSCRIPTEN__
+// Web/touch.js draws the touch controls and plays the part of a gamepad. All it needs from the game is what the player is doing.
+EM_JS(bool, TouchControlsEnabled, (), { return !!Module.touch; });
+EM_JS(int, ReportToTouchControls, (int mode, int useful, int ring, float pieX, float pieY), {
+	return Module.touch.report(mode, useful, ring, pieX, pieY);
+});
+EM_JS(double, TouchMapValue, (int which), { return Module.touch.map[which]; });
+EM_JS(void, ConfirmTouchControls, (), { Module.touch.confirm(); });
+#endif
 
 std::vector<Gamepad> UInputMan::s_PrevJoystickStates(Players::MaxPlayerCount);
 std::vector<Gamepad> UInputMan::s_ChangedJoystickStates(Players::MaxPlayerCount);
@@ -473,6 +494,12 @@ bool UInputMan::AnyMouseButtonPress(SDL_MouseID mouseID) const {
 }
 
 void UInputMan::TrapMousePos(bool trap, int whichPlayer) {
+#ifdef __EMSCRIPTEN__
+	// Capturing the pointer takes touches away from the touch controls.
+	if (TouchControlsEnabled()) {
+		return;
+	}
+#endif
 	if (whichPlayer == Players::NoPlayer) {
 		m_TrapMousePos = trap;
 		SDL_SetWindowRelativeMouseMode(g_WindowMan.GetWindow(), trap);
@@ -1024,7 +1051,148 @@ void UInputMan::HandleInputEvent(const SDL_Event& inputEvent) {
 	}
 }
 
+#ifdef __EMSCRIPTEN__
+bool UInputMan::TouchControlsShown() { return TouchControlsEnabled(); }
+
+void UInputMan::UpdateTouchTrigger(const std::vector<const HDFirearm*>& guns) {
+	static bool s_HasFired = false;
+	static int s_QuietUpdates = 0;
+	m_TouchTriggerReleased = false;
+	if (!ElementHeld(Players::PlayerOne, InputElements::INPUT_FIRE)) {
+		s_HasFired = false;
+		s_QuietUpdates = 0;
+		return;
+	}
+	bool allReady = true;
+	bool singleShotReady = false;
+	for (const HDFirearm* gun: guns) {
+		// Pulling the trigger again makes a grapple gun let go.
+		if (!gun || gun->IsInGroup("Tools")) {
+			continue;
+		}
+		s_HasFired = s_HasFired || gun->FiredFrame();
+		allReady = allReady && gun->CanFire() && !gun->FiredFrame(); // The fastest guns are ready again before the next update.
+		singleShotReady = singleShotReady || (!gun->IsFullAuto() && gun->CanFire());
+	}
+	s_QuietUpdates = allReady ? s_QuietUpdates + 1 : 0;
+	// Burst weapons are automatic ones that their script stops. It only takes another pull once 100 ms have passed since the gun was ready.
+	constexpr int c_BurstPause = 8;
+	if (s_HasFired && (singleShotReady || s_QuietUpdates > c_BurstPause)) {
+		m_TouchTriggerReleased = true;
+		s_HasFired = false;
+		s_QuietUpdates = 0;
+	}
+}
+
+void UInputMan::UpdateTouchControls() {
+	if (!TouchControlsEnabled()) {
+		return;
+	}
+	enum TouchMode { Menu, Play, Cursor, LandingZone, Edit, Over, Select }; // Same order as in Web/touch.js.
+	enum TouchButton { Reload = 1, Swap = 2, PickUp = 4 };
+	enum TouchRequest { CloseSecondRing = 1, StartSelect = 2, MapTapped = 4, MoveCursor = 8 };
+	enum TouchRing { First, LeadsToSecond, Second }; // Where the pie menu's cursor is.
+
+	InputScheme& scheme = m_ControlScheme[Players::PlayerOne];
+	static bool s_SchemeIsSet = false;
+	if (!s_SchemeIsSet) {
+		s_SchemeIsSet = true;
+		scheme.SetPreset(InputScheme::InputPreset::PresetGamepadXbox360);
+		// The preset has no buttons for these, so take the ones that the sticks make redundant.
+		scheme.SetJoyButtonMapping(InputElements::INPUT_AIM, JoyButtons::JOY_NONE);
+		scheme.SetJoyButtonMapping(InputElements::INPUT_WEAPON_RELOAD, SDL_GAMEPAD_BUTTON_WEST);
+		scheme.SetJoyButtonMapping(InputElements::INPUT_JUMP, JoyButtons::JOY_NONE);
+		scheme.SetJoyButtonMapping(InputElements::INPUT_WEAPON_CHANGE_NEXT, SDL_GAMEPAD_BUTTON_NORTH);
+		scheme.SetJoyButtonMapping(InputElements::INPUT_PRONE, JoyButtons::JOY_NONE);
+		scheme.SetJoyButtonMapping(InputElements::INPUT_WEAPON_PICKUP, SDL_GAMEPAD_BUTTON_RIGHT_STICK);
+	}
+
+	TouchMode mode = Menu;
+	std::vector<const HDFirearm*> guns;
+	int useful = 0;
+	TouchRing ring = First;
+	PieMenu* pieMenu = nullptr;
+	Vector piePos;
+	GameActivity* activity = dynamic_cast<GameActivity*>(g_ActivityMan.GetActivity());
+	if (activity && g_ActivityMan.IsInActivity() && !g_MenuMan.GetIsInMenuScreen() && !activity->IsPointerMenuOpen(Players::PlayerOne)) {
+		const Activity::ActivityState state = activity->GetActivityState();
+		const Activity::ViewState view = activity->GetViewState(Players::PlayerOne);
+		if (state == Activity::ActivityState::Over) {
+			mode = Over;
+		} else if (view == Activity::ViewState::LandingZoneSelect) {
+			mode = LandingZone;
+		} else if (state == Activity::ActivityState::Editing || state == Activity::ActivityState::PreGame) {
+			mode = Edit;
+		} else if (view == Activity::ViewState::Observe || view == Activity::ViewState::AIGoToPoint || view == Activity::ViewState::UnitSelectCircle) {
+			mode = Cursor;
+		} else if (view == Activity::ViewState::ActorSelect) {
+			mode = Select;
+		} else {
+			mode = Play; // The game stays in the view states of the other AI orders, but plays on as normal.
+		}
+		pieMenu = mode == Edit ? activity->GetEditorGUI(Players::PlayerOne)->GetPieMenu() : nullptr;
+		if (Actor* actor = activity->GetControlledActor(Players::PlayerOne); mode != Edit && actor && g_MovableMan.IsActor(actor)) {
+			pieMenu = actor->GetPieMenu();
+			if (const AHuman* human = dynamic_cast<const AHuman*>(actor)) {
+				guns = {dynamic_cast<const HDFirearm*>(human->GetEquippedItem()), dynamic_cast<const HDFirearm*>(human->GetEquippedBGItem())};
+				const HeldDevice* held = dynamic_cast<const HeldDevice*>(human->GetEquippedItem());
+				useful = (held && !held->IsFull() ? Reload : 0) | (human->GetInventorySize() > 0 ? Swap : 0) | (human->GetItemInReach() ? PickUp : 0);
+			} else if (const ACrab* crab = dynamic_cast<const ACrab*>(actor)) {
+				useful = Reload;
+				if (crab->GetTurret()) {
+					for (const HeldDevice* mounted: crab->GetTurret()->GetMountedDevices()) {
+						guns.push_back(dynamic_cast<const HDFirearm*>(mounted));
+					}
+				}
+			}
+		}
+		if (pieMenu) {
+			const Vector halfScreen(static_cast<float>(g_FrameMan.GetPlayerFrameBufferWidth(Players::PlayerOne)) / 2.0F, static_cast<float>(g_FrameMan.GetPlayerFrameBufferHeight(Players::PlayerOne)) / 2.0F);
+			const Vector screenCenter = g_CameraMan.GetOffset(activity->ScreenOfPlayer(Players::PlayerOne)) + halfScreen;
+			piePos = halfScreen + g_SceneMan.ShortestDistance(screenCenter, pieMenu->GetPos(), true);
+			ring = pieMenu->HasSubPieMenuOpen() ? Second : pieMenu->IsHoveringSubPieMenu() ? LeadsToSecond : First;
+		}
+	}
+	UpdateTouchTrigger(guns);
+	// Menus take taps as mouse clicks, everything else goes through the sticks.
+	scheme.SetDevice(mode == Menu ? InputDevice::DEVICE_MOUSE_KEYB : InputDevice::DEVICE_GAMEPAD_1);
+	const int requests = ReportToTouchControls(mode, useful, ring, piePos.m_X, piePos.m_Y);
+	if (pieMenu && requests & CloseSecondRing) {
+		pieMenu->CloseSubPieMenu();
+	}
+	if (mode == Play && requests & StartSelect) {
+		activity->StartActorSelect(Players::PlayerOne);
+	} else if (mode == Select) {
+		const int screen = activity->ScreenOfPlayer(Players::PlayerOne);
+		const Vector offset = g_CameraMan.GetOffset(screen);
+		const Vector dragged(static_cast<float>(TouchMapValue(0)), static_cast<float>(TouchMapValue(1)));
+		if (requests & MapTapped) {
+			// A finger is coarse, so any actor this close to it is meant. Elsewhere the view goes to that spot.
+			Vector spot = offset + Vector(static_cast<float>(TouchMapValue(2)), static_cast<float>(TouchMapValue(3)));
+			Vector distance;
+			if (const Actor* actor = g_MovableMan.GetClosestTeamActor(activity->GetTeamOfPlayer(Players::PlayerOne), Players::PlayerOne, spot, 40, distance, true)) {
+				spot = actor->GetPos();
+				ConfirmTouchControls();
+			}
+			activity->SetActorSelectCursor(spot, Players::PlayerOne);
+		} else if (requests & MoveCursor) {
+			activity->SetActorSelectCursor(activity->GetActorSelectCursor(Players::PlayerOne) + dragged, Players::PlayerOne);
+		} else if (!dragged.IsZero()) {
+			// Move the view along right away, so that the map sticks to the finger. The cursor is its middle, which can't get closer to the map's ends than half a screen.
+			g_CameraMan.SetOffset(offset + dragged, screen);
+			const Vector half(static_cast<float>(g_FrameMan.GetPlayerFrameBufferWidth(Players::PlayerOne)) / 2.0F, static_cast<float>(g_FrameMan.GetPlayerFrameBufferHeight(Players::PlayerOne)) / 2.0F);
+			const Vector middle = g_CameraMan.GetOffset(screen) + half;
+			g_CameraMan.SetScrollTarget(middle, 0.1F, screen); // Or it would first pull back towards the old one.
+			activity->SetActorSelectCursor(middle, Players::PlayerOne);
+		}
+	}
+}
+#endif
+
 int UInputMan::Update() {
+#ifdef __EMSCRIPTEN__
+	UpdateTouchControls();
+#endif
 	for (auto& [mouseID, mouse]: m_MouseStates) {
 		mouse.relativeMotion *= m_MouseSensitivity;
 	}

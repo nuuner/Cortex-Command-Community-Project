@@ -11,9 +11,9 @@ layout(blend_support_all_equations) out;
 out vec4 FragColor;
 uniform sampler2D rteTexture;
 uniform sampler2D rtePalette;
-uniform vec4 rteColor = vec4(1.0);
-uniform bool rteBlendInvert = false;
-uniform bool drawMasked = false;
+uniform vec4 rteColor;
+uniform bool rteBlendInvert;
+uniform bool drawMasked;
 
 
 // Palette entries must be fetched exactly; smoothing the lookup coordinate let neighbouring entries bleed through (e.g. dark index 100 drawn as near-white 99).
@@ -23,7 +23,7 @@ vec4 paletteColor(float index) {
 
 void main() {
 	float red = texture(rteTexture, textureUV).r;
-	if (red==0 && drawMasked) {
+	if (red == 0.0 && drawMasked) {
 		discard;
 	}
 	if (!rteBlendInvert) {

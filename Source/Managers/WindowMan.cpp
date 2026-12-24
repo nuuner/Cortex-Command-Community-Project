@@ -125,8 +125,16 @@ void WindowMan::Initialize() {
 
 	SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
 	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+#ifdef __EMSCRIPTEN__
+	SDL_SetHint(SDL_HINT_EMSCRIPTEN_ASYNCIFY, "0"); // The browser calls the game for every frame, so nothing may wait.
+	SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1"); // Touch controls sit next to the canvas, so using them can take the focus off it.
+	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+	SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 0); // Otherwise the page shows through the game.
+	SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+#else
 	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
 	SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+#endif
 	CreatePrimaryWindow();
 	InitializeOpenGL();
 
@@ -138,7 +146,11 @@ void WindowMan::Initialize() {
 
 	ImGui::StyleColorsDark();
 	ImGui_ImplSDL3_InitForOpenGL(m_PrimaryWindow.get(), m_GLContext.get());
+#ifdef __EMSCRIPTEN__
+	ImGui_ImplOpenGL3_Init("#version 300 es");
+#else
 	ImGui_ImplOpenGL3_Init("#version 330 core");
+#endif
 	ImGui_ImplOpenGL3_NewFrame();
 	ImGui_ImplSDL3_NewFrame();
 	ImGui::NewFrame();
@@ -243,6 +255,9 @@ void WindowMan::InitializeOpenGL() {
 #endif
 
 	rlLoadExtensions((void*)SDL_GL_GetProcAddress);
+#ifdef __EMSCRIPTEN__
+	gladUninstallGLDebug(); // It calls glGetError around every GL call, which stalls the GPU in a browser. WebGL logs errors by itself.
+#endif
 	rlglInit(m_ResX, m_ResY);
 
 	GL_CHECK(glEnable(GL_BLEND));
@@ -258,6 +273,9 @@ void WindowMan::InitializeOpenGL() {
 
 void WindowMan::CreateBackBufferTexture() {
 	m_ScreenBuffer = std::make_unique<RenderTarget>(FloatRect(0, 0, m_ResX, m_ResY), FloatRect(0, 0, m_ResX, m_ResY));
+#ifdef __EMSCRIPTEN__
+	m_CompositeBuffer = std::make_unique<RenderTarget>(FloatRect(0, 0, m_ResX, m_ResY), FloatRect(0, 0, m_ResX, m_ResY));
+#endif
 	GL_CHECK(glBindTexture(GL_TEXTURE_2D, m_BackBuffer32Texture));
 	GL_CHECK(glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, m_ResX, m_ResY, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr));
 	GL_CHECK(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR));
@@ -437,11 +455,14 @@ void WindowMan::ValidateResolution(int& resX, int& resY, float& resMultiplier) c
 		resMultiplier = 1.0f;
 		RTEError::ShowMessageBox("Resolution too low, overriding to fit!");
 		g_SettingsMan.SetSettingsNeedOverwrite();
-	} else if (resMultiplier > m_MaxResMultiplier) {
+	}
+#ifndef __EMSCRIPTEN__ // The page scales the game to fit, also below its own resolution.
+	else if (resMultiplier > m_MaxResMultiplier) {
 		resMultiplier = 1.0f;
 		RTEError::ShowMessageBox("Resolution multiplier too high, overriding to fit!");
 		g_SettingsMan.SetSettingsNeedOverwrite();
 	}
+#endif
 }
 
 void WindowMan::SetViewportLetterboxed() {
@@ -761,7 +782,11 @@ void WindowMan::ClearBackbuffer(bool clearFrameMan) {
 
 void WindowMan::UploadFrame() {
 
+#ifdef __EMSCRIPTEN__
+	m_CompositeBuffer->Begin(true);
+#else
 	m_ScreenBuffer->Begin(g_ActivityMan.IsInActivity());
+#endif
 
 	rlDisableDepthTest();
 	rlDisableColorBlend();
@@ -782,7 +807,13 @@ void WindowMan::UploadFrame() {
 		DrawTextureRec(m_ScreenBuffer->GetColorTexture(), {0.0f, 0.0f, static_cast<float>(m_ResX), -static_cast<float>(m_ResY)}, {0, 0}, {255, 255, 255, 255});
 	}
 	m_ScreenBlitShader->End();
+#ifdef __EMSCRIPTEN__
+	m_CompositeBuffer->End();
+	const Texture2D frame = m_CompositeBuffer->GetColorTexture();
+#else
 	m_ScreenBuffer->End();
+	const Texture2D frame = m_ScreenBuffer->GetColorTexture();
+#endif
 
 	rlDisableColorBlend();
 	if (m_MultiDisplayWindows.empty()) {
@@ -792,7 +823,7 @@ void WindowMan::UploadFrame() {
 		rlMatrixMode(RL_MODELVIEW);
 		rlLoadIdentity();
 		GL_CHECK(glViewport(m_PrimaryWindowViewport->x, m_PrimaryWindowViewport->y, m_PrimaryWindowViewport->w, m_PrimaryWindowViewport->h));
-		DrawTextureRec(m_ScreenBuffer->GetColorTexture(), {0.0f, 0.0f, static_cast<float>(m_ResX), static_cast<float>(-m_ResY)}, {0.0f, 0.0f}, {255, 255, 255, 255});
+		DrawTextureRec(frame, {0.0f, 0.0f, static_cast<float>(m_ResX), static_cast<float>(-m_ResY)}, {0.0f, 0.0f}, {255, 255, 255, 255});
 		rlDrawRenderBatchActive();
 	} else {
 		for (size_t i = 0; i < m_MultiDisplayWindows.size(); ++i) {
@@ -806,7 +837,7 @@ void WindowMan::UploadFrame() {
 			rlLoadIdentity();
 			rlOrtho(0, windowW, windowH, 0, -1.0, 1.0);
 
-			DrawTexture(m_ScreenBuffer->GetColorTexture(), 0, 0, {255, 255, 255, 255});
+			DrawTexture(frame, 0, 0, {255, 255, 255, 255});
 			rlDrawRenderBatchActive();
 		}
 	}

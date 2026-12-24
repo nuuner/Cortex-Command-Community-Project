@@ -1,0 +1,118 @@
+/* The game's small font, crisp at multiples of 10px. */
+@font-face { font-family: Cortex; src: url(font.woff2); }
+:root { --outline: 0 0 3px #000, 0 0 3px #000, 0 1px 0 #000; }
+html, body { margin: 0; height: 100%; background: #000; color: #ccc; font: 20px/1 Cortex, monospace; }
+body { display: grid; place-items: center; }
+canvas { image-rendering: pixelated; outline: 0; }
+/* Above everything, so that errors show during the game too. */
+#loading { position: fixed; left: 0; right: 0; bottom: calc(env(safe-area-inset-bottom) + 19px); z-index: 4; display: grid; justify-items: center; gap: 10px; text-align: center; text-shadow: var(--outline); pointer-events: none; }
+#status { margin: 0; }
+#bar { width: min(420px, 70vw); height: 10px; padding: 2px; border: 2px solid #f5c93d; background: #1c2028; background-clip: padding-box; overflow: clip; overflow-clip-margin: content-box; }
+#bar i { display: block; height: 100%; background: #f5c93d; transform-origin: left; transform: scaleX(var(--done, 0)); }
+/* Only a moving transform keeps going while the page is busy. */
+#bar.busy i { width: 30%; transform: none; animation: busy 1.2s linear infinite; }
+@keyframes busy { from { transform: translateX(-100%); } to { transform: translateX(334%); } }
+#rotate, [hidden] { display: none !important; }
+
+.touch, .touch body {
+  position: fixed; inset: 0; height: auto; overflow: hidden; overscroll-behavior: none; touch-action: none;
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
+}
+/* Keep the picture clear of notches. */
+.touch body { inset: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left); }
+.touch canvas.fit { width: min(100%, 100vh * var(--ratio)) !important; width: min(100%, 100dvh * var(--ratio)) !important; height: auto !important; aspect-ratio: var(--ratio); }
+@media (orientation: portrait) {
+  .touch #rotate { display: grid !important; place-items: center; position: fixed; inset: 0; margin: 0; z-index: 3; background: #000; font-size: 20px; }
+  .touch:has(#play:not([hidden])) #rotate { display: none !important; }
+}
+
+#start {
+  position: fixed; inset: 0; z-index: 2; display: grid; place-content: center; justify-items: center; gap: 32px; padding-bottom: 92px;
+  background: #000 url(Data/Base.rte/GUIs/Title/Planet.png) center top 58vh / 1100px no-repeat; text-align: center;
+}
+#start h1 { margin: 0; }
+#start img { display: block; width: min(524px, 80vw); height: auto; }
+#start p { position: absolute; left: 16px; right: 16px; bottom: calc(env(safe-area-inset-bottom) + 74px); margin: 0; line-height: 1.2; text-wrap: balance; text-shadow: var(--outline); }
+#play {
+  min-width: 168px; padding: 15px 32px; border: 0; color: #1c2028; background: #f5c93d; font: 30px/1 Cortex, monospace; cursor: pointer;
+  box-shadow: 0 -4px #faea79, 0 4px #c68540, -4px 0 #f5c93d, 4px 0 #f5c93d; transition: transform .2s cubic-bezier(.3, 1.8, .5, 1);
+}
+#play:active { transform: translateY(3px) scale(.97); transition: none; }
+#play:focus-visible { outline: 2px solid #fff; outline-offset: 8px; }
+
+/* Buttons are tiles like the game's pie menu icons, in its colors: blue for weapons, yellow for commands, green to confirm, red to cancel. */
+#touch { --u: clamp(52px, 15vh, 76px); --pixel: 3px; --right: env(safe-area-inset-right, 0px); position: fixed; inset: 0; z-index: 1; font: 20px/1 Cortex, monospace; color: #fff; }
+@media (min-height: 600px) { #touch { --pixel: 4px; } }
+#touch > * { display: none; position: absolute; touch-action: none; }
+/* The button itself has to be what's touched, because its icon can change under the finger. */
+.icon { display: block; fill: currentColor; shape-rendering: crispEdges; pointer-events: none; }
+.zone { top: 20%; bottom: 0; width: 44%; }
+.zone.left { left: 0; }
+.zone.right { right: 0; }
+.stick {
+  --left: calc(env(safe-area-inset-left) + var(--u) * 1.5);
+  position: absolute; left: var(--left); top: calc(100% - var(--u) * 1.5); width: calc(var(--u) * 1.9); height: calc(var(--u) * 1.9); margin: calc(var(--u) * -.95);
+  box-sizing: border-box; border: 3px solid #fff5; border-radius: 50%; background: #1c202826; pointer-events: none;
+}
+.right .stick { left: calc(100% - var(--right) - var(--u) * 1.5); }
+.stick.held { border-color: #fff8; }
+.stick.hot { border-color: #ff6a1fb0; }
+.knob { --pixel: 2px; position: absolute; inset: 25%; display: grid; place-items: center; border-radius: 50%; color: #1c202899; background: #fff5; }
+.stick:not(.held) > .knob { transition: transform .2s cubic-bezier(.3, 1.6, .5, 1); }
+.held > .knob { background: #fff8; }
+.hot > .knob { background: #ff6a1fb0; }
+.hint { position: fixed; left: 0; right: 0; bottom: calc(env(safe-area-inset-bottom) / 2 + 12px); text-align: center; text-shadow: var(--outline); }
+.left .hint { margin-bottom: 26px; }
+.used .hint, #touch:not([data-mode=play]) .hint { display: none; }
+
+.button {
+  --tile: #fff; --size: calc(var(--u) * .9);
+  width: var(--size); height: var(--size); place-content: center; place-items: center; gap: 4px; background: #1c202880; opacity: .5;
+  box-shadow: 0 -3px var(--tile), 0 3px var(--tile), -3px 0 var(--tile), 3px 0 var(--tile);
+  transition: transform .22s cubic-bezier(.3, 2, .5, 1), background .22s, color .22s, opacity .22s; animation: appear .16s ease-out;
+}
+/* Pressing shows at once, letting go springs back. */
+.button.held { color: #1c2028; background: var(--tile); opacity: .9; transform: scale(.9); transition: none; }
+@keyframes appear { from { transform: scale(.7); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .button, .knob, #play { animation: none; transition: none !important; } }
+
+/* On an arc around the right stick, 40 degrees apart. --x and --y are the distance from its middle. */
+.reload, .swap, .pickup, .wheel-button, .confirm, .cancel {
+  right: calc(var(--right) + var(--u) * (1.5 - var(--x)) - var(--size) / 2); bottom: calc(var(--u) * (1.5 + var(--y)) - var(--size) / 2);
+}
+.reload { --x: -1.68; --y: -.78; --tile: #6ba6ee; }
+.swap { --x: -1.79; --y: .48; --tile: #6ba6ee; }
+.pickup { --x: -1.06; --y: 1.52; --tile: #6ba6ee; }
+.wheel-button { --x: .22; --y: 1.88; --size: var(--u); --tile: #f5c93d; }
+#touch:not(.wheel) > .wheel-button > .icon { --pixel: 2px; }
+.confirm { --x: 0; --y: 0; --size: calc(var(--u) * 1.4); --tile: #8fce55; }
+.confirm > .icon { --pixel: 4px; }
+.cancel { --x: -1.79; --y: .48; --tile: #ff7a55; }
+.pause { top: 11px; right: calc(var(--right) + 11px); width: 38px; height: 38px; }
+.pause > .icon, #touch:not([data-mode=select]) > .units > .icon { --pixel: 2px; }
+/* Centered above the left stick, as high as MENU on the other side. */
+.prev, .units, .next {
+  --x: 0px; --size: var(--u); --tile: #f5c93d; --wide: calc(var(--u) * .66);
+  left: calc(env(safe-area-inset-left) + var(--u) * 1.5 + var(--x) - var(--wide) / 2); bottom: calc(var(--u) * 2.88); width: var(--wide);
+}
+.units { --wide: var(--u); }
+.prev { --x: calc(var(--u) * -.83 - 9px); }
+.next { --x: calc(var(--u) * .83 + 9px); }
+[data-mode=edit] > .prev { --x: calc(var(--u) * -.33 - 4px); }
+[data-mode=edit] > .next { --x: calc(var(--u) * .33 + 4px); }
+.menu-zone, .wheel-zone, .over-zone, .map-zone { inset: 0; }
+.over-zone, .wheel-zone, .map-zone { place-items: end center; padding-bottom: 12px; text-shadow: var(--outline); }
+:is(.wheel-held > .wheel-zone, .units-held > .map-zone) { color: #0000; text-shadow: none; }
+
+[data-mode=menu] > .menu-zone, [data-mode=over] > .over-zone,
+[data-mode=play] > :is(.zone, .wheel-button, .prev, .units, .next, .pause),
+[data-mode=play].can-reload > .reload, [data-mode=play].can-swap > .swap, [data-mode=play].can-pickup > .pickup,
+:is([data-mode=cursor], [data-mode=landing]) > :is(.zone.left, .confirm, .cancel, .pause),
+[data-mode=select] > :is(.map-zone, .units, .confirm, .pause), .units-held > :is(.prev, .next, .wheel-base),
+[data-mode=edit] > :is(.zone.left, .confirm, .wheel-button, .prev, .next, .pause),
+.wheel > :is(.wheel-zone, .wheel-dot), .wheel-held > .wheel-base { display: grid !important; }
+.wheel:not(.wheel-held) > .wheel-dot { display: none !important; }
+.wheel > .wheel-button { z-index: 1; }
+.wheel-held > .wheel-button, .units-held > :is(.prev, .units, .next) { opacity: 0; }
+.wheel-dot { left: -9px; top: -9px; width: 18px; height: 18px; box-sizing: border-box; border: 2px solid #000; border-radius: 50%; background: #f2b33d; pointer-events: none; }
+.units-held > .confirm, .wheel > :is(.zone, .button:not(.wheel-button)) { display: none !important; }

@@ -28,6 +28,7 @@ struct SDL_Rect;
 namespace RTE {
 
 	class Icon;
+	class HDFirearm;
 
 	/// The singleton manager responsible for handling user input.
 	class UInputMan : public Singleton<UInputMan> {
@@ -65,6 +66,16 @@ namespace RTE {
 		/// Adds an (input) SDL_Event to the Event queue for processing on Update.
 		/// @param inputEvent The SDL input event to queue.
 		void HandleInputEvent(const SDL_Event& inputEvent);
+
+#ifdef __EMSCRIPTEN__
+		/// Gets whether the page shows touch controls for player one.
+		/// @return Whether the page shows touch controls.
+		static bool TouchControlsShown();
+
+		/// Gets whether the trigger should count as released for this update, even though a finger is holding it.
+		/// @return Whether to let go of the trigger for this update.
+		bool TouchTriggerReleased() const { return m_TouchTriggerReleased; }
+#endif
 
 		/// Updates the state of this UInputMan. Supposed to be done every frame.
 		/// @return An error return value signaling success or any particular failure. Anything below 0 is an error signal.
@@ -591,6 +602,17 @@ namespace RTE {
 
 		/// Clear all NetworkServerChanged* arrays.
 		void ClearNetworkChangedState();
+
+#ifdef __EMSCRIPTEN__
+		/// Tells the page's touch controls what the player is doing, and switches player one between the virtual gamepad and tapping in menus.
+		void UpdateTouchControls();
+
+		/// Lets go of the trigger for one update when the guns in hand have fired and gone quiet, so that holding it also keeps semi-automatic and burst weapons firing.
+		/// @param guns The guns that the trigger fires.
+		void UpdateTouchTrigger(const std::vector<const HDFirearm*>& guns);
+
+		bool m_TouchTriggerReleased = false; //!< Whether the trigger counts as released for this update, even though a finger is holding it.
+#endif
 
 		/// Handles the mouse input. This is called from Update().
 		void UpdateMouseInput();

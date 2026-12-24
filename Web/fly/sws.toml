@@ -1,0 +1,25 @@
+[general]
+log-level = "warn"
+# Web/pack.py has already compressed the big files.
+compression = false
+compression-static = true
+cache-control-headers = false
+directory-listing = false
+
+[advanced]
+
+# The game is checked with the server on every visit, which costs a few bytes when it hasn't changed.
+# The Cross-Origin headers are for threads, and the last one also keeps other sites from playing our files at our cost.
+[[advanced.headers]]
+source = "**"
+[advanced.headers.headers]
+Cache-Control = "no-cache"
+Cross-Origin-Opener-Policy = "same-origin"
+Cross-Origin-Embedder-Policy = "require-corp"
+Cross-Origin-Resource-Policy = "same-origin"
+
+# Sounds hardly ever change, so browsers only ask again after a month.
+[[advanced.headers]]
+source = "/Data/**"
+[advanced.headers.headers]
+Cache-Control = "public, max-age=2592000"

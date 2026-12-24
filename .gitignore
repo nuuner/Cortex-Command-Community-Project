@@ -19,6 +19,7 @@ compile_commands.json
 
 
 **/build*
+!/Web/build.py
 
 /enc_temp_folder
 

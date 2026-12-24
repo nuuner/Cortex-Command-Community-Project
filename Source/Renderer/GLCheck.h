@@ -5,8 +5,15 @@
 void CheckOpenGLError(const char* stmt, const char* fname, int line);
 
 /// Debug macro to be used for all GL calls.
+#ifdef __EMSCRIPTEN__
+#define GL_CHECK(stmt) \
+	do { \
+		stmt; \
+	} while (0)
+#else
 #define GL_CHECK(stmt) \
 	do { \
 		stmt; \
 		CheckOpenGLError(#stmt, __FILE__, __LINE__); \
 	} while (0)
+#endif

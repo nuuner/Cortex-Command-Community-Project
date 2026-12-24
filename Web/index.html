@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#000000">
+<title>Cortex Command web test</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="style.css">
+<canvas id="canvas" width="960" height="540" tabindex="0"></canvas>
+<div id="touch" hidden></div>
+<div id="start">
+  <h1><img src="Data/Base.rte/GUIs/Title/Title.png" alt="Cortex Command" width="524" height="114"></h1>
+  <button id="play" type="button" hidden>Play</button>
+  <p id="tip"></p>
+</div>
+<p id="rotate">Turn your phone sideways</p>
+<div id="loading">
+  <p id="status" role="status">Loading</p>
+  <div id="bar" role="progressbar" aria-label="Loading"><i></i></div>
+</div>
+<script type="module" src="main.js"></script>

@@ -161,6 +161,17 @@ namespace RTE {
 		/// Gets whether this PieMenu has an open sub-PieMenu.
 		/// @return Whether or not this PieMenu has an open sub-PieMenu.
 		bool HasSubPieMenuOpen() const { return m_ActiveSubPieMenu != nullptr; }
+
+		/// Gets whether the PieSlice being hovered over leads to a sub-PieMenu.
+		/// @return Whether the hovered PieSlice leads to a sub-PieMenu.
+		bool IsHoveringSubPieMenu() const { return m_HoveredPieSlice && m_HoveredPieSlice->GetSubPieMenu(); }
+
+		/// Closes the open sub-PieMenu, if there is one, so this PieMenu takes input again.
+		void CloseSubPieMenu() {
+			if (m_ActiveSubPieMenu) {
+				m_ActiveSubPieMenu->SetEnabled(false);
+			}
+		}
 #pragma endregion
 
 #pragma region Special Animation Handling

@@ -439,6 +439,34 @@ void InputScheme::SetPreset(InputPreset schemePreset) {
 }
 
 std::string InputScheme::GetMappingName(int whichElement) const {
+#ifdef __EMSCRIPTEN__
+	// Name the touch controls as they are labeled on the screen, for the tutorial.
+	if (UInputMan::TouchControlsShown() && this == g_UInputMan.GetControlScheme(Players::PlayerOne)) {
+		switch (whichElement) {
+			case InputElements::INPUT_L_UP:
+			case InputElements::INPUT_JUMP:
+				return "Left Stick Up";
+			case InputElements::INPUT_L_DOWN:
+			case InputElements::INPUT_CROUCH:
+			case InputElements::INPUT_PRONE:
+				return "Left Stick Down";
+			case InputElements::INPUT_L_LEFT:
+				return "Left Stick Left";
+			case InputElements::INPUT_L_RIGHT:
+				return "Left Stick Right";
+			case InputElements::INPUT_FIRE:
+				return "Right Stick, pushed to the edge";
+			case InputElements::INPUT_PIEMENU_ANALOG:
+				return "MENU";
+			case InputElements::INPUT_PREV:
+				return "<";
+			case InputElements::INPUT_NEXT:
+				return ">";
+			default:
+				break;
+		}
+	}
+#endif
 	const InputMapping* inputElement = &(m_InputMappings.at(whichElement));
 	if (m_SchemePreset != InputScheme::InputPreset::NoPreset && !inputElement->GetPresetDescription().empty()) {
 		return inputElement->GetPresetDescription();

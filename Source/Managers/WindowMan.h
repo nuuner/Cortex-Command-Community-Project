@@ -200,6 +200,9 @@ namespace RTE {
 		GLuint m_BackBuffer32Texture; //!< Streaming texture for the software rendered stuff.
 		
 		std::shared_ptr<RenderTarget> m_ScreenBuffer{};
+#ifdef __EMSCRIPTEN__
+		std::shared_ptr<RenderTarget> m_CompositeBuffer{}; //!< WebGL refuses to draw a texture into itself, so the screen and GUI get combined here instead.
+#endif
 		std::unique_ptr<SDL_Rect> m_PrimaryWindowViewport; //!< Viewport for the main window.
 
 		std::vector<std::shared_ptr<SDL_Window>> m_MultiDisplayWindows; //!< Additional windows for multi-display fullscreen.

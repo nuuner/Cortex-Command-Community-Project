@@ -140,6 +140,11 @@ namespace RTE {
 				return Vector();
 		}
 
+		/// Gets the actor selection cursor position.
+		/// @param player Which player to get it for.
+		/// @return The absolute position of the cursor.
+		const Vector& GetActorSelectCursor(int player) const { return m_ActorCursor[player]; }
+
 		/// Sets the actor selection cursor position.
 		/// @param newPos The new absolute position to put the cursor at.
 		/// @param player Which player to set it for. (default: 0)
@@ -157,6 +162,15 @@ namespace RTE {
 		/// @param which Which player to check the GUI for. -1 will check all players.
 		/// @return Whether or not the BuyMenuGUI is visible for input player(s).
 		bool IsBuyGUIVisible(int which = 0) const;
+
+		/// Hands the controlled actor to the AI and lets a player look around with a cursor to pick another actor, unless a script has locked them to theirs.
+		/// @param player Which player to start this for.
+		void StartActorSelect(int player);
+
+		/// Tells whether a menu that is used with a mouse cursor is open for a player: the buy menu, the full inventory or the object picker.
+		/// @param player Which player to check for.
+		/// @return Whether any of those menus is open.
+		bool IsPointerMenuOpen(int player) const;
 
 		/// Gets the an in-game editor GUI Object for a specific player.
 		/// @param which Which player to get the GUI for. (default: 0)
