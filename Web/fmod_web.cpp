@@ -243,6 +243,11 @@ namespace FMOD {
 				if (!channel.active) {
 					continue;
 				}
+				// The browser discards its voices during an interruption. Keep advancing game time
+				// so expired effects stay silent and ongoing sounds resume at the right offset.
+				if (!ready) {
+					channel.started = false;
+				}
 				const Mix mix = GetMix(channel);
 				const bool paused = IsPaused(channel);
 				if (!paused && !channel.fresh) {
@@ -251,7 +256,7 @@ namespace FMOD {
 				channel.fresh = false;
 				const double length = channel.sound->length;
 				if (channel.loops >= 0 && channel.position >= length * (channel.loops + 1)) {
-					if (channel.started && channel.sound->loops != 0) {
+					if (channel.started && (channel.sound->loops != 0 || length > 20.0)) {
 						webAudioStop(channel.voice);
 					}
 					ended.emplace_back(&channel, channel.voice);
@@ -269,6 +274,10 @@ namespace FMOD {
 				channel.sent = mix;
 			}
 			for (Group& group: s_Groups) {
+				if (!ready) {
+					group.sent = {-1.0F, -1.0F}; // A replacement mixer needs our volume and filter settings.
+					continue;
+				}
 				if (const std::pair<float, float> mix = {group.Gain(), group.bus == 3 ? group.Cutoff() : c_OpenCutoff}; mix != group.sent) {
 					webAudioBus(group.bus, mix.first, mix.second);
 					group.sent = mix;

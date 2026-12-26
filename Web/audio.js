@@ -3,14 +3,41 @@ addToLibrary({
   $WebAudio__postset: 'WebAudio.init();',
   $WebAudio__deps: ['$UTF8ToString'],
   $WebAudio: {
-    ready: false,
+    unlocked: false,
     voices: new Map(),
     buffers: new Map(),
     bufferBytes: 0,
 
     init() {
       if (typeof AudioContext === 'undefined' || typeof document === 'undefined') return; // Pthread workers load this file too.
+      WebAudio.createMixer();
+      // The gesture also unlocks a replacement context if the browser blocked automatic recovery.
+      const activate = () => {
+        if (document.hidden) return;
+        WebAudio.resume();
+        for (const voice of WebAudio.voices.values()) {
+          if (voice.element?.paused && !voice.element.ended) voice.play();
+        }
+      };
+      for (const event of ['pointerdown', 'pointerup', 'keydown']) addEventListener(event, activate, true);
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) {
+          WebAudio.ctx.suspend().catch(() => {});
+          for (const { element } of WebAudio.voices.values()) element?.pause();
+        } else if (WebAudio.unlocked) {
+          WebAudio.lastProgress = performance.now();
+          activate();
+        }
+      });
+    },
+
+    createMixer() {
       const ctx = WebAudio.ctx = new AudioContext();
+      WebAudio.lastTime = 0;
+      WebAudio.lastProgress = performance.now();
+      WebAudio.retryAt = 0;
+      WebAudio.restarting = false;
+      WebAudio.unlocked = false;
       const compressor = (threshold, ratio, attack, release) => new DynamicsCompressorNode(ctx, { threshold, ratio, attack, release, knee: 0 });
       const gain = to => { const node = new GainNode(ctx); node.connect(to); return node; };
       // The same chain AudioMan sets up in FMOD: compressed effects, plain UI, music behind a lowpass, and a limiter on it all.
@@ -23,15 +50,53 @@ addToLibrary({
       const lowpass = new BiquadFilterNode(ctx, { type: 'lowpass', frequency: 22000 });
       lowpass.connect(music);
       WebAudio.buses = [{ gain: master, input: master }, { gain: sfx, input: squash }, { gain: ui, input: ui }, { gain: music, input: lowpass, lowpass }];
+    },
 
-      // Browsers keep audio off until the player clicks or presses a key.
-      const resume = () => { if (!document.hidden) ctx.resume(); };
-      for (const event of ['pointerdown', 'pointerup', 'keydown']) addEventListener(event, resume, true);
-      ctx.onstatechange = () => { WebAudio.ready ||= ctx.state === 'running'; };
-      document.addEventListener('visibilitychange', () => {
-        if (document.hidden) ctx.suspend(); else if (WebAudio.ready) ctx.resume();
-        for (const { element } of WebAudio.voices.values()) if (element) document.hidden ? element.pause() : element.play().catch(() => {});
-      });
+    resume() {
+      const { ctx } = WebAudio;
+      if (!document.hidden && ctx.state !== 'running' && ctx.state !== 'closed') {
+        ctx.resume().catch(() => {}); // The next gesture can retry if autoplay is blocked.
+      }
+    },
+
+    // Called by the mixer every game update, even while the player holds both thumbs down.
+    playing() {
+      const { ctx } = WebAudio;
+      if (!ctx || document.hidden) return false;
+      const now = performance.now(), time = ctx.currentTime;
+      if (ctx.state === 'running' && time !== WebAudio.lastTime) {
+        WebAudio.lastTime = time;
+        WebAudio.lastProgress = now;
+        WebAudio.unlocked = true;
+        WebAudio.restarting = false;
+        return true;
+      }
+      if (!WebAudio.unlocked) return false;
+
+      // WebKit can report "running" while the audio clock is frozen. Try restarting the
+      // output first. Only replace a stuck mixer once, until we see its clock advance.
+      const stalled = now - WebAudio.lastProgress;
+      if (ctx.state === 'running' && stalled < 1200 && !WebAudio.restarting) return true;
+      if (ctx.state === 'closed' || (WebAudio.restarting && stalled >= 3500 && ctx.state !== 'interrupted')) {
+        if (ctx.state === 'closed' && now < WebAudio.retryAt) return false;
+        if (ctx.state !== 'closed') ctx.close().catch(() => {});
+        try {
+          WebAudio.createMixer();
+          WebAudio.resume();
+        } catch (error) {
+          // A temporary device failure must not stop the game loop.
+          WebAudio.retryAt = now + 3000;
+          console.warn('Audio mixer unavailable:', error.message);
+        }
+      } else if (ctx.state === 'running' && !WebAudio.restarting) {
+        WebAudio.restarting = true;
+        ctx.suspend().then(() => { if (ctx === WebAudio.ctx) WebAudio.resume(); }).catch(() => {});
+      } else if (ctx.state !== 'running' && now >= WebAudio.retryAt) {
+        WebAudio.retryAt = now + 1000;
+        if (ctx.state === 'suspended') WebAudio.restarting = true;
+        WebAudio.resume();
+      }
+      return false;
     },
 
     load(url) {
@@ -53,22 +118,34 @@ addToLibrary({
             WebAudio.bufferBytes -= bytes;
           }
           return buffer;
+        }).catch(error => {
+          if (WebAudio.buffers.get(url) === entry) WebAudio.buffers.delete(url);
+          throw error;
         });
       }
       WebAudio.buffers.set(url, entry);
       return entry.buffer;
     },
 
-    finish(id) {
-      const voice = WebAudio.voices.get(id);
-      if (!voice) return;
+    finish(id, voice) {
+      // The game can reuse this ID before an old decode, fade or play promise finishes.
+      if (WebAudio.voices.get(id) !== voice) return;
       WebAudio.voices.delete(id);
+      voice.element?.pause();
       voice.gain.disconnect();
     },
   },
 
   webAudioReady__deps: ['$WebAudio'],
-  webAudioReady: () => WebAudio.ready ? 1 : 0,
+  webAudioReady: () => {
+    if (WebAudio.playing()) return 1;
+    // Discard pending sounds. The game will restart still-active channels at their current position.
+    for (const [id, voice] of WebAudio.voices) {
+      voice.source?.stop();
+      WebAudio.finish(id, voice);
+    }
+    return 0;
+  },
 
   webAudioStart__deps: ['$WebAudio'],
   webAudioStart: (id, path, bus, loop, rate, gain, pan, cutoff, offset, length) => {
@@ -80,7 +157,7 @@ addToLibrary({
     voice.gain = new GainNode(ctx, { gain });
     voice.lowpass.connect(voice.pan).connect(voice.gain).connect(WebAudio.buses[bus].input);
     WebAudio.voices.set(id, voice);
-    const failed = error => { console.warn('Sound failed:', url, error.message); WebAudio.finish(id); };
+    const failed = error => { console.warn('Sound failed:', url, error.message); WebAudio.finish(id, voice); };
 
     if (length > 20) {
       // Decoding whole music tracks takes hundreds of megabytes, so stream those.
@@ -89,9 +166,13 @@ addToLibrary({
       element.preservesPitch = false;
       element.playbackRate = Math.min(Math.max(rate, 0.0625), 16);
       if (offset > 1) element.currentTime = offset;
-      element.onended = () => WebAudio.finish(id);
+      element.onended = () => WebAudio.finish(id, voice);
       ctx.createMediaElementSource(element).connect(voice.lowpass);
-      element.play().catch(error => { if (WebAudio.voices.get(id) === voice) failed(error); });
+      voice.play = () => element.play().catch(error => {
+        if (WebAudio.voices.get(id) !== voice || error.name === 'AbortError' || error.name === 'NotAllowedError') return;
+        failed(error);
+      });
+      voice.play();
       return;
     }
     WebAudio.load(url).then(buffer => {
@@ -100,10 +181,10 @@ addToLibrary({
       const late = ctx.currentTime - voice.begun;
       let from = offset + (late > 0.25 ? late * voice.rate : 0);
       if (voice.loop) from %= buffer.duration;
-      else if (from >= buffer.duration) return WebAudio.finish(id);
+      else if (from >= buffer.duration) return WebAudio.finish(id, voice);
       const source = voice.source = new AudioBufferSourceNode(ctx, { buffer, loop: voice.loop, playbackRate: voice.rate });
       source.connect(voice.lowpass);
-      source.onended = () => WebAudio.finish(id);
+      source.onended = () => WebAudio.finish(id, voice);
       source.start(0, from);
     }).catch(failed);
   },
@@ -137,8 +218,7 @@ addToLibrary({
       voice.source.stop(WebAudio.ctx.currentTime + 0.03);
       return;
     }
-    voice.element?.pause();
-    WebAudio.finish(id);
+    WebAudio.finish(id, voice);
   },
 
   webAudioBus__deps: ['$WebAudio'],
