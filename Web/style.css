@@ -112,7 +112,12 @@ canvas { image-rendering: pixelated; outline: 0; }
 [data-mode=edit] > :is(.zone.left, .confirm, .wheel-button, .prev, .next, .pause),
 .wheel > :is(.wheel-zone, .wheel-dot), .wheel-held > .wheel-base { display: grid !important; }
 .wheel:not(.wheel-held) > .wheel-dot { display: none !important; }
-.wheel > .wheel-button { z-index: 1; }
+.wheel > .wheel-button { z-index: 3; }
 .wheel-held > .wheel-button, .units-held > :is(.prev, .units, .next) { opacity: 0; }
 .wheel-dot { left: -9px; top: -9px; width: 18px; height: 18px; box-sizing: border-box; border: 2px solid #000; border-radius: 50%; background: #f2b33d; pointer-events: none; }
-.units-held > .confirm, .wheel > :is(.zone, .button:not(.wheel-button)) { display: none !important; }
+.units-held > .confirm, .wheel > :is(.zone.right, .button:not(.wheel-button)), .wheel[data-mode=edit] > .zone.left { display: none !important; }
+/* Keep the movement stick above the dismiss area. Only the pie itself takes taps over it. */
+.wheel[data-mode=play] > .zone.left { z-index: 1; }
+.wheel-target { position: absolute; top: 0; left: 0; z-index: 2; border-radius: 50%; }
+.wheel-held > .wheel-zone { pointer-events: none; }
+.wheel .hint { display: none; }

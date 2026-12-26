@@ -2,6 +2,9 @@
 
 #include "Actor.h"
 #include "Controller.h"
+#ifdef __EMSCRIPTEN__
+#include "UInputMan.h"
+#endif
 
 using namespace RTE;
 
@@ -163,9 +166,14 @@ void AEJetpack::UpdateBurstState(Actor& parentActor) {
 
 	m_JetTimeLeft = std::clamp(m_JetTimeLeft, 0.0f, m_JetTimeTotal);
 
-	// If pie menu is on, keep the angle to what it was before.
-	bool canAdjustAngle = !controller.IsState(PIE_MENU_ACTIVE) && (m_CanAdjustAngleWhileFiring || !IsEmitting());
-	if (canAdjustAngle) {
+	// Touch uses a separate thumb for the pie menu, so the movement stick can still steer the jetpack.
+	bool lockAngle = controller.IsState(PIE_MENU_ACTIVE);
+#ifdef __EMSCRIPTEN__
+	if (lockAngle && controller.IsState(PIE_MENU_ACTIVE_ANALOG) && controller.GetPlayer() == Players::PlayerOne && UInputMan::TouchControlsShown()) {
+		lockAngle = false;
+	}
+#endif
+	if (!lockAngle && (m_CanAdjustAngleWhileFiring || !IsEmitting())) {
 		// Direct the jetpack nozzle according to either analog stick input or aim angle.
 		float maxAngle = c_HalfPI * m_JetAngleRange;
 		const float analogDeadzone = 0.1F;

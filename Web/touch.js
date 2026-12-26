@@ -2,7 +2,7 @@
 //
 // Left thumb: move, up flies, down crouches, past the ring runs. Right thumb: aim, past the ring fires.
 // Hold UNITS and move to look around, let go to take control of the nearest unit. Or tap UNITS, then drag the map and tap a unit.
-// Hold MENU and move to point at a slice, let go to pick it. Or tap MENU, then tap a slice, or anywhere else to close it.
+// Hold MENU with the right thumb and drag to a slice, or tap MENU and tap a slice. The left thumb can keep moving.
 import { icon } from './icons.js';
 
 const MODES = ['menu', 'play', 'cursor', 'landing', 'edit', 'over', 'select']; // Same order as in UInputMan::UpdateTouchControls.
@@ -145,7 +145,7 @@ export function createTouchControls(root, canvas) {
     if (wasTap) await tap(RT);
     // Keep aiming until the trigger is released, or thrown weapons would go off in the wrong direction.
     await wait(60);
-    if (!aimStart) setStick(1, 0, 0);
+    if (!aimStart && !wheel.open) setStick(1, 0, 0);
   });
 
   const setFace = (node, picture, name, word = '') => {
@@ -189,7 +189,7 @@ export function createTouchControls(root, canvas) {
     else setFace(wheelButton, 'menu', 'Menu', 'MENU');
     root.classList.remove('wheel-held');
     press(LT, open);
-    if (!open) setStick(1, 0, 0);
+    setStick(1, 0, 0);
   };
   const isPointing = () => Math.hypot(wheel.x, wheel.y) > MIDDLE;
   // Runs for every move and every frame, because the wheel follows the soldier and rings open while the finger rests.
@@ -198,8 +198,9 @@ export function createTouchControls(root, canvas) {
     const center = wheelCenter();
     wheelDot.style.transform = `translate(${center.x + wheel.x * shown * center.scale}px, ${center.y + wheel.y * shown * center.scale}px)`;
     if (wheel.busy || !wheel.moved) return;
-    if (isPointing()) setStick(1, wheel.x / distance, wheel.y / distance);
-    else setStick(1, 0, 0);
+    // SDL initializes XInput axis 2 at -1 (a trigger), so a first swipe straight left at full reach can be ignored.
+    const reach = isPointing() ? 0.95 / distance : 0;
+    setStick(1, wheel.x * reach, wheel.y * reach);
     if (state.ring === SECOND) {
       const turned = Math.abs(Math.atan2(wheel.y, wheel.x) - wheel.ringAngle);
       // Pull back or turn well past the ring's ends to leave it.
@@ -352,6 +353,12 @@ export function createTouchControls(root, canvas) {
 
   // Once a tap has opened the wheel, its slices can be touched directly.
   const wheelZone = element('wheel-zone', 'Tap an icon');
+  const wheelTarget = element('wheel-target', '', wheelZone);
+  const placeWheelTarget = () => {
+    const center = wheelCenter(), radius = OUTSIDE * center.scale;
+    wheelTarget.style.width = wheelTarget.style.height = 2 * radius + 'px';
+    wheelTarget.style.transform = `translate(${center.x - radius}px, ${center.y - radius}px)`;
+  };
   const pointAt = event => {
     if (wheel.busy || !wheel.open) return;
     const center = wheelCenter();
@@ -434,6 +441,7 @@ export function createTouchControls(root, canvas) {
       }
       Object.assign(state, { useful, ring, pieX, pieY });
       if (wheel.held) steer();
+      else if (wheel.open) placeWheelTarget();
       if (drag.gliding) {
         drag.x += drag.speedX * 16;
         drag.y += drag.speedY * 16;
