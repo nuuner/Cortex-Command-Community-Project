@@ -124,7 +124,9 @@ add(root / 'Web/fmod_web.cpp')
 for src in sorted((lua / 'src').glob('*.c')):
     if src.stem not in ('lua', 'luac', 'print'):
         add(src)
-rules.append(f"build site/cc.js: link {' '.join(objects)} | {root}/Web/Settings.ini {root}/Web/cores.js {root}/Web/audio.js {root}/Data/Base.rte/Shaders/Background.frag")
+# Lua scripts are embedded in cc.data at link time. A script-only fix must refresh the package too.
+scripts = ' '.join(str(path).replace(' ', '$ ') for path in sorted((root / 'Data').rglob('*.lua')))
+rules.append(f"build site/cc.js: link {' '.join(objects)} | {root}/Web/Settings.ini {root}/Web/cores.js {root}/Web/audio.js {root}/Data/Base.rte/Shaders/Background.frag {scripts}")
 
 (out / 'build.ninja').write_text('\n'.join(rules) + '\n')
 # Build the ports once before the parallel compile needs their headers.
